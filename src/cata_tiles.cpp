@@ -5910,7 +5910,7 @@ bool cata_tiles::draw_vpart( const tripoint_bub_ms &p, lit_level ll, int &height
 bool cata_tiles::draw_critter_at( const tripoint_bub_ms &p, lit_level ll, int &height_3d,
                                   const bool ( &invisible )[5], int z_drop )
 {
-    bool result;
+    bool result = false;
     bool is_player;
     bool sees_player;
     Attitude attitude;
