@@ -31,6 +31,14 @@ void draw();
 /// Open one panel and close every other panel.
 void open( panel target );
 
+/// Open one standalone panel directly (without showing the 10-tab shell bar)
+/// and ensure the ImGui overlay is visible. Closing the panel exits the overlay.
+void open_standalone( panel target );
+
+auto is_shell_bar_visible() -> bool;
+void set_shell_bar_visible( bool visible );
+void reset_session();
+
 /// Close every business panel, leaving the overlay itself open.
 void close_all();
 

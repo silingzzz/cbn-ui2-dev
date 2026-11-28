@@ -27,6 +27,8 @@ namespace shell
 namespace
 {
 
+bool g_shell_bar_visible = true;
+
 auto panel_name( panel p ) -> const char *
 {
     switch( p ) {
@@ -202,21 +204,66 @@ void open( panel target )
     }
 }
 
+void open_standalone( panel target )
+{
+    open( target );
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    g_shell_bar_visible = false;
+}
+
+auto is_shell_bar_visible() -> bool
+{
+    return g_shell_bar_visible;
+}
+
+void set_shell_bar_visible( bool visible )
+{
+    g_shell_bar_visible = visible;
+}
+
+void reset_session()
+{
+    g_shell_bar_visible = true;
+}
+
 void draw()
 {
+    // If a standalone panel was closed via its window close button (X), leave
+    // the overlay immediately so the player is not stranded on an empty frame.
+    if( !g_shell_bar_visible && !any_open() ) {
+        g_shell_bar_visible = true;
+        if( cata_imgui::is_open() ) {
+            cata_imgui::toggle();
+        }
+        return;
+    }
+
     // Escape is the single return path: close the active panel first, then
-    // close the overlay. Popups and focused inputs keep their own Escape.
+    // close the overlay. In standalone mode, Escape closes both in one step.
     const bool popup_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
                             ImGuiPopupFlags_AnyPopupLevel );
     if( ImGui::IsKeyPressed( ImGuiKey_Escape ) && !popup_open && !ImGui::IsAnyItemActive() ) {
         if( ui2::world::is_open() && ui2::world::handle_escape() ) {
             // The world panel consumes the first Escape to clear selection or
             // the last result; the next Escape closes the panel itself.
+        } else if( !g_shell_bar_visible ) {
+            close_all();
+            g_shell_bar_visible = true;
+            if( cata_imgui::is_open() ) {
+                cata_imgui::toggle();
+            }
+            return;
         } else if( any_open() ) {
             close_all();
         } else if( cata_imgui::is_open() ) {
             cata_imgui::toggle();
         }
+    }
+
+    if( !g_shell_bar_visible ) {
+        return;
     }
 
     ImGui::SetNextWindowPos( ImVec2( 12.0f, 12.0f ),

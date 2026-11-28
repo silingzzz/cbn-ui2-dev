@@ -19,6 +19,7 @@
 
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_interaction.h"
+#include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_world.h"
 #include "debug.h"
@@ -325,6 +326,7 @@ void toggle()
     }
     if( g_open ) {
         SDL_StartTextInput( g_window );
+        ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
         SDL_StopTextInput( g_window );

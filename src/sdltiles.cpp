@@ -6,6 +6,7 @@
 #    include "cata_tiles.h"
 #    include "cata_utility.h"
 #    include "cata_imgui.h"
+#    include "cata_imgui_ui2.h"
 #    include "cata_imgui_ui2_gear.h"
 #    include "cata_imgui_ui2_craft.h"
 #    include "cata_imgui_ui2_messages.h"
@@ -4176,6 +4177,10 @@ input_event input_manager::get_input_event()
             if( last_input.type != input_event_t::error ) {
                 break;
             }
+            if( ui2::has_pending_deferred_action() ) {
+                last_input.type = input_event_t::timeout;
+                break;
+            }
             SDL_Delay( 1 );
         } while( last_input.type == input_event_t::error );
     } else if( inputdelay > 0 ) {
@@ -4187,6 +4192,10 @@ input_event input_manager::get_input_event()
             CheckMessages();
             endtime = SDL_GetTicks();
             if( last_input.type != input_event_t::error ) {
+                break;
+            }
+            if( ui2::has_pending_deferred_action() ) {
+                last_input.type = input_event_t::timeout;
                 break;
             }
             SDL_Delay( 1 );

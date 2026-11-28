@@ -222,6 +222,11 @@ bool toggle_feature( ::vehicle &v, const std::string &feature )
     return true;
 }
 
+bool has_deferred_action()
+{
+    return g_pending_veh != nullptr && g_deferred != deferred_kind::none;
+}
+
 bool take_deferred_action()
 {
     if( g == nullptr || g_pending_veh == nullptr || g_deferred == deferred_kind::none ) {

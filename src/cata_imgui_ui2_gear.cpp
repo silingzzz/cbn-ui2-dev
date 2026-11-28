@@ -1,4 +1,5 @@
 #include "cata_imgui_ui2_gear.h"
+#include "cata_imgui_ui2_shell.h"
 
 #if defined( TILES )
 
@@ -548,6 +549,10 @@ void draw()
     []( const gear_row & row ) {
         return std::string( row.slot ) == "背包";
     } ) );
+    if( ImGui::Button( "← 背包/移动", ImVec2( 110.0f, 0.0f ) ) ) {
+        ui2::shell::open( ui2::shell::panel::aim );
+    }
+    ImGui::SameLine();
     ImGui::TextDisabled( "持握 %d ｜ 穿戴 %d ｜ 背包 %d ｜ 点击选择，拖到容器可移入",
                          wielded_count, worn_count, backpack_count );
     if( !g_notice.empty() ) {

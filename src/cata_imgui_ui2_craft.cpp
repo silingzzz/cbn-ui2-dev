@@ -1,4 +1,5 @@
 #include "cata_imgui_ui2_craft.h"
+#include "cata_imgui_ui2_shell.h"
 
 #if defined( TILES )
 
@@ -232,6 +233,10 @@ bool take_deferred_action()
             return true;
         }
         start_craft( *rec, std::max( 1, std::min( g_pending_batch, 50 ) ) );
+        if( you.activity && you.activity->id().str() == "ACT_CRAFT" &&
+            !ui2::shell::is_shell_bar_visible() ) {
+            ui2::shell::close_all();
+        }
         return true;
     }
     if( g_open && !g_queue_blocked && !you.activity && !g_queue.empty() ) {

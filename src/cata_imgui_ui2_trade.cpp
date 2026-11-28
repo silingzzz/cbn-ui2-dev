@@ -301,6 +301,11 @@ bool commit_trade( npc_trading::trade_state &state, npc &target )
     return true;
 }
 
+bool has_deferred_action()
+{
+    return g_pending_legacy_trade != nullptr;
+}
+
 bool take_deferred_action()
 {
     if( g == nullptr || g_pending_legacy_trade == nullptr ) {

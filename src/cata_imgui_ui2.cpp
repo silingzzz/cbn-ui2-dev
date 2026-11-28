@@ -20,6 +20,7 @@ namespace ui2
 
 void reset_session()
 {
+    ui2::shell::reset_session();
     ui2::gear::reset_session();
     ui2::craft::reset_session();
     ui2::messages::reset_session();
@@ -28,6 +29,18 @@ void reset_session()
     ui2::veh::reset_session();
     ui2::character::reset_session();
     ui2::world::reset_session();
+}
+
+auto has_pending_deferred_action() -> bool
+{
+    return ui2::zone::has_deferred_action() ||
+           ui2::gear::has_deferred_action() ||
+           ui2::messages::has_deferred_action() ||
+           ui2::craft::has_deferred_action() ||
+           ui2::character::has_deferred_action() ||
+           ui2::trade::has_deferred_action() ||
+           ui2::veh::has_deferred_action() ||
+           ui2::world::has_request();
 }
 
 void draw()

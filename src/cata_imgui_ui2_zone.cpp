@@ -77,6 +77,11 @@ void set_open( bool open )
     g_open = open;
 }
 
+auto has_deferred_action() -> bool
+{
+    return g_map_select_request;
+}
+
 auto take_map_select_request() -> bool
 {
     if( !g_map_select_request ) {

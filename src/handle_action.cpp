@@ -1,6 +1,7 @@
 #include "action.h"
 
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_character.h"
 #include "cata_imgui_ui2_gear.h"
@@ -2770,6 +2771,12 @@ bool game::handle_action()
                 break;
 
             case ACTION_INVENTORY:
+#if defined( TILES )
+                if( cata_imgui::initialized() ) {
+                    ui2::shell::open_standalone( ui2::shell::panel::aim );
+                    break;
+                }
+#endif
                 game_menus::inv::common( u );
                 break;
 
@@ -2900,9 +2907,23 @@ bool game::handle_action()
                 }
                 break;
             case ACTION_BIONICS:
+#if defined( TILES )
+                if( cata_imgui::initialized() ) {
+                    ui2::character::set_tab( ui2::character::tab_kind::bionics );
+                    ui2::shell::open_standalone( ui2::shell::panel::character );
+                    break;
+                }
+#endif
                 show_bionics_ui( u );
                 break;
             case ACTION_MUTATIONS:
+#if defined( TILES )
+                if( cata_imgui::initialized() ) {
+                    ui2::character::set_tab( ui2::character::tab_kind::traits );
+                    ui2::shell::open_standalone( ui2::shell::panel::character );
+                    break;
+                }
+#endif
                 show_mutations_ui( u );
                 break;
             case ACTION_PERKS:
@@ -2922,6 +2943,12 @@ bool game::handle_action()
                 } else if( u.is_mounted() ) {
                     add_msg( m_info, _( "You can't craft while you're riding." ) );
                 } else {
+#if defined( TILES )
+                    if( cata_imgui::initialized() ) {
+                        ui2::shell::open_standalone( ui2::shell::panel::craft );
+                        break;
+                    }
+#endif
                     u.craft();
                 }
                 break;
@@ -3087,6 +3114,13 @@ bool game::handle_action()
                 return false;
 
             case ACTION_PL_INFO:
+#if defined( TILES )
+                if( cata_imgui::initialized() ) {
+                    ui2::character::set_tab( ui2::character::tab_kind::stats );
+                    ui2::shell::open_standalone( ui2::shell::panel::character );
+                    break;
+                }
+#endif
                 character_display::disp_info( u );
                 break;
 
@@ -3103,6 +3137,12 @@ bool game::handle_action()
                 break;
 
             case ACTION_MISSIONS:
+#if defined( TILES )
+                if( cata_imgui::initialized() ) {
+                    ui2::shell::open_standalone( ui2::shell::panel::missions );
+                    break;
+                }
+#endif
                 list_missions();
                 break;
 
@@ -3123,6 +3163,12 @@ bool game::handle_action()
                 break;
 
             case ACTION_MESSAGES:
+#if defined( TILES )
+                if( cata_imgui::initialized() ) {
+                    ui2::shell::open_standalone( ui2::shell::panel::messages );
+                    break;
+                }
+#endif
                 Messages::display_messages();
                 break;
 
