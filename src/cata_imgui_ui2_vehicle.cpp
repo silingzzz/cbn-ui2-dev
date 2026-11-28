@@ -38,6 +38,7 @@ enum class deferred_kind {
 bool g_open = false;
 vehicle *g_selected = nullptr;
 vehicle *g_pending_veh = nullptr;
+tripoint_mnt_veh g_pending_mount = tripoint_mnt_veh::zero();
 deferred_kind g_deferred = deferred_kind::none;
 bool g_damaged_only = false;
 char g_filter[64] = "";
@@ -105,6 +106,7 @@ void reset_session()
     g_open = false;
     g_selected = nullptr;
     g_pending_veh = nullptr;
+    g_pending_mount = tripoint_mnt_veh::zero();
     g_deferred = deferred_kind::none;
     g_damaged_only = false;
     g_filter[0] = '\0';
@@ -138,6 +140,31 @@ auto collect_nearby_vehicles() -> std::vector<vehicle *>
                 result.push_back( v );
             }
         }
+    }
+    return result;
+}
+
+auto collect_cargo_summary( const ::vehicle &v ) -> std::vector<cargo_entry>
+{
+    std::vector<cargo_entry> result;
+    for( const vpart_reference &vpr : v.get_all_parts() ) {
+        const vehicle_part &pt = vpr.part();
+        if( pt.is_broken() || !vpr.info().has_flag( "CARGO" ) ) {
+            continue;
+        }
+        const int idx = static_cast<int>( vpr.part_index() );
+        cargo_entry entry;
+        entry.part_index = idx;
+        entry.part_name = vpr.info().name();
+        entry.volume_ml = units::to_milliliter( v.stored_volume( idx ) );
+        entry.capacity_ml = units::to_milliliter( v.max_volume( idx ) );
+        for( const item *it : v.get_items( idx ) ) {
+            if( it != nullptr ) {
+                ++entry.item_count;
+                entry.item_names.push_back( it->tname() );
+            }
+        }
+        result.push_back( std::move( entry ) );
     }
     return result;
 }
@@ -201,12 +228,14 @@ bool take_deferred_action()
         return false;
     }
     vehicle *target = g_pending_veh;
+    const tripoint_mnt_veh pending_mount = g_pending_mount;
     const deferred_kind kind = g_deferred;
     g_pending_veh = nullptr;
+    g_pending_mount = tripoint_mnt_veh::zero();
     g_deferred = deferred_kind::none;
     if( kind == deferred_kind::interact ) {
         std::unique_ptr<player_activity> act =
-            veh_interact::run( *target, tripoint_mnt_veh::zero() );
+            veh_interact::run( *target, pending_mount );
         if( act ) {
             get_avatar().assign_activity( std::move( act ) );
         }
@@ -289,6 +318,7 @@ void draw()
         ImGui::SameLine();
         if( ImGui::Button( "打开完整改装界面…" ) ) {
             g_pending_veh = &v;
+            g_pending_mount = tripoint_mnt_veh::zero();
             g_deferred = deferred_kind::interact;
         }
         if( v.player_in_control( you ) ) {
@@ -325,6 +355,26 @@ void draw()
             }
         }
 
+        const std::vector<cargo_entry> cargos = collect_cargo_summary( v );
+        if( ImGui::CollapsingHeader( "载具储物清单###veh_cargo_header" ) ) {
+            if( cargos.empty() ) {
+                ImGui::TextDisabled( "该载具没有可用储物格。" );
+            } else {
+                for( const cargo_entry &ce : cargos ) {
+                    ImGui::BulletText( "%s：%.2f / %.2f L (%d 件)",
+                                       ce.part_name.c_str(),
+                                       static_cast<double>( ce.volume_ml ) / 1000.0,
+                                       static_cast<double>( ce.capacity_ml ) / 1000.0,
+                                       ce.item_count );
+                    for( const std::string &iname : ce.item_names ) {
+                        if( contains_ci( iname, g_filter ) ) {
+                            ImGui::Text( "    · %s", iname.c_str() );
+                        }
+                    }
+                }
+            }
+        }
+
         ImGui::Separator();
         int shown = 0;
         for( const vpart_reference &vpr : v.get_all_parts() ) {
@@ -339,6 +389,15 @@ void draw()
                 continue;
             }
             ++shown;
+            ImGui::PushID( static_cast<int>( vpr.part_index() ) );
+            if( is_damaged ) {
+                if( ImGui::SmallButton( "定位改装…###part_goto" ) ) {
+                    g_pending_veh = &v;
+                    g_pending_mount = pt.mount;
+                    g_deferred = deferred_kind::interact;
+                }
+                ImGui::SameLine();
+            }
             if( pt.is_broken() ) {
                 ImGui::TextColored( ImVec4( 1.0f, 0.45f, 0.45f, 1.0f ),
                                     "[已损坏] %s (0 / %d)", pname.c_str(), max_hp );
@@ -348,6 +407,7 @@ void draw()
             } else {
                 ImGui::Text( "%s (%d / %d)", pname.c_str(), pt.hp(), max_hp );
             }
+            ImGui::PopID();
         }
         if( shown == 0 ) {
             ImGui::TextDisabled( "没有符合条件的部件。" );
