@@ -1275,4 +1275,48 @@ TEST_CASE("ui2_character_interactive_skill_training", "[ui][character]") {
     CHECK( get_avatar().get_skill_level_object( test_skill ).isTraining() == after );
     CHECK( ui2::character::is_open() );
 }
+
+TEST_CASE("ui2_character_interactive_bionics_and_mutations", "[ui][character]") {
+    clear_all_state();
+    ui2::reset_session();
+
+    avatar &you = get_avatar();
+    you.add_bionic( bionic_id( "bio_power_storage" ) );
+    const bionic_id flashlight_id( "bio_flashlight" );
+    REQUIRE( flashlight_id.is_valid() );
+    you.add_bionic( flashlight_id );
+    you.set_power_level( you.get_max_power_level() );
+
+    trait_id active_mut = trait_id::NULL_ID();
+    for( const mutation_branch &mb : mutation_branch::get_all() ) {
+        if( mb.activated && !mb.starts_active && mb.cost == 0 ) {
+            active_mut = mb.id;
+            break;
+        }
+    }
+    if( !active_mut.is_valid() ) {
+        for( const mutation_branch &mb : mutation_branch::get_all() ) {
+            if( mb.activated ) {
+                active_mut = mb.id;
+                break;
+            }
+        }
+    }
+    REQUIRE( active_mut.is_valid() );
+    you.toggle_trait( active_mut );
+    REQUIRE( you.has_trait( active_mut ) );
+
+    ui2::shell::open( ui2::shell::panel::character );
+    REQUIRE( ui2::character::is_open() );
+
+    CHECK( ui2::character::toggle_bionic( flashlight_id ) );
+    CHECK( you.has_active_bionic( flashlight_id ) );
+    CHECK( ui2::character::toggle_bionic( flashlight_id ) );
+    CHECK_FALSE( you.has_active_bionic( flashlight_id ) );
+
+    const bool mut_before = you.has_active_mutation( active_mut );
+    CHECK( ui2::character::toggle_mutation( active_mut ) );
+    CHECK( you.has_active_mutation( active_mut ) == !mut_before );
+    CHECK( ui2::character::is_open() );
+}
 #endif
