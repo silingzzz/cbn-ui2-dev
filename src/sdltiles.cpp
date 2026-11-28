@@ -616,8 +616,21 @@ void set_displaybuffer_rendertarget()
 static void invalidate_framebuffer( std::vector<curseline> &framebuffer, point p, int width,
                                     int height )
 {
+    if( width <= 0 || height <= 0 || framebuffer.empty() ) {
+        return;
+    }
+    const int fb_height = static_cast<int>( framebuffer.size() );
     for( int j = 0, fby = p.y; j < height; j++, fby++ ) {
-        std::fill_n( framebuffer[fby].chars.begin() + p.x, width, cursecell( "" ) );
+        if( fby < 0 || fby >= fb_height ) {
+            continue;
+        }
+        std::vector<cursecell> &chars = framebuffer[fby].chars;
+        const int row_width = static_cast<int>( chars.size() );
+        const int start_x = std::max( 0, p.x );
+        const int end_x = std::min( p.x + width, row_width );
+        if( start_x < end_x ) {
+            std::fill_n( chars.begin() + start_x, end_x - start_x, cursecell( "" ) );
+        }
     }
 }
 
@@ -663,6 +676,12 @@ static void invalidate_framebuffer_proportion( cata_cursesport::WINDOW *win )
     // check if the framebuffers/windows have been prepared yet
     if( oversized_height == 0 || oversized_width == 0 ) {
         return;
+    }
+    if( oversized_framebuffer.empty() ) {
+        reinitialize_framebuffer( false );
+        if( oversized_framebuffer.empty() ) {
+            return;
+        }
     }
     if( !g || win == nullptr ) {
         return;
