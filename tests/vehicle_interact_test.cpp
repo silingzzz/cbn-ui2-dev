@@ -270,4 +270,31 @@ TEST_CASE("ui2_vehicle_interactive_feature_toggle", "[ui][vehicle]") {
     CHECK(ui2::veh::is_feature_enabled(*veh_ptr, "CONE_LIGHT") == !before);
     CHECK(ui2::veh::is_open());
 }
+
+TEST_CASE("ui2_vehicle_cargo_summary_and_reset", "[ui][vehicle]") {
+    clear_all_state();
+    ui2::reset_session();
+
+    map& here = get_map();
+    avatar& you = get_avatar();
+    const tripoint_bub_ms origin(60, 60, 0);
+    you.setpos(origin);
+
+    vehicle* veh_ptr = here.add_vehicle(vproto_id("car"), origin + point_east, 0_degrees, 0, 0);
+    REQUIRE(veh_ptr != nullptr);
+
+    std::vector<ui2::veh::cargo_entry> cargos = ui2::veh::collect_cargo_summary(*veh_ptr);
+    REQUIRE_FALSE(cargos.empty());
+    const int target_part = cargos.front().part_index;
+    const int count_before = cargos.front().item_count;
+
+    REQUIRE_FALSE(veh_ptr->add_item(target_part, item::spawn("bottle_plastic")));
+    cargos = ui2::veh::collect_cargo_summary(*veh_ptr);
+    REQUIRE_FALSE(cargos.empty());
+    CHECK(cargos.front().item_count == count_before + 1);
+    CHECK_FALSE(cargos.front().item_names.empty());
+
+    ui2::reset_session();
+    CHECK_FALSE(ui2::veh::is_open());
+}
 #endif
