@@ -31,10 +31,14 @@ enum class deferred_kind {
     bionics,
     mutations,
     perks,
+    toggle_bionic,
+    toggle_mutation,
 };
 
 bool g_open = false;
 deferred_kind g_deferred = deferred_kind::none;
+bionic_id g_pending_bionic = bionic_id::NULL_ID();
+trait_id g_pending_mutation = trait_id::NULL_ID();
 ui2::character::tab_kind g_tab = ui2::character::tab_kind::stats;
 bool g_only_trained_skills = false;
 char g_filter[64] = "";
@@ -170,8 +174,29 @@ void draw_traits_tab( const avatar &you )
         ImGui::TextDisabled( "当前无特质或变异。" );
     } else {
         for( const trait_id &mut : muts ) {
-            const std::string name = mut.obj().name();
-            if( contains_ci( name, g_filter ) ) {
+            const mutation_branch &mdata = mut.obj();
+            const std::string name = mdata.name();
+            if( !contains_ci( name, g_filter ) ) {
+                continue;
+            }
+            if( mdata.activated ) {
+                const bool active = you.has_active_mutation( mut );
+                ImGui::PushID( mut.c_str() );
+                if( active ) {
+                    ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.20f, 0.52f, 0.30f, 1.0f ) );
+                    ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.26f, 0.62f, 0.38f, 1.0f ) );
+                }
+                if( ImGui::SmallButton( active ? "关闭###mut_btn" : "开启###mut_btn" ) ) {
+                    g_pending_mutation = mut;
+                    g_deferred = deferred_kind::toggle_mutation;
+                }
+                if( active ) {
+                    ImGui::PopStyleColor( 2 );
+                }
+                ImGui::SameLine();
+                ImGui::Text( "%s %s", active ? "[开启]" : "[关闭]", name.c_str() );
+                ImGui::PopID();
+            } else {
                 ImGui::BulletText( "%s", name.c_str() );
             }
         }
@@ -184,15 +209,37 @@ void draw_bionics_tab( const avatar &you )
         ImGui::TextDisabled( "当前未安装任何生化义体。" );
         return;
     }
+    ImGui::Text( "当前储能：%d / %d kJ",
+                 static_cast<int>( units::to_kilojoule( you.get_power_level() ) ),
+                 static_cast<int>( units::to_kilojoule( you.get_max_power_level() ) ) );
+    ImGui::Separator();
     int shown = 0;
     for( const bionic &bio : *you.my_bionics ) {
-        const std::string name = bio.info().name.translated();
+        const bionic_data &bdata = bio.info();
+        const std::string name = bdata.name.translated();
         if( !contains_ci( name, g_filter ) ) {
             continue;
         }
         ++shown;
-        const char *state = bio.info().activated ? ( bio.powered ? "[开启]" : "[关闭]" ) : "[被动]";
-        ImGui::BulletText( "%s %s", state, name.c_str() );
+        if( bdata.activated ) {
+            ImGui::PushID( bio.id.c_str() );
+            if( bio.powered ) {
+                ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.20f, 0.52f, 0.30f, 1.0f ) );
+                ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.26f, 0.62f, 0.38f, 1.0f ) );
+            }
+            if( ImGui::SmallButton( bio.powered ? "关闭###bio_btn" : "开启###bio_btn" ) ) {
+                g_pending_bionic = bio.id;
+                g_deferred = deferred_kind::toggle_bionic;
+            }
+            if( bio.powered ) {
+                ImGui::PopStyleColor( 2 );
+            }
+            ImGui::SameLine();
+            ImGui::Text( "%s %s", bio.powered ? "[开启]" : "[关闭]", name.c_str() );
+            ImGui::PopID();
+        } else {
+            ImGui::BulletText( "[被动] %s", name.c_str() );
+        }
     }
     if( shown == 0 ) {
         ImGui::TextDisabled( "没有符合条件的义体。" );
@@ -244,6 +291,8 @@ void reset_session()
 {
     g_open = false;
     g_deferred = deferred_kind::none;
+    g_pending_bionic = bionic_id::NULL_ID();
+    g_pending_mutation = trait_id::NULL_ID();
     g_tab = tab_kind::stats;
     g_only_trained_skills = false;
     g_filter[0] = '\0';
@@ -273,6 +322,44 @@ bool toggle_skill_training( const skill_id &id )
         return false;
     }
     return get_avatar().get_skill_level_object( id ).toggleTraining();
+}
+
+bool toggle_bionic( const bionic_id &id )
+{
+    if( g == nullptr || !id.is_valid() ) {
+        return false;
+    }
+    avatar &you = get_avatar();
+    for( bionic &bio : *you.my_bionics ) {
+        if( bio.id != id ) {
+            continue;
+        }
+        if( !bio.info().activated ) {
+            return false;
+        }
+        if( bio.powered ) {
+            return you.deactivate_bionic( bio );
+        }
+        return you.activate_bionic( bio );
+    }
+    return false;
+}
+
+bool toggle_mutation( const trait_id &id )
+{
+    if( g == nullptr || !id.is_valid() ) {
+        return false;
+    }
+    avatar &you = get_avatar();
+    if( !you.has_trait( id ) || !id.obj().activated ) {
+        return false;
+    }
+    if( you.has_active_mutation( id ) ) {
+        you.deactivate_mutation( id );
+    } else {
+        you.activate_mutation( id );
+    }
+    return true;
 }
 
 auto read_stats_snapshot() -> stats_snapshot
@@ -305,7 +392,11 @@ bool take_deferred_action()
         return false;
     }
     const deferred_kind kind = g_deferred;
+    const bionic_id pending_bio = g_pending_bionic;
+    const trait_id pending_mut = g_pending_mutation;
     g_deferred = deferred_kind::none;
+    g_pending_bionic = bionic_id::NULL_ID();
+    g_pending_mutation = trait_id::NULL_ID();
     avatar &you = get_avatar();
     switch( kind ) {
         case deferred_kind::legacy_info:
@@ -319,6 +410,12 @@ bool take_deferred_action()
             return true;
         case deferred_kind::perks:
             draw_perk_menu( you );
+            return true;
+        case deferred_kind::toggle_bionic:
+            toggle_bionic( pending_bio );
+            return true;
+        case deferred_kind::toggle_mutation:
+            toggle_mutation( pending_mut );
             return true;
         case deferred_kind::none:
         default:

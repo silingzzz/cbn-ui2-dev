@@ -47,6 +47,8 @@ bool take_deferred_action();
 auto read_stats_snapshot() -> stats_snapshot;
 bool is_skill_training( const skill_id &id );
 bool toggle_skill_training( const skill_id &id );
+bool toggle_bionic( const bionic_id &id );
+bool toggle_mutation( const trait_id &id );
 void set_tab( tab_kind tab );
 tab_kind current_tab();
 
