@@ -5,6 +5,7 @@
 #include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_character.h"
+#include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_trade.h"
@@ -1318,5 +1319,32 @@ TEST_CASE("ui2_character_interactive_bionics_and_mutations", "[ui][character]") 
     CHECK( ui2::character::toggle_mutation( active_mut ) );
     CHECK( you.has_active_mutation( active_mut ) == !mut_before );
     CHECK( ui2::character::is_open() );
+}
+
+TEST_CASE("ui2_has_pending_deferred_action_aggregates_modules", "[ui][character]") {
+    clear_all_state();
+    ui2::reset_session();
+
+    CHECK_FALSE( ui2::has_pending_deferred_action() );
+    ui2::craft::request_cancel();
+    CHECK( ui2::has_pending_deferred_action() );
+    CHECK( ui2::craft::take_deferred_cancel() );
+    CHECK_FALSE( ui2::has_pending_deferred_action() );
+}
+
+TEST_CASE("ui2_shell_standalone_direct_open_and_reset", "[ui][character]") {
+    clear_all_state();
+    ui2::reset_session();
+
+    CHECK( ui2::shell::is_shell_bar_visible() );
+    ui2::character::set_tab( ui2::character::tab_kind::bionics );
+    ui2::shell::open_standalone( ui2::shell::panel::character );
+    CHECK( ui2::character::is_open() );
+    CHECK( ui2::character::current_tab() == ui2::character::tab_kind::bionics );
+    CHECK_FALSE( ui2::shell::is_shell_bar_visible() );
+
+    ui2::reset_session();
+    CHECK_FALSE( ui2::character::is_open() );
+    CHECK( ui2::shell::is_shell_bar_visible() );
 }
 #endif

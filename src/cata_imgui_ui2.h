@@ -15,6 +15,9 @@ void draw();
 /// a world so raw item pointers and crafting/notice state do not leak across saves.
 void reset_session();
 
+/// True when any UI 2.0 panel has a queued deferred action awaiting game::handle_action().
+auto has_pending_deferred_action() -> bool;
+
 } // namespace ui2
 
 #endif // TILES

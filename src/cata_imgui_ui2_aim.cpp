@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -14,11 +13,13 @@
 #include "aim_action.h"
 #include "aim_snapshot.h"
 #include "avatar.h"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_zone.h"
+#include "game_inventory.h"
 #include "inventory.h"
 #include "item.h"
 #include "map/map.h"
@@ -36,6 +37,7 @@ namespace
 // ---------------------------------------------------------------------------
 
 bool g_open = false;
+bool g_legacy_inventory_pending = false;
 char g_search[64] = "";
 std::string g_category;   // empty = all categories
 int g_selected = -1;      // index into the snapshot rows of the current frame
@@ -268,6 +270,28 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( !open ) {
+        g_legacy_inventory_pending = false;
+    }
+}
+
+bool has_deferred_action()
+{
+    return g_legacy_inventory_pending;
+}
+
+bool take_deferred_action()
+{
+    if( !g_legacy_inventory_pending ) {
+        return false;
+    }
+    g_legacy_inventory_pending = false;
+    // Switching to the legacy screen replaces this panel: Esc in the old UI
+    // should land back on the map, not on the AIM overlay behind it.
+    set_open( false );
+    cata_imgui::legacy_popup_scope imgui_gate;
+    game_menus::inv::common( get_avatar() );
+    return true;
 }
 
 void draw()
@@ -369,6 +393,10 @@ void draw()
     ImGui::SameLine();
     if( ImGui::Button( g_ground_open ? "收起地面" : "地面物品", ImVec2( 80.0f, 0.0f ) ) ) {
         g_ground_open = !g_ground_open;
+    }
+    ImGui::SameLine();
+    if( ImGui::SmallButton( "旧版背包界面…" ) ) {
+        g_legacy_inventory_pending = true;
     }
 
     ImGui::SameLine();

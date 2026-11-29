@@ -14,6 +14,7 @@ void set_open( bool open );
 void draw();
 
 // PR-5C: map rectangle selection and zone creation.
+auto has_deferred_action() -> bool;
 auto take_map_select_request() -> bool;
 void run_map_select_flow();
 

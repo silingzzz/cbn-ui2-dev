@@ -386,6 +386,11 @@ auto read_stats_snapshot() -> stats_snapshot
     return snap;
 }
 
+bool has_deferred_action()
+{
+    return g_deferred != deferred_kind::none;
+}
+
 bool take_deferred_action()
 {
     if( g == nullptr || g_deferred == deferred_kind::none ) {

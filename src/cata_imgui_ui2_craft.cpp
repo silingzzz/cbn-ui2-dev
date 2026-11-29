@@ -1,4 +1,5 @@
 #include "cata_imgui_ui2_craft.h"
+#include "cata_imgui_ui2_shell.h"
 
 #if defined( TILES )
 
@@ -11,6 +12,7 @@
 #include <imgui.h>
 
 #include "avatar.h"
+#include "cata_imgui.h"
 #include "character.h"
 #include "crafting.h"
 #include "inventory.h"
@@ -33,6 +35,7 @@ char g_search[128] = "";
 int g_activity_total_moves = 0;
 bool g_pending_cancel = false;
 bool g_pending_start = false;
+bool g_legacy_pending = false;
 const recipe *g_pending_recipe = nullptr;
 int g_pending_batch = 1;
 std::string g_notice;
@@ -159,7 +162,7 @@ void set_open( bool open )
 
 bool has_deferred_action()
 {
-    if( g_pending_cancel || g_pending_start ) {
+    if( g_pending_cancel || g_pending_start || g_legacy_pending ) {
         return true;
     }
     return g_open && !g_queue_blocked && !get_avatar().activity && !g_queue.empty();
@@ -205,6 +208,7 @@ void reset_session()
     g_activity_total_moves = 0;
     g_pending_cancel = false;
     g_pending_start = false;
+    g_legacy_pending = false;
     g_pending_recipe = nullptr;
     g_pending_batch = 1;
     g_notice.clear();
@@ -219,6 +223,13 @@ void reset_session()
 
 bool take_deferred_action()
 {
+    if( g_legacy_pending ) {
+        g_legacy_pending = false;
+        set_open( false );
+        cata_imgui::legacy_popup_scope imgui_gate;
+        get_avatar().craft();
+        return true;
+    }
     if( take_deferred_cancel() ) {
         return true;
     }
@@ -232,6 +243,9 @@ bool take_deferred_action()
             return true;
         }
         start_craft( *rec, std::max( 1, std::min( g_pending_batch, 50 ) ) );
+        if( you.activity && you.activity->id().str() == "ACT_CRAFT" ) {
+            ui2::shell::return_to_game();
+        }
         return true;
     }
     if( g_open && !g_queue_blocked && !you.activity && !g_queue.empty() ) {
@@ -242,6 +256,7 @@ bool take_deferred_action()
             start_craft( *entry.rec, entry.batch );
             if( you.activity && you.activity->id().str() == "ACT_CRAFT" ) {
                 g_queue.erase( g_queue.begin() );
+                ui2::shell::return_to_game();
             } else {
                 g_queue_blocked = true;
                 g_notice = "队列首项未能启动，队列已暂停。";
@@ -311,6 +326,10 @@ void draw()
                          static_cast<int>( rows.size() ), g_batch );
     ImGui::SameLine();
     ImGui::Checkbox( "仅材料齐全", &g_only_craftable );
+    ImGui::SameLine();
+    if( ImGui::SmallButton( "旧版制作界面…" ) ) {
+        g_legacy_pending = true;
+    }
     // Keep top action buttons on a fixed row above the notice text so notices
     // appearing or changing length never shift the cancel button vertically.
     if( g_selected == nullptr ) {

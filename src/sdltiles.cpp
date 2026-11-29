@@ -6,6 +6,7 @@
 #    include "cata_tiles.h"
 #    include "cata_utility.h"
 #    include "cata_imgui.h"
+#    include "cata_imgui_ui2.h"
 #    include "cata_imgui_ui2_gear.h"
 #    include "cata_imgui_ui2_craft.h"
 #    include "cata_imgui_ui2_messages.h"
@@ -3813,8 +3814,7 @@ static void CheckMessages()
     // An overlay button queued a game action (e.g. item "use"). Wake the game
     // input loop with one synthetic click; game::handle_action consumes the
     // request before looking at that click, so it cannot move or select.
-    if( ( ui2::gear::has_deferred_action() || ui2::messages::has_deferred_action() ||
-          ui2::craft::has_deferred_action() || ui2::world::has_request() ||
+    if( ( ui2::has_pending_deferred_action() ||
           ( ui2::world::is_open() && get_avatar().has_destination() ) ) &&
         last_input.type == input_event_t::error ) {
         last_input = input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse );
@@ -4176,6 +4176,10 @@ input_event input_manager::get_input_event()
             if( last_input.type != input_event_t::error ) {
                 break;
             }
+            if( ui2::has_pending_deferred_action() ) {
+                last_input.type = input_event_t::timeout;
+                break;
+            }
             SDL_Delay( 1 );
         } while( last_input.type == input_event_t::error );
     } else if( inputdelay > 0 ) {
@@ -4187,6 +4191,10 @@ input_event input_manager::get_input_event()
             CheckMessages();
             endtime = SDL_GetTicks();
             if( last_input.type != input_event_t::error ) {
+                break;
+            }
+            if( ui2::has_pending_deferred_action() ) {
+                last_input.type = input_event_t::timeout;
                 break;
             }
             SDL_Delay( 1 );

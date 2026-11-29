@@ -12,6 +12,7 @@
 
 #include "avatar.h"
 #include "calendar.h"
+#include "cata_imgui.h"
 #include "game.h"
 #include "mission.h"
 #include "npc.h"
@@ -27,6 +28,7 @@ ui2::missions::tab_kind g_tab = ui2::missions::tab_kind::active;
 int g_selected_uid = -1;
 char g_filter[64] = "";
 std::string g_notice;
+bool g_legacy_pending = false;
 
 bool contains_ci( const std::string &haystack, const std::string &needle )
 {
@@ -102,7 +104,25 @@ void set_open( bool open )
     g_open = open;
     if( !open ) {
         g_notice.clear();
+        g_legacy_pending = false;
     }
+}
+
+bool has_deferred_action()
+{
+    return g_legacy_pending;
+}
+
+bool take_deferred_action()
+{
+    if( !g_legacy_pending || g == nullptr ) {
+        return false;
+    }
+    g_legacy_pending = false;
+    set_open( false );
+    cata_imgui::legacy_popup_scope imgui_gate;
+    g->list_missions();
+    return true;
 }
 
 void reset_session()
@@ -112,6 +132,7 @@ void reset_session()
     g_selected_uid = -1;
     g_filter[0] = '\0';
     g_notice.clear();
+    g_legacy_pending = false;
 }
 
 void set_tab( tab_kind tab )
@@ -188,6 +209,10 @@ void draw()
         if( ImGui::Button( "清空" ) ) {
             g_filter[0] = '\0';
         }
+    }
+    ImGui::SameLine();
+    if( ImGui::SmallButton( "旧版任务界面…" ) ) {
+        g_legacy_pending = true;
     }
 
     if( tracked != nullptr ) {
