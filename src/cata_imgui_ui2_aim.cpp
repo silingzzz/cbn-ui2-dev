@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -287,6 +286,9 @@ bool take_deferred_action()
         return false;
     }
     g_legacy_inventory_pending = false;
+    // Switching to the legacy screen replaces this panel: Esc in the old UI
+    // should land back on the map, not on the AIM overlay behind it.
+    set_open( false );
     cata_imgui::legacy_popup_scope imgui_gate;
     game_menus::inv::common( get_avatar() );
     return true;

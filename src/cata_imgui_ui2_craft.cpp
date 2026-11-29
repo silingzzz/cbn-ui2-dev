@@ -225,6 +225,7 @@ bool take_deferred_action()
 {
     if( g_legacy_pending ) {
         g_legacy_pending = false;
+        set_open( false );
         cata_imgui::legacy_popup_scope imgui_gate;
         get_avatar().craft();
         return true;

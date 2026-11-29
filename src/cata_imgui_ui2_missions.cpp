@@ -119,6 +119,8 @@ bool take_deferred_action()
         return false;
     }
     g_legacy_pending = false;
+    set_open( false );
+    cata_imgui::legacy_popup_scope imgui_gate;
     g->list_missions();
     return true;
 }
