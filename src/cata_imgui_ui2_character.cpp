@@ -40,6 +40,7 @@ deferred_kind g_deferred = deferred_kind::none;
 bionic_id g_pending_bionic = bionic_id::NULL_ID();
 trait_id g_pending_mutation = trait_id::NULL_ID();
 ui2::character::tab_kind g_tab = ui2::character::tab_kind::stats;
+bool g_request_tab_select = false;
 bool g_only_trained_skills = false;
 char g_filter[64] = "";
 
@@ -285,6 +286,9 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( open ) {
+        g_request_tab_select = true;
+    }
 }
 
 void reset_session()
@@ -294,6 +298,7 @@ void reset_session()
     g_pending_bionic = bionic_id::NULL_ID();
     g_pending_mutation = trait_id::NULL_ID();
     g_tab = tab_kind::stats;
+    g_request_tab_select = false;
     g_only_trained_skills = false;
     g_filter[0] = '\0';
 }
@@ -301,6 +306,7 @@ void reset_session()
 void set_tab( tab_kind tab )
 {
     g_tab = tab;
+    g_request_tab_select = true;
 }
 
 tab_kind current_tab()
@@ -484,34 +490,51 @@ void draw()
 
     ImGui::Separator();
 
+    const bool request_tab_select = g_request_tab_select;
     if( ImGui::BeginTabBar( "##char_overview_tabs" ) ) {
-        if( ImGui::BeginTabItem( "属性与状态###char_stats" ) ) {
+        const ImGuiTabItemFlags stats_flags =
+            request_tab_select && g_tab == tab_kind::stats ?
+            ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        const ImGuiTabItemFlags skills_flags =
+            request_tab_select && g_tab == tab_kind::skills ?
+            ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        const ImGuiTabItemFlags traits_flags =
+            request_tab_select && g_tab == tab_kind::traits ?
+            ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        const ImGuiTabItemFlags bionics_flags =
+            request_tab_select && g_tab == tab_kind::bionics ?
+            ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        const ImGuiTabItemFlags effects_flags =
+            request_tab_select && g_tab == tab_kind::effects ?
+            ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        if( ImGui::BeginTabItem( "属性与状态###char_stats", nullptr, stats_flags ) ) {
             g_tab = tab_kind::stats;
             draw_stats_tab( you );
             ImGui::EndTabItem();
         }
-        if( ImGui::BeginTabItem( "技能###char_skills" ) ) {
+        if( ImGui::BeginTabItem( "技能###char_skills", nullptr, skills_flags ) ) {
             g_tab = tab_kind::skills;
             draw_skills_tab( you );
             ImGui::EndTabItem();
         }
-        if( ImGui::BeginTabItem( "专长与特质###char_traits" ) ) {
+        if( ImGui::BeginTabItem( "专长与特质###char_traits", nullptr, traits_flags ) ) {
             g_tab = tab_kind::traits;
             draw_traits_tab( you );
             ImGui::EndTabItem();
         }
-        if( ImGui::BeginTabItem( "义体###char_bionics" ) ) {
+        if( ImGui::BeginTabItem( "义体###char_bionics", nullptr, bionics_flags ) ) {
             g_tab = tab_kind::bionics;
             draw_bionics_tab( you );
             ImGui::EndTabItem();
         }
-        if( ImGui::BeginTabItem( "状态效果###char_effects" ) ) {
+        if( ImGui::BeginTabItem( "状态效果###char_effects", nullptr, effects_flags ) ) {
             g_tab = tab_kind::effects;
             draw_effects_tab( you );
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
+    g_request_tab_select = false;
 
     ImGui::End();
 }
