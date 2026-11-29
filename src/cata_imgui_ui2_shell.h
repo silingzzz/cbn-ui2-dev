@@ -39,6 +39,10 @@ auto is_shell_bar_visible() -> bool;
 void set_shell_bar_visible( bool visible );
 void reset_session();
 
+/// Close every business panel, leave ImGui and return to the map in one step.
+/// Used when a long-running activity starts and the player must see time pass.
+void return_to_game();
+
 /// Close every business panel, leaving the overlay itself open.
 void close_all();
 

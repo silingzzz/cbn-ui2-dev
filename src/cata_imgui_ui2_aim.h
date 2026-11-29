@@ -18,6 +18,12 @@ void toggle();
 auto is_open() -> bool;
 void set_open( bool open );
 
+/// True when the panel queued the legacy inventory fallback.
+bool has_deferred_action();
+
+/// Run the queued legacy inventory fallback from game::handle_action().
+bool take_deferred_action();
+
 } // namespace aim
 } // namespace ui2
 

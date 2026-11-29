@@ -7,6 +7,7 @@
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_messages.h"
+#include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
 #include "cata_imgui_ui2_zone.h"
@@ -1966,6 +1967,12 @@ bool game::handle_action()
     }
     if( ui2::zone::take_map_select_request() ) {
         ui2::zone::run_map_select_flow();
+        return false;
+    }
+    if( ui2::aim::take_deferred_action() ) {
+        return false;
+    }
+    if( ui2::missions::take_deferred_action() ) {
         return false;
     }
     if( ui2::gear::take_deferred_action() ) {

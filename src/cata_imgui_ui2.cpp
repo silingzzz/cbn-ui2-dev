@@ -33,11 +33,13 @@ void reset_session()
 
 auto has_pending_deferred_action() -> bool
 {
-    return ui2::zone::has_deferred_action() ||
+    return ui2::aim::has_deferred_action() ||
+           ui2::zone::has_deferred_action() ||
            ui2::gear::has_deferred_action() ||
            ui2::messages::has_deferred_action() ||
            ui2::craft::has_deferred_action() ||
            ui2::character::has_deferred_action() ||
+           ui2::missions::has_deferred_action() ||
            ui2::trade::has_deferred_action() ||
            ui2::veh::has_deferred_action() ||
            ui2::world::has_request();

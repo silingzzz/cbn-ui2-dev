@@ -11,6 +11,7 @@
 
 #include <imgui.h>
 
+#include "cata_imgui.h"
 #include "messages.h"
 #include "output.h"
 
@@ -21,6 +22,7 @@ bool g_open = false;
 char g_search[128] = {};
 int g_selected = -1;
 bool g_clear_pending = false;
+bool g_legacy_pending = false;
 bool g_confirm_clear = false;
 std::string g_notice;
 
@@ -63,15 +65,24 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( !open ) {
+        g_legacy_pending = false;
+    }
 }
 
 bool has_deferred_action()
 {
-    return g_clear_pending;
+    return g_clear_pending || g_legacy_pending;
 }
 
 bool take_deferred_action()
 {
+    if( g_legacy_pending ) {
+        g_legacy_pending = false;
+        cata_imgui::legacy_popup_scope imgui_gate;
+        Messages::display_messages();
+        return true;
+    }
     if( !g_clear_pending ) {
         return false;
     }
@@ -122,6 +133,10 @@ void draw()
     ImGui::SameLine();
     ImGui::TextDisabled( "显示 %d / %d 条", static_cast<int>( visible.size() ),
                          static_cast<int>( all.size() ) );
+    ImGui::SameLine();
+    if( ImGui::SmallButton( "旧版消息界面…" ) ) {
+        g_legacy_pending = true;
+    }
     // Keep the destructive action on its own row.  Sharing the search row put
     // its hit box underneath the wide search widget on some DPI/font metrics.
     ImGui::NewLine();

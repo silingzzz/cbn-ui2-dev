@@ -23,6 +23,12 @@ void set_open( bool open );
 void reset_session();
 void draw();
 
+/// True when the panel queued the legacy mission-list fallback.
+bool has_deferred_action();
+
+/// Run the queued legacy mission-list fallback from game::handle_action().
+bool take_deferred_action();
+
 // Helper used by UI and Catch2 tests to set the player's tracked mission
 // immediately without closing the panel.
 bool track_mission( mission *target );

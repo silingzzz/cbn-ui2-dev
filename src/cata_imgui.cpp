@@ -46,6 +46,26 @@ bool g_redraw_pending = false;
 bool g_clear_text_focus = false;
 SDL_Window *g_window = nullptr;
 SDL_Renderer *g_renderer = nullptr;
+// Text input is enabled only while an ImGui widget actually wants text. SDL's
+// global text-input mode activates the OS IME on Windows; leaving it on for
+// button-only overlays makes the IME swallow letters after the overlay closes,
+// killing game keys until the window is refocused.
+bool g_text_input_active = false;
+
+static void sync_text_input( bool want_text )
+{
+    if( g_window == nullptr ) {
+        g_text_input_active = false;
+        return;
+    }
+    if( want_text && !g_text_input_active ) {
+        SDL_StartTextInput( g_window );
+        g_text_input_active = true;
+    } else if( !want_text && g_text_input_active ) {
+        SDL_StopTextInput( g_window );
+        g_text_input_active = false;
+    }
+}
 
 // Legacy ncurses popups (query_popup) need the mouse and keyboard while they
 // are running. The overlay yields for their lifetime and is restored after.
@@ -325,11 +345,14 @@ void toggle()
         ++g_trace.toggles;
     }
     if( g_open ) {
-        SDL_StartTextInput( g_window );
+        // Do not enable SDL text input globally: wait until a widget reports
+        // ImGuiIO::WantTextInput. Most UI2 panels are button/list driven and
+        // must not turn on the OS IME just because the shell opened.
+        sync_text_input( false );
         ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
-        SDL_StopTextInput( g_window );
+        sync_text_input( false );
         g_redraw_pending = true;
         g_mouse_passthrough = false;
         // A focused text widget would otherwise keep eating keystrokes after the
@@ -619,6 +642,7 @@ void begin_legacy_popup()
         g_open = false;
         g_redraw_pending = true;
         g_clear_text_focus = true;
+        sync_text_input( false );
         forget_key_ownership();
     }
 }
@@ -678,6 +702,10 @@ auto render( SDL_Renderer *renderer ) -> void
     }
 
     ImGui::NewFrame();
+    // Keep SDL text input in step with the focused ImGui widget. This runs
+    // before the panels draw, so a newly focused search box takes effect on the
+    // next frame; releasing it immediately restores normal game key handling.
+    sync_text_input( g_open && ImGui::GetIO().WantTextInput );
     trace_frame();
     if( g_clear_text_focus ) {
         // Drop any focused widget so a closed overlay stops consuming keys.

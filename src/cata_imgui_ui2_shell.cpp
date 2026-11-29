@@ -228,6 +228,15 @@ void reset_session()
     g_shell_bar_visible = true;
 }
 
+void return_to_game()
+{
+    close_all();
+    g_shell_bar_visible = true;
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+}
+
 void draw()
 {
     // If a standalone panel was closed via its window close button (X), leave
