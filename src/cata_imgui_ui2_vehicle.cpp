@@ -387,29 +387,6 @@ void draw()
         }
 
         ImGui::Separator();
-        if( g_selected_part >= 0 ) {
-            for( const vpart_reference &vpr : v.get_all_parts() ) {
-                if( static_cast<int>( vpr.part_index() ) != g_selected_part ) {
-                    continue;
-                }
-                const vehicle_part &pt = vpr.part();
-                const auto max_hp = vpr.info().durability;
-                const auto is_broken = pt.is_broken();
-                const auto is_damaged = is_broken || ( max_hp > 0 && pt.hp() < max_hp );
-                ImGui::TextColored( ImVec4( 0.65f, 0.88f, 1.0f, 1.0f ),
-                                    "部件：%s", vpr.info().name().c_str() );
-                ImGui::Text( "耐久：%d / %d  │  状态：%s", pt.hp(), max_hp,
-                             is_broken ? "已损坏" : ( is_damaged ? "受损" : "正常" ) );
-                if( ImGui::Button( "定位改装…###selected_part_goto" ) ) {
-                    g_pending_veh = &v;
-                    g_pending_mount = pt.mount;
-                    g_deferred = deferred_kind::interact;
-                }
-                break;
-            }
-            ImGui::Separator();
-        }
-
         int shown = 0;
         for( const vpart_reference &vpr : v.get_all_parts() ) {
             const vehicle_part &pt = vpr.part();
@@ -439,6 +416,17 @@ void draw()
             }
             if( is_damaged ) {
                 ImGui::PopStyleColor();
+            }
+            if( g_selected_part == part_index ) {
+                ImGui::Indent( 12.0f );
+                ImGui::Text( "耐久：%d / %d  │  状态：%s", pt.hp(), max_hp,
+                             is_broken ? "已损坏" : ( is_damaged ? "受损" : "正常" ) );
+                if( ImGui::Button( "定位改装…###selected_part_goto" ) ) {
+                    g_pending_veh = &v;
+                    g_pending_mount = pt.mount;
+                    g_deferred = deferred_kind::interact;
+                }
+                ImGui::Unindent( 12.0f );
             }
         }
         if( shown == 0 ) {

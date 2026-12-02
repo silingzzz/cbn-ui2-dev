@@ -187,7 +187,15 @@ void draw_traits_tab( const avatar &you )
             std::snprintf( label, sizeof( label ), "%s%s###mut_row",
                            mdata.activated ? ( active ? "[开启] " : "[关闭] " ) : "",
                            name.c_str() );
-            if( ImGui::Selectable( label, g_selected_mutation == mut ) ) {
+            const float toggle_w = mdata.activated
+                                   ? ImGui::CalcTextSize( active ? "关闭" : "开启" ).x +
+                                   ImGui::GetStyle().FramePadding.x * 2.0f +
+                                   ImGui::GetStyle().ItemSpacing.x + 8.0f
+                                   : 0.0f;
+            const ImVec2 row_size( toggle_w > 0.0f ?
+                                   ImGui::GetContentRegionAvail().x - toggle_w : 0.0f, 0.0f );
+            if( ImGui::Selectable( label, g_selected_mutation == mut,
+                                   ImGuiSelectableFlags_None, row_size ) ) {
                 g_selected_mutation = mut;
             }
             if( mdata.activated ) {
@@ -205,25 +213,22 @@ void draw_traits_tab( const avatar &you )
                 }
             }
             ImGui::PopID();
-        }
 
-        if( g_selected_mutation.is_valid() && you.has_trait( g_selected_mutation ) ) {
-            const mutation_branch &mdata = g_selected_mutation.obj();
-            ImGui::Separator();
-            ImGui::TextColored( ImVec4( 0.65f, 0.88f, 1.0f, 1.0f ),
-                                "变异：%s", mdata.name().c_str() );
-            if( mdata.activated ) {
-                ImGui::Text( "状态：%s", you.has_active_mutation( g_selected_mutation ) ?
-                             "已开启" : "已关闭" );
-            } else {
-                ImGui::TextDisabled( "状态：被动" );
-            }
-            if( mdata.points != 0 ) {
-                ImGui::Text( "点数：%d", mdata.points );
-            }
-            ImGui::TextWrapped( "%s", mdata.desc().c_str() );
-            if( ImGui::Button( "打开旧版变异界面…###legacy_mut_detail" ) ) {
-                g_deferred = deferred_kind::mutations;
+            if( g_selected_mutation == mut ) {
+                ImGui::Indent( 12.0f );
+                if( mdata.activated ) {
+                    ImGui::Text( "状态：%s", active ? "已开启" : "已关闭" );
+                } else {
+                    ImGui::TextDisabled( "状态：被动" );
+                }
+                if( mdata.points != 0 ) {
+                    ImGui::Text( "点数：%d", mdata.points );
+                }
+                ImGui::TextWrapped( "%s", mdata.desc().c_str() );
+                if( ImGui::Button( "打开旧版变异界面…###legacy_mut_detail" ) ) {
+                    g_deferred = deferred_kind::mutations;
+                }
+                ImGui::Unindent( 12.0f );
             }
         }
     }
