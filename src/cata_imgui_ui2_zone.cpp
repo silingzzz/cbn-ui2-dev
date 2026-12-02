@@ -180,8 +180,14 @@ void draw()
         }
     }
 
-    ImGui::SetNextWindowPos( ImVec2( 60.0f, 620.0f ), ImGuiCond_Always );
-    ImGui::SetNextWindowSize( ImVec2( 1180.0f, 370.0f ), ImGuiCond_Always );
+    // Keep the zone window inside the drawable area.  The old fixed y=620
+    // pushed the row list and the "框选新建区域…" button off-screen on shorter
+    // windows, which made those controls look unresponsive.
+    const ImVec2 display_size = ImGui::GetIO().DisplaySize;
+    const float zone_height = 370.0f;
+    const float zone_y = std::max( 60.0f, display_size.y - zone_height - 16.0f );
+    ImGui::SetNextWindowPos( ImVec2( 60.0f, zone_y ), ImGuiCond_Always );
+    ImGui::SetNextWindowSize( ImVec2( 1180.0f, zone_height ), ImGuiCond_Always );
 
     if( !ImGui::Begin( "区域与营地（PR-5 预览）", &g_open ) ) {
         ImGui::End();
@@ -193,7 +199,7 @@ void draw()
     ImGui::SameLine();
     ImGui::TextDisabled( "共 %u 个区域", mgr.size() );
     ImGui::SameLine();
-    if( ImGui::Button( "框选新建区域…" ) ) {
+    if( ImGui::Button( "框选新建区域…", ImVec2( 150.0f, 26.0f ) ) ) {
         g_map_select_request = true;
         g_map_select_for_edit = false;
         g_edit_target = nullptr;
@@ -277,7 +283,8 @@ void draw()
         std::snprintf( label, sizeof( label ), "%s ｜ %s ｜ %s",
                        z.get_name().c_str(), type_name.c_str(), z.get_enabled() ? "启用" : "停用" );
         const bool selected = g_selected == &z;
-        if( ImGui::Selectable( label, selected ) ) {
+        if( ImGui::Selectable( label, selected, ImGuiSelectableFlags_None,
+                               ImVec2( ImGui::GetContentRegionAvail().x, 24.0f ) ) ) {
             g_selected = &z;
         }
     }

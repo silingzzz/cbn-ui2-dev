@@ -504,7 +504,7 @@ void draw()
                     }
                     ImGui::SameLine();
                 }
-                if( ImGui::SmallButton( "移除" ) ) {
+                if( ImGui::Button( "移除", ImVec2( 56.0f, 22.0f ) ) ) {
                     g_queue.erase( g_queue.begin() + static_cast<std::ptrdiff_t>( i ) );
                     g_queue_blocked = false;
                     ImGui::PopID();
