@@ -38,6 +38,7 @@ enum class deferred_kind {
 bool g_open = false;
 vehicle *g_selected = nullptr;
 vehicle *g_pending_veh = nullptr;
+auto g_selected_part = -1;
 tripoint_mnt_veh g_pending_mount = tripoint_mnt_veh::zero();
 deferred_kind g_deferred = deferred_kind::none;
 bool g_damaged_only = false;
@@ -106,6 +107,7 @@ void reset_session()
     g_open = false;
     g_selected = nullptr;
     g_pending_veh = nullptr;
+    g_selected_part = -1;
     g_pending_mount = tripoint_mnt_veh::zero();
     g_deferred = deferred_kind::none;
     g_damaged_only = false;
@@ -275,6 +277,7 @@ void draw()
     const std::vector<vehicle *> nearby = collect_nearby_vehicles();
     if( std::find( nearby.begin(), nearby.end(), g_selected ) == nearby.end() ) {
         g_selected = nearby.empty() ? nullptr : nearby.front();
+        g_selected_part = -1;
     }
 
     ImGui::Checkbox( "仅看受损/损坏部件", &g_damaged_only );
@@ -304,6 +307,9 @@ void draw()
             std::snprintf( label, sizeof( label ), "%s (受损 %d)##veh_%zu",
                            v->name.c_str(), damaged, i );
             if( ImGui::Selectable( label, g_selected == v ) ) {
+                if( g_selected != v ) {
+                    g_selected_part = -1;
+                }
                 g_selected = v;
             }
         }
@@ -381,38 +387,59 @@ void draw()
         }
 
         ImGui::Separator();
-        int shown = 0;
-        for( const vpart_reference &vpr : v.get_all_parts() ) {
-            const vehicle_part &pt = vpr.part();
-            const int max_hp = vpr.info().durability;
-            const bool is_damaged = pt.is_broken() || ( max_hp > 0 && pt.hp() < max_hp );
-            if( g_damaged_only && !is_damaged ) {
-                continue;
-            }
-            const std::string pname = vpr.info().name();
-            if( !contains_ci( pname, g_filter ) ) {
-                continue;
-            }
-            ++shown;
-            ImGui::PushID( static_cast<int>( vpr.part_index() ) );
-            if( is_damaged ) {
-                if( ImGui::SmallButton( "定位改装…###part_goto" ) ) {
+        if( g_selected_part >= 0 ) {
+            for( const vpart_reference &vpr : v.get_all_parts() ) {
+                if( static_cast<int>( vpr.part_index() ) != g_selected_part ) {
+                    continue;
+                }
+                const vehicle_part &pt = vpr.part();
+                const auto max_hp = vpr.info().durability;
+                const auto is_broken = pt.is_broken();
+                const auto is_damaged = is_broken || ( max_hp > 0 && pt.hp() < max_hp );
+                ImGui::TextColored( ImVec4( 0.65f, 0.88f, 1.0f, 1.0f ),
+                                    "部件：%s", vpr.info().name().c_str() );
+                ImGui::Text( "耐久：%d / %d  │  状态：%s", pt.hp(), max_hp,
+                             is_broken ? "已损坏" : ( is_damaged ? "受损" : "正常" ) );
+                if( ImGui::Button( "定位改装…###selected_part_goto" ) ) {
                     g_pending_veh = &v;
                     g_pending_mount = pt.mount;
                     g_deferred = deferred_kind::interact;
                 }
-                ImGui::SameLine();
+                break;
             }
-            if( pt.is_broken() ) {
-                ImGui::TextColored( ImVec4( 1.0f, 0.45f, 0.45f, 1.0f ),
-                                    "[已损坏] %s (0 / %d)", pname.c_str(), max_hp );
-            } else if( max_hp > 0 && pt.hp() < max_hp ) {
-                ImGui::TextColored( ImVec4( 1.0f, 0.80f, 0.35f, 1.0f ),
-                                    "[受损] %s (%d / %d)", pname.c_str(), pt.hp(), max_hp );
-            } else {
-                ImGui::Text( "%s (%d / %d)", pname.c_str(), pt.hp(), max_hp );
+            ImGui::Separator();
+        }
+
+        int shown = 0;
+        for( const vpart_reference &vpr : v.get_all_parts() ) {
+            const vehicle_part &pt = vpr.part();
+            const auto max_hp = vpr.info().durability;
+            const auto is_broken = pt.is_broken();
+            const auto is_damaged = is_broken || ( max_hp > 0 && pt.hp() < max_hp );
+            if( g_damaged_only && !is_damaged ) {
+                continue;
             }
-            ImGui::PopID();
+            const auto pname = vpr.info().name();
+            if( !contains_ci( pname, g_filter ) ) {
+                continue;
+            }
+            ++shown;
+            const auto part_index = static_cast<int>( vpr.part_index() );
+            char label[320];
+            std::snprintf( label, sizeof( label ), "%s%s (%d / %d)##part_%d",
+                           is_broken ? "[已损坏] " : ( is_damaged ? "[受损] " : "" ),
+                           pname.c_str(), pt.hp(), max_hp, part_index );
+            if( is_damaged ) {
+                ImGui::PushStyleColor( ImGuiCol_Text, is_broken ?
+                                       ImVec4( 1.0f, 0.45f, 0.45f, 1.0f ) :
+                                       ImVec4( 1.0f, 0.80f, 0.35f, 1.0f ) );
+            }
+            if( ImGui::Selectable( label, g_selected_part == part_index ) ) {
+                g_selected_part = part_index;
+            }
+            if( is_damaged ) {
+                ImGui::PopStyleColor();
+            }
         }
         if( shown == 0 ) {
             ImGui::TextDisabled( "没有符合条件的部件。" );
