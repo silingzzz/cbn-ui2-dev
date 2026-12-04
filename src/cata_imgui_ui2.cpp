@@ -4,6 +4,7 @@
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
+#include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
 #include "cata_imgui_ui2_character.h"
@@ -22,6 +23,7 @@ void reset_session()
 {
     ui2::shell::reset_session();
     ui2::gear::reset_session();
+    ui2::slash::reset_session();
     ui2::craft::reset_session();
     ui2::messages::reset_session();
     ui2::missions::reset_session();
@@ -36,6 +38,7 @@ auto has_pending_deferred_action() -> bool
     return ui2::aim::has_deferred_action() ||
            ui2::zone::has_deferred_action() ||
            ui2::gear::has_deferred_action() ||
+           ui2::slash::has_deferred_action() ||
            ui2::messages::has_deferred_action() ||
            ui2::craft::has_deferred_action() ||
            ui2::character::has_deferred_action() ||
@@ -54,6 +57,8 @@ void draw()
     ui2::aim::draw();
     // PR-3A: read-only worn/wielded equipment and nested containers.
     ui2::gear::draw();
+    // 0.3 card 1: `/` dual-pane advanced inventory.
+    ui2::slash::draw();
     // PR-4A: recipe browser with a direct path into the existing craft flow.
     ui2::craft::draw();
     // PR-5A: read-only zone inspector with a deferred enable toggle.

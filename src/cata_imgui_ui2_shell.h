@@ -15,6 +15,7 @@ enum class panel {
     none,
     aim,
     gear,
+    slash,
     craft,
     messages,
     zone,
