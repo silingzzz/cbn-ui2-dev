@@ -35,6 +35,7 @@ bool g_legacy_pending = false;
 bool g_status_error = false;
 std::string g_status = "勾选两栏物品后执行搬运；Esc 返回地图。";
 pane_state g_panes[2];
+void ( *g_legacy_opener )() = nullptr;
 
 auto to_kg( units::mass m ) -> double
 {
@@ -365,6 +366,11 @@ void set_open( bool open )
     }
 }
 
+void request_legacy_fallback()
+{
+    g_legacy_pending = true;
+}
+
 bool has_deferred_action()
 {
     return g_legacy_pending;
@@ -376,12 +382,21 @@ bool take_deferred_action()
         return false;
     }
     g_legacy_pending = false;
-    // The legacy screen replaces this panel, so Esc in the old UI lands on the
-    // map rather than on an empty overlay behind it.
-    set_open( false );
+    // Keep this panel open across the legacy screen. legacy_popup_scope hides
+    // the overlay for the duration of the old UI and restores it afterwards, so
+    // Esc in the old UI comes back to a usable dual pane instead of the map.
     cata_imgui::legacy_popup_scope imgui_gate;
-    create_advanced_inv();
+    if( g_legacy_opener != nullptr ) {
+        g_legacy_opener();
+    } else {
+        create_advanced_inv();
+    }
     return true;
+}
+
+void set_legacy_opener_for_test( legacy_opener opener )
+{
+    g_legacy_opener = opener;
 }
 
 void reset_session()
@@ -389,6 +404,7 @@ void reset_session()
     g_open = false;
     g_started = false;
     g_legacy_pending = false;
+    g_legacy_opener = nullptr;
     g_status_error = false;
     g_status = "勾选两栏物品后执行搬运；Esc 返回地图。";
     reset_panes();
@@ -413,23 +429,32 @@ void draw()
     const float width = std::max( 1.0f, std::min( 1180.0f, display.x - 48.0f ) );
     const float height = std::max( 1.0f, std::min( 720.0f, display.y - 48.0f ) );
     const ImVec2 pos( std::max( 8.0f, ( display.x - width ) * 0.5f ),
-                      std::max( 8.0f, ( display.y - height ) * 0.5f ) );
+                      // Nudge up: the full-width fallback bar sits directly
+                      // under the title bar, and the old header row was clicked
+                      // around this height.
+                      std::max( 8.0f, ( display.y - height ) * 0.5f - 24.0f ) );
     ImGui::SetNextWindowPos( pos, ImGuiCond_Always );
     ImGui::SetNextWindowSize( ImVec2( width, height ), ImGuiCond_Always );
+    // No extra top padding: the full-width fallback bar must start at the very
+    // top of the content so a click on the old header row still lands on it.
+    ImGui::PushStyleVar( ImGuiStyleVar_WindowPadding, ImVec2( 12.0f, 0.0f ) );
 
     if( !ImGui::Begin( "高级整理（双栏）", &g_open ) ) {
         ImGui::End();
+        ImGui::PopStyleVar();
         return;
     }
 
+    // Full-width top bar: the old 110px header button was easy to miss by a
+    // few pixels (round 11), which made the fallback look dead even though the
+    // deferred-action chain was wired.
+    if( ImGui::Button( "旧版界面…（打开原生高级整理）", ImVec2( -1.0f, 34.0f ) ) ) {
+        request_legacy_fallback();
+    }
     ImGui::TextColored( ImVec4( 0.55f, 0.82f, 1.0f, 1.0f ), "高级整理" );
     ImGui::SameLine();
     ImGui::TextDisabled( "左：%s ｜ 右：%s", pane_source_label( g_panes[0].source ).c_str(),
                          pane_source_label( g_panes[1].source ).c_str() );
-    ImGui::SameLine();
-    if( ImGui::Button( "旧版界面…", ImVec2( 110.0f, 0.0f ) ) ) {
-        g_legacy_pending = true;
-    }
     ImGui::Separator();
 
     const float footer_height = 58.0f;
@@ -481,6 +506,7 @@ void draw()
     ImGui::PopStyleColor();
 
     ImGui::End();
+    ImGui::PopStyleVar();
 }
 
 } // namespace slash

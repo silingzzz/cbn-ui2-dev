@@ -16,11 +16,21 @@ void toggle();
 auto is_open() -> bool;
 void set_open( bool open );
 
+/// Queue the legacy advanced-inventory fallback. The panel's 旧版界面… control
+/// calls this; the input loop then wakes game::handle_action() through
+/// ui2::has_pending_deferred_action().
+void request_legacy_fallback();
+
 /// True when the panel queued the legacy advanced-inventory fallback.
 bool has_deferred_action();
 
 /// Run the queued legacy `/` screen from game::handle_action().
 bool take_deferred_action();
+
+/// Replace the legacy screen opener. Tests use this to verify the click ->
+/// wake -> consume chain without entering the blocking native UI.
+using legacy_opener = void ( * )();
+void set_legacy_opener_for_test( legacy_opener opener );
 
 /// Clear selection/notice state on a new game session.
 void reset_session();

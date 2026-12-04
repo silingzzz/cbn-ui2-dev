@@ -292,6 +292,48 @@ TEST_CASE( "slash move rejects NO_DROP items on ground and preserves both sides"
 }
 
 #if defined( TILES )
+namespace
+{
+int g_legacy_opener_calls = 0;
+void count_legacy_opener()
+{
+    ++g_legacy_opener_calls;
+}
+} // namespace
+
+TEST_CASE( "slash legacy fallback click reaches the input wake and keeps the panel",
+           "[slash][ui][inventory]" )
+{
+    prepare_world();
+    ui2::reset_session();
+    g_legacy_opener_calls = 0;
+    ui2::slash::set_legacy_opener_for_test( &count_legacy_opener );
+
+    ui2::slash::set_open( true );
+    REQUIRE( ui2::slash::is_open() );
+
+    // The button only queues work; this is exactly what the input loop polls
+    // before it synthesises the wake click for game::handle_action().
+    ui2::slash::request_legacy_fallback();
+    CHECK( ui2::slash::has_deferred_action() );
+    CHECK( ui2::has_pending_deferred_action() );
+
+    // handle_action consumes the request and opens the native screen once.
+    CHECK( ui2::slash::take_deferred_action() );
+    CHECK( g_legacy_opener_calls == 1 );
+    CHECK_FALSE( ui2::has_pending_deferred_action() );
+
+    // Returning from the native screen must leave the dual pane usable.
+    CHECK( ui2::slash::is_open() );
+
+    // One request can only open the legacy screen once.
+    CHECK_FALSE( ui2::slash::take_deferred_action() );
+    CHECK( g_legacy_opener_calls == 1 );
+
+    ui2::slash::set_legacy_opener_for_test( nullptr );
+    ui2::reset_session();
+}
+
 TEST_CASE( "slash legacy fallback has no pending deferred action at rest",
            "[slash][ui][inventory]" )
 {
