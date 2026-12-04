@@ -71,6 +71,9 @@ enum class slash_move_status {
     overvolume,
     no_space,
     liquid,
+    /// Destination tile or item flags (DESTROY_ITEM, NO_DROP, DESTROY_ON_DROP)
+    /// reject the drop before anything is detached.
+    no_drop,
 };
 
 struct slash_move_request {

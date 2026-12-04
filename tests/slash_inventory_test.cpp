@@ -4,6 +4,9 @@
 
 #include "avatar.h"
 #include "catch/catch.hpp"
+#include "cata_imgui_ui2.h"
+#include "cata_imgui_ui2_slash.h"
+#include "flag.h"
 #include "game.h"
 #include "item.h"
 #include "map/map.h"
@@ -52,6 +55,15 @@ auto requests_for( const slash_snapshot &snap ) -> std::vector<slash_move_reques
         requests.push_back( { slash_row_key( row ) } );
     }
     return requests;
+}
+
+auto item_count( const slash_snapshot &snap ) -> int
+{
+    int total = 0;
+    for( const slash_row &row : snap.rows ) {
+        total += row.count;
+    }
+    return total;
 }
 
 } // namespace
@@ -208,3 +220,86 @@ TEST_CASE( "slash vehicle cargo source can move items into the backpack",
     CHECK( build_slash_snapshot( you, vehicle ).rows.empty() );
     CHECK( find_row( build_slash_snapshot( you, inventory ), "jeans" ) != nullptr );
 }
+
+TEST_CASE( "slash move rejects destroy-item ground and preserves both sides",
+           "[slash][ui][pickup][inventory]" )
+{
+    const tripoint_bub_ms center = prepare_world();
+    avatar &you = get_avatar();
+    map &here = get_map();
+    const tripoint_bub_ms target = center + tripoint_east;
+    here.ter_set( target, ter_id( "t_lava" ) );
+    REQUIRE( here.has_flag( "DESTROY_ITEM", target ) );
+
+    you.i_add( item::spawn( "bandages" ) );
+    you.i_add( item::spawn( "hammer" ) );
+
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_source ground{ slash_source_kind::ground, tripoint_rel_ms::east() };
+    const slash_snapshot inventory_before = build_slash_snapshot( you, inventory );
+    const slash_snapshot ground_before = build_slash_snapshot( you, ground );
+    REQUIRE( inventory_before.rows.size() == 2 );
+    const int total_before = item_count( inventory_before ) + item_count( ground_before );
+
+    const slash_move_report report =
+        slash_move_rows( you, inventory, ground, requests_for( inventory_before ) );
+    CHECK( report.status == slash_move_status::no_drop );
+    CHECK( report.moved == 0 );
+    CHECK( report.message.find( "留在原位" ) != std::string::npos );
+
+    const slash_snapshot inventory_after = build_slash_snapshot( you, inventory );
+    const slash_snapshot ground_after = build_slash_snapshot( you, ground );
+    CHECK( item_count( inventory_after ) == item_count( inventory_before ) );
+    CHECK( item_count( ground_after ) == item_count( ground_before ) );
+    CHECK( item_count( inventory_after ) + item_count( ground_after ) == total_before );
+
+    // Restore the tile so later cases do not inherit the destroy-item terrain.
+    here.ter_set( target, ter_id( "t_floor" ) );
+}
+
+TEST_CASE( "slash move rejects NO_DROP items on ground and preserves both sides",
+           "[slash][ui][pickup][inventory]" )
+{
+    const tripoint_bub_ms center = prepare_world();
+    avatar &you = get_avatar();
+    map &here = get_map();
+    const tripoint_bub_ms target = center + tripoint_east;
+    here.ter_set( target, ter_id( "t_floor" ) );
+    REQUIRE_FALSE( here.has_flag( "DESTROY_ITEM", target ) );
+
+    item &held = you.i_add( item::spawn( "bandages" ) );
+    held.set_flag( flag_NO_DROP );
+
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_source ground{ slash_source_kind::ground, tripoint_rel_ms::east() };
+    const slash_snapshot inventory_before = build_slash_snapshot( you, inventory );
+    const slash_snapshot ground_before = build_slash_snapshot( you, ground );
+    REQUIRE( inventory_before.rows.size() == 1 );
+    const int total_before = item_count( inventory_before ) + item_count( ground_before );
+
+    const slash_move_report report =
+        slash_move_rows( you, inventory, ground, requests_for( inventory_before ) );
+    CHECK( report.status == slash_move_status::no_drop );
+    CHECK( report.moved == 0 );
+    CHECK( report.message.find( "留在原位" ) != std::string::npos );
+
+    const slash_snapshot inventory_after = build_slash_snapshot( you, inventory );
+    const slash_snapshot ground_after = build_slash_snapshot( you, ground );
+    CHECK( item_count( inventory_after ) == item_count( inventory_before ) );
+    CHECK( item_count( ground_after ) == item_count( ground_before ) );
+    CHECK( item_count( inventory_after ) + item_count( ground_after ) == total_before );
+    CHECK( here.i_at( target ).empty() );
+}
+
+#if defined( TILES )
+TEST_CASE( "slash legacy fallback has no pending deferred action at rest",
+           "[slash][ui][inventory]" )
+{
+    ui2::reset_session();
+    CHECK_FALSE( ui2::has_pending_deferred_action() );
+    CHECK_FALSE( ui2::slash::has_deferred_action() );
+    // Nothing was queued, so the consumer must not report work either.
+    CHECK_FALSE( ui2::slash::take_deferred_action() );
+    CHECK_FALSE( ui2::has_pending_deferred_action() );
+}
+#endif

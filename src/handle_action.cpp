@@ -1996,6 +1996,10 @@ bool game::handle_action()
     if( ui2::veh::take_deferred_action() ) {
         return false;
     }
+    if( ui2::slash::take_deferred_action() ) {
+        // The fallback opens the legacy advanced-inventory screen.
+        return false;
+    }
     ui2::world::request world_request;
     if( ui2::world::take_request( world_request ) ) {
         const avatar &you = get_avatar();

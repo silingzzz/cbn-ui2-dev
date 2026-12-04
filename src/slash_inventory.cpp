@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "character.h"
+#include "flag.h"
 #include "game_constants.h"
 #include "inventory.h"
 #include "item.h"
@@ -177,34 +178,40 @@ auto detach_from( const source_view &source, item *it ) -> detached_ptr<item>
     return detached_ptr<item>();
 }
 
-/// Insert one detached item into the destination source. Returns false only when
-/// the destination could not take the whole item and the fallback had to place it
-/// somewhere else; the item is never deleted here.
-auto deliver( Character &who, const source_view &dest, detached_ptr<item> piece ) -> bool
+/// Insert one detached item into the destination source. Returns the item when
+/// the destination refuses it; the caller must put that leftover back where it
+/// came from instead of dropping it into the player's backpack.
+auto deliver( Character &who, const source_view &dest, detached_ptr<item> piece )
+-> detached_ptr<item>
 {
     switch( dest.kind ) {
         case slash_source_kind::inventory:
+            // The inventory always accepts the item; no fallback is involved.
             who.i_add( std::move( piece ) );
-            return true;
-        case slash_source_kind::ground: {
-            detached_ptr<item> left = dest.here->add_item_or_charges( dest.pos,
-                                      std::move( piece ) );
-            if( !left ) {
-                return true;
-            }
-            who.i_add_or_drop( std::move( left ) );
-            return false;
-        }
-        case slash_source_kind::vehicle: {
-            detached_ptr<item> left = dest.veh->add_item( dest.vstor, std::move( piece ) );
-            if( !left ) {
-                return true;
-            }
-            dest.here->add_item_or_charges( dest.pos, std::move( left ) );
-            return false;
-        }
+            return detached_ptr<item>();
+        case slash_source_kind::ground:
+            return dest.here->add_item_or_charges( dest.pos, std::move( piece ) );
+        case slash_source_kind::vehicle:
+            return dest.veh->add_item( dest.vstor, std::move( piece ) );
     }
-    return false;
+    return std::move( piece );
+}
+
+/// Put a refused item back into the source it was detached from. Returns the
+/// leftover only when even the original source cannot hold it any more.
+auto restore_to_source( const source_view &source, detached_ptr<item> piece )
+-> detached_ptr<item>
+{
+    switch( source.kind ) {
+        case slash_source_kind::inventory:
+            source.inv->add_item( std::move( piece ), false );
+            return detached_ptr<item>();
+        case slash_source_kind::ground:
+            return source.here->add_item_or_charges( source.pos, std::move( piece ), false );
+        case slash_source_kind::vehicle:
+            return source.veh->add_item( source.vstor, std::move( piece ) );
+    }
+    return std::move( piece );
 }
 
 auto destination_rejection( Character &who, const source_view &dest, units::mass weight,
@@ -233,6 +240,10 @@ auto destination_rejection( Character &who, const source_view &dest, units::mass
             }
             return slash_move_status::ok;
         case slash_source_kind::ground:
+            if( dest.here->has_flag( "DESTROY_ITEM", dest.pos ) ) {
+                why = "此格会销毁物品";
+                return slash_move_status::no_drop;
+            }
             if( !dest.here->can_put_items( dest.pos ) ) {
                 why = "此格不能放物品";
                 return slash_move_status::no_space;
@@ -414,6 +425,12 @@ auto slash_move_rows( Character &who, const slash_source &from, const slash_sour
                 report.message = "液体需用容器转移；物品留在原位";
                 return report;
             }
+            if( to_view.kind != slash_source_kind::inventory &&
+                ( it->has_flag( flag_NO_DROP ) || it->has_flag( flag_DESTROY_ON_DROP ) ) ) {
+                report.status = slash_move_status::no_drop;
+                report.message = "目标只能容纳容器内物品；物品留在原位";
+                return report;
+            }
             total_weight += it->weight();
             total_volume += it->volume();
             ++total_items;
@@ -430,7 +447,6 @@ auto slash_move_rows( Character &who, const slash_source &from, const slash_sour
     }
 
     int moved = 0;
-    bool partial = false;
     for( const int group : selected ) {
         for( item *it : from_view.stacks[static_cast<std::size_t>( group )] ) {
             if( it == nullptr ) {
@@ -443,8 +459,23 @@ auto slash_move_rows( Character &who, const slash_source &from, const slash_sour
                 report.moved = moved;
                 return report;
             }
-            if( !deliver( who, to_view, std::move( piece ) ) ) {
-                partial = true;
+            detached_ptr<item> refused = deliver( who, to_view, std::move( piece ) );
+            if( refused ) {
+                // The destination rejected this piece. Return it to where it came
+                // from; if even that fails, keep it in the backpack rather than
+                // letting the detached pointer destroy it.
+                detached_ptr<item> unplaced = restore_to_source( from_view, std::move( refused ) );
+                if( unplaced ) {
+                    who.i_add( std::move( unplaced ) );
+                }
+                char msg[224];
+                std::snprintf( msg, sizeof( msg ),
+                               "目标拒收第 %d 件；已搬运 %d 件，物品已留在原位",
+                               moved + 1, moved );
+                report.status = slash_move_status::no_space;
+                report.moved = moved;
+                report.message = msg;
+                return report;
             }
             ++moved;
         }
@@ -455,7 +486,7 @@ auto slash_move_rows( Character &who, const slash_source &from, const slash_sour
                    moved, to_kg( total_weight ), to_l( total_volume ) );
     report.moved = moved;
     report.status = slash_move_status::ok;
-    report.message = partial ? std::string( msg ) + "；部分落在目标旁" : msg;
+    report.message = msg;
     return report;
 }
 
