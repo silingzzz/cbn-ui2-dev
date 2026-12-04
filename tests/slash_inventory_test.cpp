@@ -334,6 +334,39 @@ TEST_CASE( "slash legacy fallback click reaches the input wake and keeps the pan
     ui2::reset_session();
 }
 
+TEST_CASE( "slash legacy fallback return clears stale checks and notice",
+           "[slash][ui][inventory]" )
+{
+    prepare_world();
+    ui2::reset_session();
+    g_legacy_opener_calls = 0;
+    ui2::slash::set_legacy_opener_for_test( &count_legacy_opener );
+
+    ui2::slash::set_open( true );
+    REQUIRE( ui2::slash::is_open() );
+
+    // Native advanced inventory may move/split stacks, so seed keys whose
+    // stack_index would no longer match after the screen closes.
+    ui2::slash::set_debug_checked_for_test( 0, { "bandages:0:1" } );
+    ui2::slash::set_debug_checked_for_test( 1, { "rock:0:2", "hammer:0:3" } );
+    const auto before = ui2::slash::debug_state_for_test();
+    REQUIRE( before.checked[0].size() == 1 );
+    REQUIRE( before.checked[1].size() == 2 );
+
+    ui2::slash::request_legacy_fallback();
+    REQUIRE( ui2::slash::take_deferred_action() );
+    CHECK( g_legacy_opener_calls == 1 );
+
+    const auto after = ui2::slash::debug_state_for_test();
+    CHECK( after.checked[0].empty() );
+    CHECK( after.checked[1].empty() );
+    CHECK_FALSE( after.status_error );
+    CHECK( after.status.find( "已从原生" ) != std::string::npos );
+
+    ui2::slash::set_legacy_opener_for_test( nullptr );
+    ui2::reset_session();
+}
+
 TEST_CASE( "slash legacy fallback has no pending deferred action at rest",
            "[slash][ui][inventory]" )
 {

@@ -4,6 +4,9 @@
 
 #if defined( TILES )
 
+#include <string>
+#include <vector>
+
 namespace ui2
 {
 namespace slash
@@ -31,6 +34,17 @@ bool take_deferred_action();
 /// wake -> consume chain without entering the blocking native UI.
 using legacy_opener = void ( * )();
 void set_legacy_opener_for_test( legacy_opener opener );
+
+/// Test hook: in-place panel state, used to assert the return-from-native
+/// cleanup (stale checks and notice must not survive the old screen).
+struct debug_state {
+    std::vector<std::string> checked[2];
+    std::string status;
+    bool status_error = false;
+};
+auto debug_state_for_test() -> debug_state;
+/// Test hook: seed a pane's selection without driving the ImGui overlay.
+void set_debug_checked_for_test( int pane, std::vector<std::string> keys );
 
 /// Clear selection/notice state on a new game session.
 void reset_session();

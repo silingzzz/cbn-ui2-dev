@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -100,6 +101,17 @@ void reset_panes()
     g_panes[1] = pane_state{};
     g_panes[0].source = { slash_source_kind::inventory, tripoint_rel_ms::zero() };
     g_panes[1].source = { slash_source_kind::ground, tripoint_rel_ms::zero() };
+}
+
+// The native advanced inventory can move/split stacks, so the stack_index part
+// of each checked key may no longer describe the same row. Drop the selection
+// and the stale notice instead of letting prune_checks quietly rematch them.
+void clear_return_state()
+{
+    g_panes[0].checked.clear();
+    g_panes[1].checked.clear();
+    g_status_error = false;
+    g_status = "已从原生高级整理返回；勾选已清空，请重新选择。";
 }
 
 void load_start_sources()
@@ -391,12 +403,28 @@ bool take_deferred_action()
     } else {
         create_advanced_inv();
     }
+    // The native screen may have moved or split stacks, so the dual-pane
+    // selection can no longer be trusted when we come back.
+    clear_return_state();
     return true;
 }
 
 void set_legacy_opener_for_test( legacy_opener opener )
 {
     g_legacy_opener = opener;
+}
+
+auto debug_state_for_test() -> debug_state
+{
+    return { .checked = { g_panes[0].checked, g_panes[1].checked },
+             .status = g_status, .status_error = g_status_error };
+}
+
+void set_debug_checked_for_test( int pane, std::vector<std::string> keys )
+{
+    if( pane >= 0 && pane < 2 ) {
+        g_panes[pane].checked = std::move( keys );
+    }
 }
 
 void reset_session()
@@ -435,13 +463,12 @@ void draw()
                       std::max( 8.0f, ( display.y - height ) * 0.5f - 24.0f ) );
     ImGui::SetNextWindowPos( pos, ImGuiCond_Always );
     ImGui::SetNextWindowSize( ImVec2( width, height ), ImGuiCond_Always );
-    // No extra top padding: the full-width fallback bar must start at the very
-    // top of the content so a click on the old header row still lands on it.
-    ImGui::PushStyleVar( ImGuiStyleVar_WindowPadding, ImVec2( 12.0f, 0.0f ) );
-
+    // Keep the regular (12,10) WindowPadding: the footer needs 63px but only
+    // reserves 58px, so the 10px bottom padding is what keeps the status line
+    // inside the window. The 24px upward nudge alone puts the full-width
+    // fallback bar under the old click point.
     if( !ImGui::Begin( "高级整理（双栏）", &g_open ) ) {
         ImGui::End();
-        ImGui::PopStyleVar();
         return;
     }
 
@@ -506,7 +533,6 @@ void draw()
     ImGui::PopStyleColor();
 
     ImGui::End();
-    ImGui::PopStyleVar();
 }
 
 } // namespace slash
