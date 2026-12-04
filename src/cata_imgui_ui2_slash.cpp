@@ -273,7 +273,7 @@ void draw_pane( int index, const slash_snapshot &snap )
         // ---- source selector -------------------------------------------------
         ImGui::TextColored( ImVec4( 0.55f, 0.82f, 1.0f, 1.0f ), "%s", index == 0 ? "左栏" : "右栏" );
         ImGui::SameLine();
-        ImGui::SetNextItemWidth( 150.0f );
+        ImGui::SetNextItemWidth( 260.0f );
         const char *kind_label = source_kind_label( pane.source.kind );
         if( ImGui::BeginCombo( "##source_kind", kind_label ) ) {
             const std::pair<slash_source_kind, const char *> kinds[] = {

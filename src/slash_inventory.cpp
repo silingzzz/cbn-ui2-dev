@@ -52,6 +52,15 @@ struct source_view {
     int vstor = -1;
 };
 
+/// Inputs for one vehicle cargo bay. An options struct because the call sites
+/// pass four related values (repo rule: more than three parameters).
+struct vehicle_stack_options {
+    vehicle *veh = nullptr;
+    int vstor = -1;
+    tripoint_bub_ms pos = tripoint_bub_ms::zero();
+    std::string label;
+};
+
 auto is_vehicle_source( slash_source_kind kind ) -> bool
 {
     return kind == slash_source_kind::vehicle || kind == slash_source_kind::dragged_vehicle;
@@ -89,17 +98,16 @@ auto add_ground_stacks( source_view &view, const tripoint_bub_ms &pos,
 }
 
 /// Append one vehicle cargo's stacks, tagged with the tile they were found on.
-auto add_vehicle_stacks( source_view &view, vehicle &veh, int vstor,
-                         const tripoint_bub_ms &pos, const std::string &label ) -> void
+auto add_vehicle_stacks( source_view &view, const vehicle_stack_options &opts ) -> void
 {
     std::vector<std::vector<item *>> local;
-    for( item *it : veh.get_items( vstor ) ) {
+    for( item *it : opts.veh->get_items( opts.vstor ) ) {
         append_group( local, it );
     }
     for( std::vector<item *> &group : local ) {
         view.stacks.push_back( std::move( group ) );
-        view.origins.push_back( { .kind = slash_source_kind::vehicle, .pos = pos, .veh = &veh,
-                                  .vstor = vstor, .label = label } );
+        view.origins.push_back( { .kind = slash_source_kind::vehicle, .pos = opts.pos,
+                                  .veh = opts.veh, .vstor = opts.vstor, .label = opts.label } );
     }
 }
 
@@ -112,8 +120,10 @@ auto add_all_around_stacks( source_view &view, Character &who ) -> void
         add_ground_stacks( view, pos, target.label );
         if( const std::optional<vpart_reference> vp =
                 view.here->veh_at( pos ).part_with_feature( "CARGO", false ) ) {
-            add_vehicle_stacks( view, vp->vehicle(), vp->part_index(), pos,
-                                std::string( target.label ) + " 货舱" );
+            add_vehicle_stacks( view, { .veh = &vp->vehicle(),
+                                        .vstor = static_cast<int>( vp->part_index() ),
+                                        .pos = pos,
+                                        .label = std::string( target.label ) + " 货舱" } );
         }
     }
 }
@@ -155,7 +165,7 @@ auto resolve_source( Character &who, const slash_source &source ) -> source_view
             view.veh = &vp->vehicle();
             view.vstor = vp->part_index();
             view.available = true;
-            add_vehicle_stacks( view, *view.veh, view.vstor, view.pos, {} );
+            add_vehicle_stacks( view, { .veh = view.veh, .vstor = view.vstor, .pos = view.pos } );
             break;
         }
         case slash_source_kind::all_around:
@@ -184,7 +194,7 @@ auto resolve_source( Character &who, const slash_source &source ) -> source_view
             view.veh = &vp->vehicle();
             view.vstor = vp->part_index();
             view.available = true;
-            add_vehicle_stacks( view, *view.veh, view.vstor, view.pos, {} );
+            add_vehicle_stacks( view, { .veh = view.veh, .vstor = view.vstor, .pos = view.pos } );
             break;
         }
     }
@@ -407,7 +417,7 @@ auto slash_source_label( const slash_source &source ) -> std::string
         case slash_source_kind::all_around:
             return "全部周围";
         case slash_source_kind::dragged_vehicle:
-            return "拖拽载具（GR）";
+            return "Grabbed Vehicle（GR）";
     }
     return "未知";
 }
