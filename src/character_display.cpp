@@ -1326,9 +1326,17 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
             }
             invalidate_tab( curtab );
             ui_info.invalidate_ui();
+            // 悬浮=选中、点击=确认（用户 2026-12-04 裁定）
+            if( action == "SELECT" ) {
+                action = "CONFIRM";
+            } else {
+                return false;
+            }
+            break;
+        }
+        if( action != "CONFIRM" ) {
             return false;
         }
-        return false;
     }
 
     if( line_end == 0 && ( action == "UP" || action == "DOWN" ||

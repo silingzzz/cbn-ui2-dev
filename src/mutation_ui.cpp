@@ -428,7 +428,12 @@ detail::mutations_ui_result detail::show_mutations_ui_internal( Character &who )
                     // Keep the description panel in step with the mouse-selected row.
                     examine_id = GetTrait( active, passive, cursor, tab_mode );
                 }
-                continue;
+                // 悬浮=选中、点击=确认（用户 2026-12-04 裁定）
+                if( action == "SELECT" && row_hit ) {
+                    action = "CONFIRM";
+                } else {
+                    continue;
+                }
             }
         }
         if( evt.type == input_event_t::keyboard && !evt.sequence.empty() ) {

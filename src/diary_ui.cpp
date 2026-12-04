@@ -348,8 +348,7 @@ void diary::show_diary_ui( diary *c_diary )
         ui_manager::redraw_invalidated();
         const std::string action_in = ctxt.handle_input();
         std::string action = action_in;
-        if( action == "SELECT" ) {
-            // Selection is an explicit click: hovering must not flip the diary page.
+        if( action == "MOUSE_MOVE" || action == "SELECT" ) {
             const point cell = mouse_pixel_to_cell( ctxt.get_raw_input().mouse_pos );
             const auto hit_row = [&]( const std::vector<std::pair<inclusive_rectangle<point>, int>> &hits,
                                       const window_mode mode ) -> bool {
@@ -364,11 +363,15 @@ void diary::show_diary_ui( diary *c_diary )
                 }
                 return false;
             };
-            if( !hit_row( page_row_hits, window_mode::PAGE_WIN )
-                && !hit_row( change_row_hits, window_mode::CHANGE_WIN ) ) {
-                hit_row( text_row_hits, window_mode::TEXT_WIN );
+            const bool row_hit = hit_row( page_row_hits, window_mode::PAGE_WIN )
+                || hit_row( change_row_hits, window_mode::CHANGE_WIN )
+                || hit_row( text_row_hits, window_mode::TEXT_WIN );
+            // 悬浮=选中、点击=确认（用户 2026-12-04 裁定）
+            if( action == "SELECT" && row_hit ) {
+                action = "CONFIRM";
+            } else {
+                continue;
             }
-            continue;
         }
         if( action == "SCROLL_UP" ) {
             action = "UP";
