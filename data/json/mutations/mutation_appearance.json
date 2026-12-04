@@ -282,7 +282,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
@@ -295,7 +295,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
@@ -308,7 +308,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
@@ -321,7 +321,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
@@ -334,7 +334,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
@@ -347,7 +347,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
@@ -360,7 +360,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
@@ -373,7 +373,7 @@
     "starting_trait": true,
     "valid": true,
     "purifiable": false,
-    "player_display": false,
+    "player_display": true,
     "types": [ "eye_color" ]
   },
   {
