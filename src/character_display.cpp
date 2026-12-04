@@ -1219,6 +1219,7 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
             const point end( beg + point( getmaxx( w ), getmaxy( w ) ) );
             return cell.x >= beg.x && cell.y >= beg.y && cell.x < end.x && cell.y < end.y;
         };
+        bool row_hit = false;
         for( const display_pane &pane : panes ) {
             if( !in_window( pane.border ) ) {
                 continue;
@@ -1234,14 +1235,22 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
                 curtab = pane.tab;
                 invalidate_tab( curtab );
             }
-            // Row inside the content window: title occupies row 0.
+            // Row inside the content window: title occupies row 0. The border
+            // window overlaps the content, so require the cell to be inside the
+            // content window before treating the click as a row hit.
+            const bool in_content =
+                cell.x >= getbegx( pane.content ) &&
+                cell.x < getbegx( pane.content ) + getmaxx( pane.content ) &&
+                cell.y >= getbegy( pane.content ) &&
+                cell.y < getbegy( pane.content ) + getmaxy( pane.content );
             const int rel_y = cell.y - getbegy( pane.content );
             const int row = rel_y - 1;
-            if( row >= 0 ) {
+            if( in_content && row >= 0 ) {
                 switch( pane.tab ) {
                     case player_display_tab::stats:
                         if( row < 6 ) {
                             line = static_cast<unsigned>( row );
+                            row_hit = true;
                         }
                         break;
                     case player_display_tab::encumbrance: {
@@ -1253,6 +1262,7 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
                         const int idx = firstline + row;
                         if( idx >= 0 && idx < static_cast<int>( bps.size() ) ) {
                             line = static_cast<unsigned>( idx );
+                            row_hit = true;
                         }
                         break;
                     }
@@ -1264,6 +1274,7 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
                                            static_cast<size_t>( row );
                         if( idx < traitslist.size() ) {
                             line = static_cast<unsigned>( idx );
+                            row_hit = true;
                         }
                         break;
                     }
@@ -1282,6 +1293,7 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
                                                static_cast<size_t>( click_line );
                             if( idx < bionicslist.size() ) {
                                 line = static_cast<unsigned>( idx );
+                                row_hit = true;
                             }
                         }
                         break;
@@ -1295,6 +1307,7 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
                                            static_cast<size_t>( row );
                         if( idx < effect_name_and_text.size() ) {
                             line = static_cast<unsigned>( idx );
+                            row_hit = true;
                         }
                         break;
                     }
@@ -1317,6 +1330,7 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
                         // Header rows are captions, not selectable lines.
                         if( idx < skillslist.size() && !skillslist[idx].is_header ) {
                             line = static_cast<unsigned>( idx );
+                            row_hit = true;
                         }
                         break;
                     }
@@ -1326,9 +1340,19 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
             }
             invalidate_tab( curtab );
             ui_info.invalidate_ui();
+            // User ruling 2026-12-04: hover selects, click confirms. A click
+            // only confirms when it lands on a row; titles, borders and blank
+            // space just select the pane, so they must not fire the row action.
+            if( action == "SELECT" && row_hit ) {
+                action = "CONFIRM";
+            } else {
+                return false;
+            }
+            break;
+        }
+        if( action != "CONFIRM" ) {
             return false;
         }
-        return false;
     }
 
     if( line_end == 0 && ( action == "UP" || action == "DOWN" ||

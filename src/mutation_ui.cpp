@@ -428,7 +428,12 @@ detail::mutations_ui_result detail::show_mutations_ui_internal( Character &who )
                     // Keep the description panel in step with the mouse-selected row.
                     examine_id = GetTrait( active, passive, cursor, tab_mode );
                 }
-                continue;
+                // User ruling 2026-12-04: hover selects, click confirms.
+                if( action == "SELECT" && row_hit ) {
+                    action = "CONFIRM";
+                } else {
+                    continue;
+                }
             }
         }
         if( evt.type == input_event_t::keyboard && !evt.sequence.empty() ) {
@@ -601,8 +606,14 @@ detail::mutations_ui_result detail::show_mutations_ui_internal( Character &who )
             } else if( action == "CONFIRM" ) {
                 trait_id mut_id;
                 if( tab_mode == mutation_tab_mode::active ) {
+                    if( cursor < 0 || cursor >= static_cast<int>( active.size() ) ) {
+                        continue;
+                    }
                     mut_id = active[cursor];
                 } else if( tab_mode == mutation_tab_mode::passive ) {
+                    if( cursor < 0 || cursor >= static_cast<int>( passive.size() ) ) {
+                        continue;
+                    }
                     mut_id = passive[cursor];
                 } else {
                     continue;
