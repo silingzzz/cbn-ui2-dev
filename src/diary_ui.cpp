@@ -35,7 +35,7 @@ std::vector<std::pair<inclusive_rectangle<point>, int>> *row_hit_sink = nullptr;
 /**print a scrollable list, printed std::vector<std::string> as list with scrollbar*/
 void print_list_scrollable( catacurses::window *win, std::vector<std::string> list, int *selection,
                             int entries_per_page, int xoffset, int width, bool active, bool border,
-                            const report_color_error color_error )
+                            const report_color_error color_error, int highlight_index = -1 )
 {
     if( *selection < 0 && !list.empty() ) {
         *selection = static_cast<int>( list.size() ) - 1;
@@ -51,12 +51,15 @@ void print_list_scrollable( catacurses::window *win, std::vector<std::string> li
     const int bottom_of_page = std::min<int>( top_of_page + entries_per_page, list.size() );
 
     const int line_width = width - 1 - borderspace;
+    // A highlight index overrides the selection for emphasis only; the list is
+    // still anchored and scrolled around *selection.
+    const int highlighted = highlight_index >= 0 ? highlight_index : *selection;
 
     for( int i = top_of_page; i < bottom_of_page; i++ ) {
 
         const nc_color col = c_white;
         const int y = i - top_of_page;
-        const bool highlight = *selection == i && active;
+        const bool highlight = highlighted == i && active;
         const nc_color line_color = highlight ? hilite( col ) : col;
         std::string line_str = list[i];
         if( highlight ) {
@@ -81,6 +84,14 @@ void print_list_scrollable( catacurses::window *win, std::vector<std::string> li
                         0 + borderspace ) );
     }
 
+}
+
+void print_list_scrollable( catacurses::window *win, std::vector<std::string> list, int *selection,
+                            int highlight_index, bool active, bool border,
+                            const report_color_error color_error )
+{
+    print_list_scrollable( win, std::move( list ), selection, getmaxy( *win ), 0, getmaxx( *win ),
+                           active, border, color_error, highlight_index );
 }
 
 void print_list_scrollable( catacurses::window *win, std::vector<std::string> list, int *selection,
@@ -192,6 +203,9 @@ void diary::show_diary_ui( diary *c_diary )
 
 
     std::map<window_mode, int> selected = { {window_mode::PAGE_WIN, 0}, {window_mode::CHANGE_WIN, 0}, {window_mode::TEXT_WIN, 0} };
+    // Page row under the cursor. Hover only highlights it; opened_page is not
+    // touched until a click confirms the row.
+    int hover_page = -1;
 
 
     input_context ctxt( "DIARY" );
@@ -273,8 +287,10 @@ void diary::show_diary_ui( diary *c_diary )
 
         page_row_hits.clear();
         row_hit_sink = &page_row_hits;
+        const int highlight_page = hover_page >= 0 ? hover_page : selected[window_mode::PAGE_WIN];
         print_list_scrollable( &w_pages, c_diary->get_pages_list(), &selected[window_mode::PAGE_WIN],
-                               currwin == window_mode::PAGE_WIN, true, report_color_error::yes );
+                               highlight_page, currwin == window_mode::PAGE_WIN, true,
+                               report_color_error::yes );
         row_hit_sink = nullptr;
         center_print( w_pages, 0, c_light_gray, string_format( _( "pages: %d" ),
                       c_diary->get_pages_list().size() ) );
@@ -348,26 +364,50 @@ void diary::show_diary_ui( diary *c_diary )
         ui_manager::redraw_invalidated();
         const std::string action_in = ctxt.handle_input();
         std::string action = action_in;
+        hover_page = -1;
         if( action == "MOUSE_MOVE" || action == "SELECT" ) {
             const point cell = mouse_pixel_to_cell( ctxt.get_raw_input().mouse_pos );
             const auto hit_row = [&]( const std::vector<std::pair<inclusive_rectangle<point>, int>> &hits,
-                                      const window_mode mode ) -> bool {
-                for( const auto &[rect, index] : hits )
-                {
-                    if( rect.contains( cell ) )
-                    {
+                                      const window_mode mode, int &index ) -> bool {
+                for( const auto &[rect, hit_index] : hits ) {
+                    if( rect.contains( cell ) ) {
                         currwin = mode;
-                        selected[mode] = index;
+                        index = hit_index;
                         return true;
                     }
                 }
                 return false;
             };
-            const bool row_hit = hit_row( page_row_hits, window_mode::PAGE_WIN )
-                || hit_row( change_row_hits, window_mode::CHANGE_WIN )
-                || hit_row( text_row_hits, window_mode::TEXT_WIN );
-            // 悬浮=选中、点击=确认（用户 2026-12-04 裁定）
-            if( action == "SELECT" && row_hit ) {
+            int page_index = 0;
+            int change_index = 0;
+            int text_index = 0;
+            const bool page_hit = hit_row( page_row_hits, window_mode::PAGE_WIN, page_index );
+            const bool change_hit = hit_row( change_row_hits, window_mode::CHANGE_WIN, change_index );
+            const bool text_hit = hit_row( text_row_hits, window_mode::TEXT_WIN, text_index );
+            if( page_hit ) {
+                // User ruling 2026-12-04: hover selects, click confirms. Hovering
+                // a page row only highlights it, so opened_page stays put until
+                // the click path below syncs it.
+                if( action == "SELECT" ) {
+                    selected[window_mode::PAGE_WIN] = page_index;
+                } else {
+                    hover_page = page_index;
+                }
+            } else if( change_hit ) {
+                selected[window_mode::CHANGE_WIN] = change_index;
+            } else if( text_hit ) {
+                selected[window_mode::TEXT_WIN] = text_index;
+            } else {
+                continue;
+            }
+            if( action == "SELECT" ) {
+                // The page list is only synced at the top of the loop, so the
+                // click has to update opened_page here or it would edit the old
+                // page, and it must do so before CONFIRM opens the editor.
+                if( page_hit ) {
+                    selected[window_mode::PAGE_WIN] =
+                        c_diary->set_opened_page( selected[window_mode::PAGE_WIN] );
+                }
                 action = "CONFIRM";
             } else {
                 continue;
