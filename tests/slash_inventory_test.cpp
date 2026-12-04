@@ -2,10 +2,12 @@
 #include <string>
 #include <vector>
 
+#include "aim_action.h"
 #include "avatar.h"
 #include "catch/catch.hpp"
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_slash.h"
+#include "enums.h"
 #include "flag.h"
 #include "game.h"
 #include "item.h"
@@ -13,6 +15,7 @@
 #include "player_helpers.h"
 #include "slash_inventory.h"
 #include "state_helpers.h"
+#include "translations.h"
 #include "type_id.h"
 #include "vehicle/vehicle.h"
 #include "vehicle/vpart_position.h"
@@ -289,6 +292,164 @@ TEST_CASE( "slash move rejects NO_DROP items on ground and preserves both sides"
     CHECK( item_count( ground_after ) == item_count( ground_before ) );
     CHECK( item_count( inventory_after ) + item_count( ground_after ) == total_before );
     CHECK( here.i_at( target ).empty() );
+}
+
+TEST_CASE( "slash all-around aggregates the nine tiles and refreshes in place",
+           "[slash][ui][pickup][inventory]" )
+{
+    const tripoint_bub_ms center = prepare_world( true );
+    avatar &you = get_avatar();
+    map &here = get_map();
+
+    // Distinct types so every tile can be compared one by one.
+    here.add_item_or_charges( center, item::spawn( "bandages" ) );
+    here.add_item_or_charges( center + tripoint_north, item::spawn( "rock" ) );
+    here.add_item_or_charges( center + tripoint_east, item::spawn( "hammer" ) );
+    here.add_item_or_charges( center + tripoint_south_west, item::spawn( "jeans" ) );
+    here.add_item_or_charges( center + tripoint_north_east, item::spawn( "2x4" ) );
+
+    const slash_source all{ slash_source_kind::all_around, tripoint_rel_ms::zero() };
+    const slash_snapshot all_snap = build_slash_snapshot( you, all );
+    REQUIRE( all_snap.available );
+    REQUIRE( all_snap.rows.size() == 5 );
+
+    // Per-tile comparison: every row a single-tile pane sees must appear in the
+    // aggregate with the same count, weight and volume, and nothing extra.
+    int expected_rows = 0;
+    units::mass expected_weight = 0_gram;
+    units::volume expected_volume = 0_ml;
+    for( const aim_move_target &target : aim_move_targets() ) {
+        const slash_snapshot tile =
+            build_slash_snapshot( you, { slash_source_kind::ground, target.offset } );
+        REQUIRE( tile.available );
+        for( const slash_row &row : tile.rows ) {
+            const slash_row *aggregated = find_row( all_snap, row.type_id.str() );
+            REQUIRE( aggregated != nullptr );
+            CHECK( aggregated->count == row.count );
+            CHECK( aggregated->weight == row.weight );
+            CHECK( aggregated->volume == row.volume );
+        }
+        expected_rows += static_cast<int>( tile.rows.size() );
+        expected_weight += tile.total_weight;
+        expected_volume += tile.total_volume;
+    }
+    CHECK( static_cast<int>( all_snap.rows.size() ) == expected_rows );
+    CHECK( all_snap.total_weight == expected_weight );
+    CHECK( all_snap.total_volume == expected_volume );
+
+    // Check two rows and move them out. Both panes are rebuilt from the live
+    // state, so the aggregate shrinks in place and the backpack grows in place.
+    const slash_row *rock = find_row( all_snap, "rock" );
+    const slash_row *hammer = find_row( all_snap, "hammer" );
+    REQUIRE( rock != nullptr );
+    REQUIRE( hammer != nullptr );
+    const int moved_rows = 2;
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const std::vector<slash_move_request> pick = {
+        { slash_row_key( *rock ) }, { slash_row_key( *hammer ) },
+    };
+    const slash_move_report out =
+        slash_move_rows( you, all, inventory, pick );
+    CHECK( out.status == slash_move_status::ok );
+    CHECK( out.moved == moved_rows );
+
+    const slash_snapshot all_after = build_slash_snapshot( you, all );
+    CHECK( static_cast<int>( all_after.rows.size() ) == expected_rows - moved_rows );
+    CHECK( all_after.total_weight < expected_weight );
+    CHECK( all_after.total_volume < expected_volume );
+    CHECK( here.i_at( center + tripoint_north ).empty() );
+    CHECK( here.i_at( center + tripoint_east ).empty() );
+    const slash_snapshot inventory_after = build_slash_snapshot( you, inventory );
+    CHECK( find_row( inventory_after, "rock" ) != nullptr );
+    CHECK( find_row( inventory_after, "hammer" ) != nullptr );
+
+    // Move the same rows back onto one tile and confirm the aggregate returns.
+    const slash_source east{ slash_source_kind::ground, tripoint_rel_ms::east() };
+    const slash_move_report back =
+        slash_move_rows( you, inventory, east, requests_for( inventory_after ) );
+    CHECK( back.status == slash_move_status::ok );
+    const slash_snapshot restored = build_slash_snapshot( you, all );
+    CHECK( static_cast<int>( restored.rows.size() ) == expected_rows );
+    CHECK( restored.total_weight == expected_weight );
+    CHECK( restored.total_volume == expected_volume );
+
+    // Vehicle cargo under a surrounding tile is part of the aggregate too.
+    const tripoint_bub_ms cart_pos = center + tripoint_south;
+    auto *const cart = here.add_vehicle( vproto_id( "shopping_cart" ), cart_pos, 0_degrees, 0, 0 );
+    REQUIRE( cart != nullptr );
+    const std::optional<vpart_reference> cargo =
+        here.veh_at( cart_pos ).part_with_feature( "CARGO", true );
+    REQUIRE( cargo );
+    cargo->vehicle().get_items( cargo->part_index() ).clear();
+    REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "rag" ) ) );
+
+    const slash_snapshot with_cargo = build_slash_snapshot( you, all );
+    const slash_row *rag = find_row( with_cargo, "rag" );
+    REQUIRE( rag != nullptr );
+    CHECK( rag->origin_label.find( "货舱" ) != std::string::npos );
+    CHECK( static_cast<int>( with_cargo.rows.size() ) == expected_rows + 1 );
+}
+
+TEST_CASE( "slash dragged vehicle reports both grab states and refreshes in place",
+           "[slash][ui][pickup][vehicle][inventory]" )
+{
+    const tripoint_bub_ms center = prepare_world( true );
+    avatar &you = get_avatar();
+    map &here = get_map();
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_source dragged{ slash_source_kind::dragged_vehicle, tripoint_rel_ms::zero() };
+
+    // Not grabbing anything: reachable, native wording, no rows, no execution.
+    const slash_snapshot idle = build_slash_snapshot( you, dragged );
+    CHECK_FALSE( idle.available );
+    CHECK( idle.rows.empty() );
+    CHECK( idle.problem == _( "Not dragging any vehicle!" ) );
+
+    const tripoint_bub_ms cart_pos = center + tripoint_east;
+    auto *const cart = here.add_vehicle( vproto_id( "shopping_cart" ), cart_pos, 0_degrees, 0, 0 );
+    REQUIRE( cart != nullptr );
+    const std::optional<vpart_reference> cargo =
+        here.veh_at( cart_pos ).part_with_feature( "CARGO", true );
+    REQUIRE( cargo );
+    cargo->vehicle().get_items( cargo->part_index() ).clear();
+    REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "jeans" ) ) );
+
+    you.grab( OBJECT_VEHICLE, cart_pos - center );
+    REQUIRE( you.get_grab_type() == OBJECT_VEHICLE );
+
+    // Grabbed: the cargo bay of that vehicle is the source.
+    const slash_snapshot held = build_slash_snapshot( you, dragged );
+    REQUIRE( held.available );
+    REQUIRE( held.rows.size() == 1 );
+    CHECK( find_row( held, "jeans" ) != nullptr );
+
+    const slash_move_report out =
+        slash_move_rows( you, dragged, inventory, requests_for( held ) );
+    CHECK( out.status == slash_move_status::ok );
+    CHECK( out.moved == 1 );
+    CHECK( build_slash_snapshot( you, dragged ).rows.empty() );
+    CHECK( find_row( build_slash_snapshot( you, inventory ), "jeans" ) != nullptr );
+
+    // One row from the backpack goes back into the grabbed cargo bay.
+    you.i_add( item::spawn( "hammer" ) );
+    const slash_snapshot inventory_before = build_slash_snapshot( you, inventory );
+    const slash_row *hammer = find_row( inventory_before, "hammer" );
+    REQUIRE( hammer != nullptr );
+    const slash_move_report in = slash_move_rows( you, inventory, dragged,
+                                  { { slash_row_key( *hammer ) } } );
+    CHECK( in.status == slash_move_status::ok );
+    CHECK( in.moved == 1 );
+    const slash_snapshot refilled = build_slash_snapshot( you, dragged );
+    REQUIRE( refilled.rows.size() == 1 );
+    CHECK( find_row( refilled, "hammer" ) != nullptr );
+    CHECK( find_row( build_slash_snapshot( you, inventory ), "hammer" ) == nullptr );
+
+    // Dropping the grab returns the pane to the native not-dragging state.
+    you.grab( OBJECT_NONE );
+    const slash_snapshot released = build_slash_snapshot( you, dragged );
+    CHECK_FALSE( released.available );
+    CHECK( released.rows.empty() );
+    CHECK( released.problem == _( "Not dragging any vehicle!" ) );
 }
 
 #if defined( TILES )

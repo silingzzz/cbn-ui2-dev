@@ -23,6 +23,10 @@ enum class slash_source_kind {
     inventory,
     ground,
     vehicle,
+    /// AIM_ALL: the nine tiles around and under the avatar, aggregated.
+    all_around,
+    /// AIM_DRAGGED: the vehicle the avatar is currently grabbing.
+    dragged_vehicle,
 };
 
 enum class slash_sort {
@@ -42,6 +46,9 @@ struct slash_row {
     std::string name;
     std::string category_id;
     std::string category_name;
+    /// Non-empty for the AIM_ALL aggregate, where the row also says which of
+    /// the nine tiles it comes from.
+    std::string origin_label;
     itype_id type_id;
     /// Index of the stack inside the resolved source. Stable only for the frame
     /// that built the snapshot.
