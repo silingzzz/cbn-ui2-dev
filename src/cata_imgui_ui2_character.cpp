@@ -39,6 +39,7 @@ bool g_open = false;
 deferred_kind g_deferred = deferred_kind::none;
 bionic_id g_pending_bionic = bionic_id::NULL_ID();
 trait_id g_pending_mutation = trait_id::NULL_ID();
+trait_id g_selected_mutation = trait_id::NULL_ID();
 ui2::character::tab_kind g_tab = ui2::character::tab_kind::stats;
 bool g_request_tab_select = false;
 bool g_only_trained_skills = false;
@@ -180,9 +181,25 @@ void draw_traits_tab( const avatar &you )
             if( !contains_ci( name, g_filter ) ) {
                 continue;
             }
+            const bool active = you.has_active_mutation( mut );
+            ImGui::PushID( mut.c_str() );
+            char label[256];
+            std::snprintf( label, sizeof( label ), "%s%s###mut_row",
+                           mdata.activated ? ( active ? "[开启] " : "[关闭] " ) : "",
+                           name.c_str() );
+            const float toggle_w = mdata.activated
+                                   ? ImGui::CalcTextSize( active ? "关闭" : "开启" ).x +
+                                   ImGui::GetStyle().FramePadding.x * 2.0f +
+                                   ImGui::GetStyle().ItemSpacing.x + 8.0f
+                                   : 0.0f;
+            const ImVec2 row_size( toggle_w > 0.0f ?
+                                   ImGui::GetContentRegionAvail().x - toggle_w : 0.0f, 0.0f );
+            if( ImGui::Selectable( label, g_selected_mutation == mut,
+                                   ImGuiSelectableFlags_None, row_size ) ) {
+                g_selected_mutation = mut;
+            }
             if( mdata.activated ) {
-                const bool active = you.has_active_mutation( mut );
-                ImGui::PushID( mut.c_str() );
+                ImGui::SameLine();
                 if( active ) {
                     ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.20f, 0.52f, 0.30f, 1.0f ) );
                     ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.26f, 0.62f, 0.38f, 1.0f ) );
@@ -194,11 +211,24 @@ void draw_traits_tab( const avatar &you )
                 if( active ) {
                     ImGui::PopStyleColor( 2 );
                 }
-                ImGui::SameLine();
-                ImGui::Text( "%s %s", active ? "[开启]" : "[关闭]", name.c_str() );
-                ImGui::PopID();
-            } else {
-                ImGui::BulletText( "%s", name.c_str() );
+            }
+            ImGui::PopID();
+
+            if( g_selected_mutation == mut ) {
+                ImGui::Indent( 12.0f );
+                if( mdata.activated ) {
+                    ImGui::Text( "状态：%s", active ? "已开启" : "已关闭" );
+                } else {
+                    ImGui::TextDisabled( "状态：被动" );
+                }
+                if( mdata.points != 0 ) {
+                    ImGui::Text( "点数：%d", mdata.points );
+                }
+                ImGui::TextWrapped( "%s", mdata.desc().c_str() );
+                if( ImGui::Button( "打开旧版变异界面…###legacy_mut_detail" ) ) {
+                    g_deferred = deferred_kind::mutations;
+                }
+                ImGui::Unindent( 12.0f );
             }
         }
     }
@@ -297,6 +327,7 @@ void reset_session()
     g_deferred = deferred_kind::none;
     g_pending_bionic = bionic_id::NULL_ID();
     g_pending_mutation = trait_id::NULL_ID();
+    g_selected_mutation = trait_id::NULL_ID();
     g_tab = tab_kind::stats;
     g_request_tab_select = false;
     g_only_trained_skills = false;
