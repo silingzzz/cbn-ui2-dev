@@ -8,6 +8,7 @@
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
+#include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
 #include "cata_imgui_ui2_zone.h"
@@ -1995,6 +1996,10 @@ bool game::handle_action()
     if( ui2::veh::take_deferred_action() ) {
         return false;
     }
+    if( ui2::slash::take_deferred_action() ) {
+        // The fallback opens the legacy advanced-inventory screen.
+        return false;
+    }
     ui2::world::request world_request;
     if( ui2::world::take_request( world_request ) ) {
         const avatar &you = get_avatar();
@@ -2660,6 +2665,12 @@ bool game::handle_action()
                 } else if( u.is_mounted() ) {
                     add_msg( m_info, _( "You can't move mass quantities while you're riding." ) );
                 } else {
+#if defined( TILES )
+                    if( cata_imgui::initialized() ) {
+                        ui2::shell::open_standalone( ui2::shell::panel::slash );
+                        break;
+                    }
+#endif
                     create_advanced_inv();
                 }
                 break;

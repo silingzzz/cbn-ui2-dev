@@ -12,6 +12,7 @@
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
+#include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
 #include "cata_imgui_ui2_character.h"
@@ -36,6 +37,8 @@ auto panel_name( panel p ) -> const char *
             return "物品";
         case panel::gear:
             return "装备";
+        case panel::slash:
+            return "整理";
         case panel::craft:
             return "制作";
         case panel::messages:
@@ -67,6 +70,9 @@ void set_open( panel p, bool open )
             break;
         case panel::gear:
             ui2::gear::set_open( open );
+            break;
+        case panel::slash:
+            ui2::slash::set_open( open );
             break;
         case panel::craft:
             ui2::craft::set_open( open );
@@ -154,6 +160,9 @@ auto active() -> panel
     if( ui2::gear::is_open() ) {
         return panel::gear;
     }
+    if( ui2::slash::is_open() ) {
+        return panel::slash;
+    }
     if( ui2::craft::is_open() ) {
         return panel::craft;
     }
@@ -188,8 +197,8 @@ auto any_open() -> bool
 
 void close_all()
 {
-    for( panel p : { panel::aim, panel::gear, panel::craft, panel::messages, panel::zone,
-                     panel::world, panel::missions, panel::trade, panel::vehicle,
+    for( panel p : { panel::aim, panel::gear, panel::slash, panel::craft, panel::messages,
+                     panel::zone, panel::world, panel::missions, panel::trade, panel::vehicle,
                      panel::character } ) {
         set_open( p, false );
     }
@@ -292,6 +301,8 @@ void draw()
         draw_panel_button( "物品", panel::aim );
         ImGui::SameLine();
         draw_panel_button( "装备", panel::gear );
+        ImGui::SameLine();
+        draw_panel_button( "整理", panel::slash );
         ImGui::SameLine();
         draw_panel_button( "制作", panel::craft );
         ImGui::SameLine();
