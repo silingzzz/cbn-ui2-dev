@@ -40,6 +40,8 @@ deferred_kind g_deferred = deferred_kind::none;
 bionic_id g_pending_bionic = bionic_id::NULL_ID();
 trait_id g_pending_mutation = trait_id::NULL_ID();
 trait_id g_selected_mutation = trait_id::NULL_ID();
+efftype_id g_selected_effect = efftype_id::NULL_ID();
+bodypart_str_id g_selected_effect_bp = bodypart_str_id::NULL_ID();
 ui2::character::tab_kind g_tab = ui2::character::tab_kind::stats;
 bool g_request_tab_select = false;
 bool g_only_trained_skills = false;
@@ -132,17 +134,25 @@ void draw_skills_tab( avatar &you )
         ++shown;
         SkillLevel &sk_lvl = you.get_skill_level_object( sk->ident() );
         const int pct = sk_lvl.exercise();
-        bool training = sk_lvl.isTraining();
+        const bool training = sk_lvl.isTraining();
 
+        // One full-width Selectable owns the whole row: hover highlights it and
+        // a click toggles training exactly once. The checkbox was folded into
+        // the label so there is no second widget that could double-fire.
+        char label[256];
+        std::snprintf( label, sizeof( label ), "%s %s：Lv %d (%d%%) %s###skill_row",
+                       training ? "[x]" : "[ ]", name.c_str(), lvl, pct,
+                       training ? "[训练中]" : "[已暂停]" );
         ImGui::PushID( sk->ident().c_str() );
-        if( ImGui::Checkbox( "##train", &training ) ) {
+        if( !training ) {
+            ImGui::PushStyleColor( ImGuiCol_Text,
+                                   ImGui::GetStyleColorVec4( ImGuiCol_TextDisabled ) );
+        }
+        if( ImGui::Selectable( label ) ) {
             sk_lvl.toggleTraining();
         }
-        ImGui::SameLine();
-        if( training ) {
-            ImGui::Text( "%s：Lv %d (%d%%) [训练中]", name.c_str(), lvl, pct );
-        } else {
-            ImGui::TextDisabled( "%s：Lv %d (%d%%) [已暂停]", name.c_str(), lvl, pct );
+        if( !training ) {
+            ImGui::PopStyleColor();
         }
         ImGui::PopID();
     }
@@ -187,48 +197,38 @@ void draw_traits_tab( const avatar &you )
             std::snprintf( label, sizeof( label ), "%s%s###mut_row",
                            mdata.activated ? ( active ? "[开启] " : "[关闭] " ) : "",
                            name.c_str() );
-            const float toggle_w = mdata.activated
-                                   ? ImGui::CalcTextSize( active ? "关闭" : "开启" ).x +
-                                   ImGui::GetStyle().FramePadding.x * 2.0f +
-                                   ImGui::GetStyle().ItemSpacing.x + 8.0f
-                                   : 0.0f;
-            const ImVec2 row_size( toggle_w > 0.0f ?
-                                   ImGui::GetContentRegionAvail().x - toggle_w : 0.0f, 0.0f );
-            if( ImGui::Selectable( label, g_selected_mutation == mut,
-                                   ImGuiSelectableFlags_None, row_size ) ) {
+            // The whole row is one Selectable: hover moves the selection (and
+            // the detail block below), a click toggles the mutation once.
+            const bool clicked = ImGui::Selectable( label, g_selected_mutation == mut );
+            if( g_selected_mutation == mut || ImGui::IsItemHovered() ) {
                 g_selected_mutation = mut;
             }
-            if( mdata.activated ) {
-                ImGui::SameLine();
-                if( active ) {
-                    ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.20f, 0.52f, 0.30f, 1.0f ) );
-                    ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.26f, 0.62f, 0.38f, 1.0f ) );
-                }
-                if( ImGui::SmallButton( active ? "关闭###mut_btn" : "开启###mut_btn" ) ) {
-                    g_pending_mutation = mut;
-                    g_deferred = deferred_kind::toggle_mutation;
-                }
-                if( active ) {
-                    ImGui::PopStyleColor( 2 );
-                }
+            if( clicked && mdata.activated ) {
+                g_pending_mutation = mut;
+                g_deferred = deferred_kind::toggle_mutation;
             }
             ImGui::PopID();
+        }
 
-            if( g_selected_mutation == mut ) {
-                ImGui::Indent( 12.0f );
-                if( mdata.activated ) {
-                    ImGui::Text( "状态：%s", active ? "已开启" : "已关闭" );
-                } else {
-                    ImGui::TextDisabled( "状态：被动" );
-                }
-                if( mdata.points != 0 ) {
-                    ImGui::Text( "点数：%d", mdata.points );
-                }
-                ImGui::TextWrapped( "%s", mdata.desc().c_str() );
-                if( ImGui::Button( "打开旧版变异界面…###legacy_mut_detail" ) ) {
-                    g_deferred = deferred_kind::mutations;
-                }
-                ImGui::Unindent( 12.0f );
+        // The detail block is anchored below the list so hovering a row never
+        // pushes the rows themselves around.
+        if( g_selected_mutation.is_valid() && you.has_trait( g_selected_mutation ) ) {
+            const mutation_branch &mdata = g_selected_mutation.obj();
+            const bool active = you.has_active_mutation( g_selected_mutation );
+            ImGui::Separator();
+            ImGui::TextColored( ImVec4( 0.65f, 0.88f, 1.0f, 1.0f ),
+                                "变异：%s", mdata.name().c_str() );
+            if( mdata.activated ) {
+                ImGui::Text( "状态：%s", active ? "已开启" : "已关闭" );
+            } else {
+                ImGui::TextDisabled( "状态：被动" );
+            }
+            if( mdata.points != 0 ) {
+                ImGui::Text( "点数：%d", mdata.points );
+            }
+            ImGui::TextWrapped( "%s", mdata.desc().c_str() );
+            if( ImGui::Button( "打开旧版变异界面…###legacy_mut_detail" ) ) {
+                g_deferred = deferred_kind::mutations;
             }
         }
     }
@@ -252,25 +252,28 @@ void draw_bionics_tab( const avatar &you )
             continue;
         }
         ++shown;
+        ImGui::PushID( bio.id.c_str() );
+        char label[256];
         if( bdata.activated ) {
-            ImGui::PushID( bio.id.c_str() );
-            if( bio.powered ) {
-                ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.20f, 0.52f, 0.30f, 1.0f ) );
-                ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.26f, 0.62f, 0.38f, 1.0f ) );
-            }
-            if( ImGui::SmallButton( bio.powered ? "关闭###bio_btn" : "开启###bio_btn" ) ) {
-                g_pending_bionic = bio.id;
-                g_deferred = deferred_kind::toggle_bionic;
-            }
-            if( bio.powered ) {
-                ImGui::PopStyleColor( 2 );
-            }
-            ImGui::SameLine();
-            ImGui::Text( "%s %s", bio.powered ? "[开启]" : "[关闭]", name.c_str() );
-            ImGui::PopID();
+            std::snprintf( label, sizeof( label ), "%s %s###bio_row",
+                           bio.powered ? "[开启]" : "[关闭]", name.c_str() );
         } else {
-            ImGui::BulletText( "[被动] %s", name.c_str() );
+            std::snprintf( label, sizeof( label ), "[被动] %s###bio_row", name.c_str() );
         }
+        if( bdata.activated && bio.powered ) {
+            ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 0.45f, 0.92f, 0.55f, 1.0f ) );
+        }
+        // Whole row is one Selectable. Passive bionics have no switch, so a
+        // click there is a no-op while hover still highlights the row.
+        const bool clicked = ImGui::Selectable( label );
+        if( clicked && bdata.activated ) {
+            g_pending_bionic = bio.id;
+            g_deferred = deferred_kind::toggle_bionic;
+        }
+        if( bdata.activated && bio.powered ) {
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopID();
     }
     if( shown == 0 ) {
         ImGui::TextDisabled( "没有符合条件的义体。" );
@@ -279,8 +282,12 @@ void draw_bionics_tab( const avatar &you )
 
 void draw_effects_tab( const avatar &you )
 {
+    // Copy once so the detail block can still address the effect after the
+    // iteration ends (get_all_effects() returns by value).
+    const auto effects = you.get_all_effects();
+
     int shown = 0;
-    for( const auto &elem : you.get_all_effects() ) {
+    for( const auto &elem : effects ) {
         for( const auto &bp_eff : elem.second ) {
             const effect &eff = bp_eff.second;
             const std::string name = eff.disp_name();
@@ -288,11 +295,48 @@ void draw_effects_tab( const avatar &you )
                 continue;
             }
             ++shown;
-            ImGui::BulletText( "%s", name.c_str() );
+            const bool selected = g_selected_effect == eff.get_id() &&
+                                  g_selected_effect_bp == bp_eff.first;
+            ImGui::PushID( eff.get_id().c_str() );
+            ImGui::PushID( bp_eff.first.c_str() );
+            // Whole row is one Selectable: clicking it shows the detail block
+            // below, clicking the selected row again collapses it. Only one
+            // effect can be selected at a time.
+            if( ImGui::Selectable( name.c_str(), selected ) ) {
+                if( selected ) {
+                    g_selected_effect = efftype_id::NULL_ID();
+                    g_selected_effect_bp = bodypart_str_id::NULL_ID();
+                } else {
+                    g_selected_effect = eff.get_id();
+                    g_selected_effect_bp = bp_eff.first;
+                }
+            }
+            ImGui::PopID();
+            ImGui::PopID();
         }
     }
     if( shown == 0 ) {
         ImGui::TextDisabled( "当前没有生效的状态效果。" );
+        return;
+    }
+
+    // Detail is its own block under the list so selecting a row never moves
+    // the rows above it.
+    const effect *selected_effect = nullptr;
+    if( g_selected_effect.is_valid() ) {
+        const auto eff_it = effects.find( g_selected_effect );
+        if( eff_it != effects.end() ) {
+            const auto bp_it = eff_it->second.find( g_selected_effect_bp );
+            if( bp_it != eff_it->second.end() ) {
+                selected_effect = &bp_it->second;
+            }
+        }
+    }
+    if( selected_effect != nullptr ) {
+        ImGui::Separator();
+        ImGui::TextColored( ImVec4( 0.65f, 0.88f, 1.0f, 1.0f ), "%s",
+                            selected_effect->disp_name().c_str() );
+        ImGui::TextWrapped( "%s", selected_effect->disp_desc().c_str() );
     }
 }
 
@@ -328,6 +372,8 @@ void reset_session()
     g_pending_bionic = bionic_id::NULL_ID();
     g_pending_mutation = trait_id::NULL_ID();
     g_selected_mutation = trait_id::NULL_ID();
+    g_selected_effect = efftype_id::NULL_ID();
+    g_selected_effect_bp = bodypart_str_id::NULL_ID();
     g_tab = tab_kind::stats;
     g_request_tab_select = false;
     g_only_trained_skills = false;
