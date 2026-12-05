@@ -48,6 +48,11 @@ auto queue_container_action( const aim_row &row, const ui2::gear::container_key 
 /// Last player-facing status line (queue result, refusal reason, completion).
 auto status_text() -> std::string;
 
+/// Stable row key of the current selection, empty when nothing is selected.
+/// Test/telemetry hook: lets a regression assert that an inline action kept
+/// the same instance selected instead of falling back to the old key.
+auto selected_key() -> std::string;
+
 /// True when the panel queued the legacy inventory fallback.
 bool has_deferred_action();
 

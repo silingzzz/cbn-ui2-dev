@@ -49,13 +49,14 @@ void append_id_set( const IdSet &ids, std::string &out )
 /// item vars, food carries rot, and faults/tags/techniques live on the instance
 /// rather than its type. Omitting them made distinct instances share a
 /// fingerprint and forced the resolver to refuse a perfectly identifiable row.
-void append_item_fingerprint( const item &it, std::string &out )
+void append_item_fingerprint( const item &it, std::string &out, bool include_charges = true,
+                             bool include_contents = true )
 {
     char head[256];
     std::snprintf( head, sizeof( head ), "{%s|%d|%d|%d|%d|%d|",
                    it.typeId().str().c_str(), to_turn<int>( it.birthday() ), it.damage(),
-                   it.charges, it.is_favorite ? 1 : 0,
-                   static_cast<int>( it.contents.all_items_top().size() ) );
+                   include_charges ? it.charges : 0, it.is_favorite ? 1 : 0,
+                   include_contents ? static_cast<int>( it.contents.all_items_top().size() ) : 0 );
     out += head;
 
     const mtype *corpse = it.get_corpse_mon();
@@ -82,11 +83,13 @@ void append_item_fingerprint( const item &it, std::string &out )
         out += ',';
     }
     out += '|';
-    for( const item *kid : it.contents.all_items_top() ) {
-        if( kid != nullptr ) {
-            append_item_fingerprint( *kid, out );
+    if( include_contents ) {
+        for( const item *kid : it.contents.all_items_top() ) {
+            if( kid != nullptr ) {
+                append_item_fingerprint( *kid, out, include_charges, include_contents );
+            }
+            out += ';';
         }
-        out += ';';
     }
     out += '}';
 }
@@ -131,6 +134,7 @@ auto make_row( const row_options &opts ) -> aim_row
     row.count = opts.count;
     row.weight = opts.weight;
     row.volume = opts.volume;
+    append_item_fingerprint( *opts.first, row.selection_fingerprint, false, false );
     return row;
 }
 

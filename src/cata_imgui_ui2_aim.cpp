@@ -109,6 +109,37 @@ auto plain_name_by_row( const aim_row &row ) -> std::string
     return remove_color_tags( row.name );
 }
 
+/// Fit a display name into `max_width` pixels, appending an ellipsis instead of
+/// letting it run into the count/weight columns on the same line. UTF-8
+/// continuation bytes are never cut: only whole code points are kept.
+auto ellipsize_to_width( const std::string &text, float max_width ) -> std::string
+{
+    if( text.empty() || ImGui::CalcTextSize( text.c_str() ).x <= max_width ) {
+        return text;
+    }
+    constexpr const char *ellipsis = "…";
+    const float ellipsis_width = ImGui::CalcTextSize( ellipsis ).x;
+    std::size_t cut = 0;
+    for( std::size_t i = 0; i < text.size(); ) {
+        const unsigned char lead = static_cast<unsigned char>( text[i] );
+        std::size_t step = 1;
+        if( ( lead & 0xE0 ) == 0xC0 ) {
+            step = 2;
+        } else if( ( lead & 0xF0 ) == 0xE0 ) {
+            step = 3;
+        } else if( ( lead & 0xF8 ) == 0xF0 ) {
+            step = 4;
+        }
+        i = std::min( text.size(), i + step );
+        if( ImGui::CalcTextSize( text.c_str(), text.c_str() + i ).x + ellipsis_width >
+            max_width ) {
+            break;
+        }
+        cut = i;
+    }
+    return text.substr( 0, cut ) + ellipsis;
+}
+
 auto row_source_badge( aim_row_source source ) -> const char *
 {
     switch( source ) {
@@ -125,6 +156,103 @@ auto row_source_badge( aim_row_source source ) -> const char *
 auto row_key( const aim_row &row ) -> std::string
 {
     return aim_row_key( row );
+}
+
+auto row_slot( const aim_row &row ) -> int
+{
+    return row.source == aim_row_source::backpack ? row.stack_index : row.source_index;
+}
+
+auto preferred_selection_source( pending_kind kind, aim_row_source fallback ) -> aim_row_source
+{
+    switch( kind ) {
+        case pending_kind::wear:
+            return aim_row_source::worn;
+        case pending_kind::takeoff:
+            return aim_row_source::backpack;
+        default:
+            return fallback;
+    }
+}
+
+/// Find the row that still represents `previous` after an inline action.
+///
+/// The selection fingerprint drops consumable state (charges and contents):
+/// eating, drinking or filling/emptying can change those in place, so the
+/// action fingerprint no longer matches. Source and slot are only tie-breakers
+/// between instances the engine itself cannot tell apart, never a standalone
+/// guess by old index. Returns -1 when the instance is gone; the caller may
+/// then clear selection.
+auto restored_row_index( const aim_snapshot &snap, const aim_row &previous,
+                         aim_row_source preferred, bool prefer_destination ) -> int
+{
+    std::vector<int> matches;
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        const aim_row &row = snap.rows[i];
+        if( row.identity.type_id == previous.identity.type_id &&
+            row.selection_fingerprint == previous.selection_fingerprint ) {
+            matches.push_back( static_cast<int>( i ) );
+        }
+    }
+    if( matches.empty() ) {
+        return -1;
+    }
+
+    // Wearing/taking off moves the instance between backpack and equipment.
+    // That destination wins even when an identical copy remains at the old
+    // slot, because the action itself proves which copy moved.
+    if( prefer_destination ) {
+        int last_preferred = -1;
+        for( const int idx : matches ) {
+            if( snap.rows[static_cast<std::size_t>( idx )].source == preferred ) {
+                last_preferred = idx;
+            }
+        }
+        if( last_preferred >= 0 ) {
+            return last_preferred;
+        }
+    }
+
+    // In-place actions (eat/drink/use) and moving one item out of a stack keep
+    // the instance on the same inventory path.
+    for( const int idx : matches ) {
+        const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
+        if( row.identity.source == previous.identity.source &&
+            row_slot( row ) == row_slot( previous ) ) {
+            return idx;
+        }
+    }
+
+    int last_preferred = -1;
+    for( const int idx : matches ) {
+        if( snap.rows[static_cast<std::size_t>( idx )].source == preferred ) {
+            last_preferred = idx;
+        }
+    }
+    if( last_preferred >= 0 ) {
+        return last_preferred;
+    }
+    return matches.size() == 1 ? matches.front() : -1;
+}
+
+/// Re-point the panel selection at the same instance after a successful
+/// action, clear it when the instance really disappeared.
+void keep_selection_after_action( const aim_row &previous, pending_kind kind )
+{
+    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
+    const aim_row_source preferred =
+        preferred_selection_source( kind, previous.identity.source );
+    const bool prefer_destination = kind == pending_kind::wear ||
+                                    kind == pending_kind::takeoff;
+    const int idx = restored_row_index( snap, previous, preferred, prefer_destination );
+    if( idx < 0 ) {
+        g_selected = -1;
+        g_selected_key.clear();
+        return;
+    }
+    g_selected = idx;
+    g_selected_key = row_key( snap.rows[static_cast<std::size_t>( idx )] );
+    g_scroll_to_selected = true;
 }
 
 /// Player-facing reason for a failed re-resolution. "Gone" and "cannot tell
@@ -146,7 +274,7 @@ auto resolve_refusal( const aim_row_resolution &resolution ) -> std::string
 
 void draw_detail( const aim_row &row, const item &it )
 {
-    ImGui::TextUnformatted( row.name.c_str() );
+    ImGui::TextUnformatted( plain_name_by_row( row ).c_str() );
     ImGui::TextDisabled( "%s分类：%s　数量：%d　重量：%.2f kg　体积：%.2f L",
                          row_source_badge( row.source ), row.category_name.c_str(), row.count,
                          to_kg( row.weight ), to_l( row.volume ) );
@@ -347,6 +475,9 @@ void apply_pending_action()
                 g_selected_key.clear();
                 g_status = "背包已变化：选择已清除，请重新选择";
             }
+            if( result == aim_move_result::started ) {
+                keep_selection_after_action( pending.row, pending.kind );
+            }
             break;
         }
         case pending_kind::batch_move: {
@@ -406,6 +537,7 @@ void apply_pending_action()
                 break;
             }
             item *it = resolution.live;
+            bool action_completed = false;
             switch( pending.kind ) {
                 case pending_kind::use:
                     {
@@ -419,6 +551,7 @@ void apply_pending_action()
                     } else {
                         g_status = "使用已开始；活动自动推进，完成后面板恢复。";
                     }
+                    action_completed = true;
                     break;
                 case pending_kind::eat:
                     {
@@ -431,11 +564,13 @@ void apply_pending_action()
                     } else {
                         g_status = "进食已开始；活动自动推进，完成后面板恢复。";
                     }
+                    action_completed = true;
                     break;
                 case pending_kind::wear: {
                     const std::string name = plain_name( *it );
                     if( ui2::gear::wear_from_backpack( you, *it ) ) {
                         g_status = "已穿上 " + name;
+                        action_completed = true;
                     } else {
                         g_status = "不能穿 " + name + "（见消息）";
                     }
@@ -445,15 +580,15 @@ void apply_pending_action()
                     const std::string name = plain_name( *it );
                     if( ui2::gear::take_off_to_backpack( you, *it ) ) {
                         g_status = "已脱下 " + name + "（放回背包）";
+                        action_completed = true;
                     } else {
                         g_status = "不能脱下 " + name + "（见消息）";
                     }
                     break;
                 }
                 case pending_kind::drop:
-                    g_selected = -1;
-                    g_selected_key.clear();
                     you.drop( *it, you.bub_pos() );
+                    action_completed = true;
                     if( you.activity ) {
                         cata_imgui::begin_legacy_popup();
                         g_activity_hold = true;
@@ -486,8 +621,7 @@ void apply_pending_action()
                     if( ui2::gear::move_item_to_container( you, *it, *target->ptr ) ) {
                         g_status = "已把 " + child_name + " 移入 " +
                                    plain_name( *target->ptr ) + "。";
-                        g_selected = -1;
-                        g_selected_key.clear();
+                        action_completed = true;
                     } else {
                         g_status = "移入失败（见消息），物品未移动。";
                     }
@@ -495,6 +629,9 @@ void apply_pending_action()
                 }
                 default:
                     break;
+            }
+            if( action_completed ) {
+                keep_selection_after_action( pending.row, pending.kind );
             }
             break;
         }
@@ -572,6 +709,11 @@ auto queue_container_action( const aim_row &row, const ui2::gear::container_key 
 auto status_text() -> std::string
 {
     return g_status;
+}
+
+auto selected_key() -> std::string
+{
+    return g_selected_key;
 }
 
 bool has_deferred_action()
@@ -771,6 +913,7 @@ void draw()
         g_selected = static_cast<int>( idx );
         g_selected_key = row_key( snap.rows[idx] );
         g_move_amount = 1;
+        g_scroll_to_selected = true;
         g_status = "已选中";
     };
 
@@ -1077,16 +1220,19 @@ void draw()
                 }
                 ImGui::SameLine( 0.0f, 6.0f );
 
+                const std::string display_name = plain_name_by_row( row );
+                const float name_width =
+                    std::max( 40.0f, 310.0f - ImGui::GetCursorPosX() - 8.0f );
+                const std::string shown_name = ellipsize_to_width( display_name, name_width );
                 char label[256];
                 std::snprintf( label, sizeof( label ), "%s%s##%zu",
-                               row_source_badge( row.source ), row.name.c_str(), idx );
+                               row_source_badge( row.source ), shown_name.c_str(), idx );
                 if( ImGui::Selectable( label, g_selected == static_cast<int>( idx ),
                                        ImGuiSelectableFlags_AllowDoubleClick ) ) {
                     select_row( idx );
                 }
-                if( g_scroll_to_selected && g_selected == static_cast<int>( idx ) ) {
-                    ImGui::SetScrollHereY( 0.5f );
-                    g_scroll_to_selected = false;
+                if( shown_name != display_name && ImGui::IsItemHovered() ) {
+                    ImGui::SetTooltip( "%s", display_name.c_str() );
                 }
                 const bool row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
                 if( row_right_clicked ) {
@@ -1105,7 +1251,7 @@ void draw()
                 }
                 if( movable && ImGui::BeginDragDropSource() ) {
                     ImGui::SetDragDropPayload( "AIM_ROW", key.c_str(), key.size() + 1 );
-                    ImGui::Text( "移动：%s（%d 件）", row.name.c_str(), g_move_amount );
+                    ImGui::Text( "移动：%s（%d 件）", display_name.c_str(), g_move_amount );
                     ImGui::EndDragDropSource();
                 }
 
@@ -1168,6 +1314,13 @@ void draw()
                         draw_blocked_action_strip( idx, resolve_refusal( resolution ) );
                     }
                     ImGui::Unindent( 30.0f );
+                    // The action strip is drawn below the row, so scroll after
+                    // it: selecting the last row used to leave the strip under
+                    // the list's bottom edge. Align its bottom to the viewport.
+                    if( g_scroll_to_selected ) {
+                        ImGui::SetScrollHereY( idx == visible.back() ? 1.0f : 0.5f );
+                        g_scroll_to_selected = false;
+                    }
                 }
             }
         }

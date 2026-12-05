@@ -301,6 +301,14 @@ std::optional<aim_row>
     return std::nullopt;
 }
 
+/// Key the panel should hold after an action if it really kept `target`.
+auto selected_key_for( avatar &who, item *target ) -> std::string
+{
+    const aim_snapshot snap = build_aim_snapshot( who );
+    const std::optional<aim_row> row = row_for_pointer( who, snap, target );
+    return row ? aim_row_key( *row ) : std::string();
+}
+
 auto find_container_target_for( avatar &who, item *container ) ->
 std::optional<ui2::gear::container_target>
 {
@@ -330,6 +338,94 @@ auto shift_backpack_slot( avatar &who, item *sibling, const std::string &type ) 
 }
 
 } // namespace
+
+TEST_CASE( "aim inline wear keeps the selection on the same instance",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    item *target = add_tagged_item( you, "jeans", "target" );
+    REQUIRE( target != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( target_row->source == aim_row_source::backpack );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::wear ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+
+    REQUIRE( you.is_worn( *target ) );
+    const std::string expected = selected_key_for( you, target );
+    REQUIRE_FALSE( expected.empty() );
+    CHECK( ui2::aim::selected_key() == expected );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> worn_row = row_for_pointer( you, after, target );
+    REQUIRE( worn_row );
+    CHECK( worn_row->source == aim_row_source::worn );
+    CHECK( ui2::aim::selected_key() == aim_row_key( *worn_row ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim inline takeoff keeps the selection on the same instance",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    auto piece = item::spawn( "jeans" );
+    piece->set_var( "aim_test_tag", "target" );
+    item *target = piece.get();
+    REQUIRE( target != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( piece ), false ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( target_row->source == aim_row_source::worn );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::takeoff ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+
+    CHECK_FALSE( you.is_worn( *target ) );
+    const std::string expected = selected_key_for( you, target );
+    REQUIRE_FALSE( expected.empty() );
+    CHECK( ui2::aim::selected_key() == expected );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> backpack_row = row_for_pointer( you, after, target );
+    REQUIRE( backpack_row );
+    CHECK( backpack_row->source == aim_row_source::backpack );
+    CHECK( ui2::aim::selected_key() == aim_row_key( *backpack_row ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim inline eat keeps the selection after charges change",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    add_tagged_item( you, "bread", "decoy" );
+    item *target = add_tagged_item( you, "bread", "target" );
+    REQUIRE( target != nullptr );
+    const int target_charges = target->charges;
+    REQUIRE( target_charges > 0 );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    CHECK( target->charges == target_charges - 1 );
+    const std::string expected = selected_key_for( you, target );
+    REQUIRE_FALSE( expected.empty() );
+    CHECK( ui2::aim::selected_key() == expected );
+    ui2::aim::reset_session();
+}
 
 TEST_CASE( "aim wear action follows the selected instance after a slot shift",
            "[aim][ui][gear]" )

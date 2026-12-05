@@ -69,6 +69,11 @@ struct aim_row {
     bool by_charges = false;
     units::mass weight = 0_gram;   ///< summed over the whole stack
     units::volume volume = 0_ml;   ///< summed over the whole stack
+    /// Instance fingerprint with consumable state removed (charge counts and
+    /// contents). Only the UI uses it, to keep the same row selected after
+    /// eating/drinking or filling/emptying; deferred actions still resolve
+    /// through `identity.fingerprint`.
+    std::string selection_fingerprint;
 };
 
 struct aim_snapshot {
