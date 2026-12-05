@@ -262,13 +262,19 @@ auto aim_item_fingerprint( const item &it ) -> std::string
 auto aim_row_key( const aim_row &row ) -> std::string
 {
     char slot[32];
-    if( row.source == aim_row_source::backpack ) {
-        std::snprintf( slot, sizeof( slot ), "|%d|", row.stack_index );
-    } else {
-        std::snprintf( slot, sizeof( slot ), "|%d|", row.source_index );
+    std::snprintf( slot, sizeof( slot ), "|%d|", row.source == aim_row_source::backpack ?
+                   row.stack_index : row.source_index );
+    std::string key = std::string( 1, source_prefix( row.source ) ) + "|" + row.type_id.str() + slot;
+
+    // A backpack row names the stack at `stack_index`, not one instance inside it.
+    // Moving N items out leaves the same row behind even when a different item
+    // (other birthday/state) becomes the new stack front, so the instance
+    // fingerprint must not be part of its selection key. Worn/wielded rows are
+    // one instance per slot and keep their fingerprint.
+    if( row.source != aim_row_source::backpack ) {
+        key += row.identity.fingerprint;
     }
-    return std::string( 1, source_prefix( row.source ) ) + "|" + row.type_id.str() + slot +
-           row.identity.fingerprint;
+    return key;
 }
 
 auto resolve_aim_row( Character &who, const aim_row &row ) -> aim_row_resolution

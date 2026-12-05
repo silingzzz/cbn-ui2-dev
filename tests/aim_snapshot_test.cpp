@@ -3,8 +3,10 @@
 #include <utility>
 #include <vector>
 
+#include "aim_action.h"
 #include "aim_snapshot.h"
 #include "avatar.h"
+#include "calendar.h"
 #include "catch/catch.hpp"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_gear.h"
@@ -424,6 +426,48 @@ TEST_CASE( "aim inline eat keeps the selection after charges change",
     const std::string expected = selected_key_for( you, target );
     REQUIRE_FALSE( expected.empty() );
     CHECK( ui2::aim::selected_key() == expected );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim move one item out of a stack keeps the row selected",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Two knives in one backpack stack but with different birthdays.
+    // stacks_with() ignores birthdays, so they share the stack; the old
+    // fingerprint-only key did not, so moving the front one out (x2 -> x1)
+    // replaced the key and the panel dropped the selection.
+    item *first = &you.i_add( item::spawn( "pockknife" ) );
+    auto newer = item::spawn( "pockknife" );
+    newer->set_birthday( calendar::turn + 1_hours );
+    item *second = &you.i_add( std::move( newer ) );
+    REQUIRE( first != nullptr );
+    REQUIRE( second != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const aim_row *row = find_row( snap, "pockknife" );
+    REQUIRE( row != nullptr );
+    REQUIRE( row->source == aim_row_source::backpack );
+    REQUIRE( row->count == 2 );
+    REQUIRE( row->identity.fingerprint != aim_item_fingerprint( *second ) );
+    // This is what the panel stores in g_selected_key before the action.
+    const std::string selected_key = aim_row_key( *row );
+    REQUIRE_FALSE( selected_key.empty() );
+
+    REQUIRE( aim_move_items( you, row->stack_index, row->type_id, 1,
+                             tripoint_rel_ms::zero() ) == aim_move_result::started );
+    finish_activity( you );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    const aim_row *remaining = find_row( after, "pockknife" );
+    REQUIRE( remaining != nullptr );
+    CHECK( remaining->count == 1 );
+    // The panel re-validates every frame by comparing row keys; an unchanged
+    // key keeps the row selected and the detail pane shows the remaining count.
+    CHECK( aim_row_key( *remaining ) == selected_key );
     ui2::aim::reset_session();
 }
 

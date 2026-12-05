@@ -94,9 +94,10 @@ aim_snapshot build_aim_snapshot( Character &who );
 /// instance itself does not change; used instead of a pointer or slot index.
 auto aim_item_fingerprint( const item &it ) -> std::string;
 
-/// Selection key for a row, built from its identity. Two rows that resolve to
-/// different instances get different keys; slot positions are only appended to
-/// keep simultaneous rows apart, never used to re-resolve an action.
+/// Selection key for a row. Backpack rows are keyed by their stack slot, so the
+/// key survives a stack count change (moving/eating one item out); worn and
+/// wielded rows add the instance fingerprint because each of them is one item.
+/// Actions themselves always re-resolve through `identity.fingerprint`.
 auto aim_row_key( const aim_row &row ) -> std::string;
 
 /// Resolve a row and report why it failed instead of collapsing "gone" and
