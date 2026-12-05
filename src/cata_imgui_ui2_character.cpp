@@ -61,6 +61,16 @@ bool contains_ci( const std::string &haystack, const std::string &needle )
     return it != haystack.end();
 }
 
+/// A list entry owns its whole row: hover and click must work right of the
+/// label text too, so the Selectable is given the full content width. ImGui
+/// 1.93 does span the hit rect when no size is passed, but it also does NOT
+/// accept negative sizes, so the width is passed explicitly.
+auto selectable_row( const char *label, bool selected = false ) -> bool
+{
+    return ImGui::Selectable( label, selected, ImGuiSelectableFlags_None,
+                              ImVec2( ImGui::GetContentRegionAvail().x, 0.0f ) );
+}
+
 void draw_stat_row( const char *label, int cur, int base )
 {
     if( cur > base ) {
@@ -148,7 +158,7 @@ void draw_skills_tab( avatar &you )
             ImGui::PushStyleColor( ImGuiCol_Text,
                                    ImGui::GetStyleColorVec4( ImGuiCol_TextDisabled ) );
         }
-        if( ImGui::Selectable( label ) ) {
+        if( selectable_row( label ) ) {
             sk_lvl.toggleTraining();
         }
         if( !training ) {
@@ -199,7 +209,7 @@ void draw_traits_tab( const avatar &you )
                            name.c_str() );
             // The whole row is one Selectable: hover moves the selection (and
             // the detail block below), a click toggles the mutation once.
-            const bool clicked = ImGui::Selectable( label, g_selected_mutation == mut );
+            const bool clicked = selectable_row( label, g_selected_mutation == mut );
             if( g_selected_mutation == mut || ImGui::IsItemHovered() ) {
                 g_selected_mutation = mut;
             }
@@ -265,7 +275,7 @@ void draw_bionics_tab( const avatar &you )
         }
         // Whole row is one Selectable. Passive bionics have no switch, so a
         // click there is a no-op while hover still highlights the row.
-        const bool clicked = ImGui::Selectable( label );
+        const bool clicked = selectable_row( label );
         if( clicked && bdata.activated ) {
             g_pending_bionic = bio.id;
             g_deferred = deferred_kind::toggle_bionic;
@@ -286,7 +296,15 @@ void draw_effects_tab( const avatar &you )
     // iteration ends (get_all_effects() returns by value).
     const auto effects = you.get_all_effects();
 
-    int shown = 0;
+    // Rows that survived the filter. The detail block below resolves its
+    // entry through this list, so hiding the selected row with the filter also
+    // hides its (now stale) description.
+    struct visible_effect {
+        const effect *eff = nullptr;
+        bodypart_str_id bp = bodypart_str_id::NULL_ID();
+    };
+    std::vector<visible_effect> visible;
+
     for( const auto &elem : effects ) {
         for( const auto &bp_eff : elem.second ) {
             const effect &eff = bp_eff.second;
@@ -294,7 +312,7 @@ void draw_effects_tab( const avatar &you )
             if( !contains_ci( name, g_filter ) ) {
                 continue;
             }
-            ++shown;
+            visible.push_back( { .eff = &eff, .bp = bp_eff.first } );
             const bool selected = g_selected_effect == eff.get_id() &&
                                   g_selected_effect_bp == bp_eff.first;
             ImGui::PushID( eff.get_id().c_str() );
@@ -302,7 +320,7 @@ void draw_effects_tab( const avatar &you )
             // Whole row is one Selectable: clicking it shows the detail block
             // below, clicking the selected row again collapses it. Only one
             // effect can be selected at a time.
-            if( ImGui::Selectable( name.c_str(), selected ) ) {
+            if( selectable_row( name.c_str(), selected ) ) {
                 if( selected ) {
                     g_selected_effect = efftype_id::NULL_ID();
                     g_selected_effect_bp = bodypart_str_id::NULL_ID();
@@ -315,7 +333,7 @@ void draw_effects_tab( const avatar &you )
             ImGui::PopID();
         }
     }
-    if( shown == 0 ) {
+    if( visible.empty() ) {
         ImGui::TextDisabled( "当前没有生效的状态效果。" );
         return;
     }
@@ -323,14 +341,13 @@ void draw_effects_tab( const avatar &you )
     // Detail is its own block under the list so selecting a row never moves
     // the rows above it.
     const effect *selected_effect = nullptr;
-    if( g_selected_effect.is_valid() ) {
-        const auto eff_it = effects.find( g_selected_effect );
-        if( eff_it != effects.end() ) {
-            const auto bp_it = eff_it->second.find( g_selected_effect_bp );
-            if( bp_it != eff_it->second.end() ) {
-                selected_effect = &bp_it->second;
-            }
-        }
+    const auto selected_row = std::ranges::find_if( visible,
+    []( const visible_effect &row ) {
+        return row.eff->get_id() == g_selected_effect &&
+               row.bp == g_selected_effect_bp;
+    } );
+    if( selected_row != visible.end() ) {
+        selected_effect = selected_row->eff;
     }
     if( selected_effect != nullptr ) {
         ImGui::Separator();

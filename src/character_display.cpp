@@ -1326,6 +1326,16 @@ static bool handle_player_display_action( Character &you, unsigned int &line,
                                 min = line - half_y;
                             }
                         }
+                        // The scrollbar is drawn over column 0 of the content
+                        // window whenever the list overflows, so a click there
+                        // must not be treated as a row hit.
+                        const bool scrollbar_visible =
+                            skillslist.size() > static_cast<size_t>( std::max( 0,
+                                    getmaxy( pane.content ) - 1 ) );
+                        const int rel_x = cell.x - getbegx( pane.content );
+                        if( scrollbar_visible && rel_x == 0 ) {
+                            break;
+                        }
                         const size_t idx = min + static_cast<size_t>( row );
                         // Header rows are captions, not selectable lines.
                         if( idx < skillslist.size() && !skillslist[idx].is_header ) {
