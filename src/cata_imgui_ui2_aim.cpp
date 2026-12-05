@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -79,7 +80,7 @@ struct pending_action {
     std::vector<aim_move_request> requests;
     tripoint_bub_ms ground = tripoint_bub_ms::zero();
     aim_ground_request ground_request;
-    item *container = nullptr;
+    std::optional<ui2::gear::container_key> container;
 };
 
 pending_action g_pending;
@@ -123,19 +124,7 @@ auto row_source_badge( aim_row_source source ) -> const char *
 
 auto row_key( const aim_row &row ) -> std::string
 {
-    char buf[32];
-    switch( row.source ) {
-        case aim_row_source::backpack:
-            std::snprintf( buf, sizeof( buf ), "|%d", row.stack_index );
-            return "b|" + row.category_id + "|" + row.type_id.str() + buf;
-        case aim_row_source::worn:
-            std::snprintf( buf, sizeof( buf ), "|%d", row.source_index );
-            return "w|" + row.type_id.str() + buf;
-        case aim_row_source::wielded:
-            std::snprintf( buf, sizeof( buf ), "|%d", row.source_index );
-            return "h|" + row.type_id.str() + buf;
-    }
-    return {};
+    return aim_row_key( row );
 }
 
 void draw_detail( const aim_row &row, const item &it )
@@ -391,7 +380,7 @@ void apply_pending_action()
             if( it == nullptr ) {
                 g_selected = -1;
                 g_selected_key.clear();
-                g_status = "物品已变化：选择已清除，请重新选择";
+                g_status = "无法重新定位选中的物品（可能已被移动/合并），已取消；请重新选择";
                 break;
             }
             switch( pending.kind ) {
@@ -453,14 +442,31 @@ void apply_pending_action()
                     break;
                 case pending_kind::to_container: {
                     const std::string child_name = plain_name( *it );
-                    if( pending.container != nullptr &&
-                        ui2::gear::move_item_to_container( you, *it, *pending.container ) ) {
+                    if( !pending.container ) {
+                        g_status = "移入失败：没有记录目标容器，物品未移动。";
+                        break;
+                    }
+                    // Re-resolve through the live target list instead of keeping
+                    // a pointer: a deleted/replaced container must fail here.
+                    const std::optional<ui2::gear::container_target> target =
+                        ui2::gear::find_container_target( you, *pending.container );
+                    if( !target ) {
+                        g_status = "移入失败：目标容器已不存在或已被替换，物品未移动。";
+                        break;
+                    }
+                    const std::string rejection =
+                        ui2::gear::container_rejection( *target->ptr, *it );
+                    if( !rejection.empty() ) {
+                        g_status = "移入失败：" + rejection;
+                        break;
+                    }
+                    if( ui2::gear::move_item_to_container( you, *it, *target->ptr ) ) {
                         g_status = "已把 " + child_name + " 移入 " +
-                                   plain_name( *pending.container ) + "。";
+                                   plain_name( *target->ptr ) + "。";
                         g_selected = -1;
                         g_selected_key.clear();
                     } else {
-                        g_status = "移入失败（见消息）";
+                        g_status = "移入失败（见消息），物品未移动。";
                     }
                     break;
                 }
@@ -495,6 +501,52 @@ void set_open( bool open )
     if( !open ) {
         g_pending = {};
     }
+}
+
+auto queue_row_action( const aim_row &row, row_action action ) -> bool
+{
+    if( aim_row_item( get_avatar(), row ) == nullptr ) {
+        g_status = "无法重新定位选中的物品（可能已被移动/合并），已取消；请重新选择";
+        return false;
+    }
+    pending_kind kind = pending_kind::none;
+    switch( action ) {
+        case row_action::use:
+            kind = pending_kind::use;
+            break;
+        case row_action::eat:
+            kind = pending_kind::eat;
+            break;
+        case row_action::wear:
+            kind = pending_kind::wear;
+            break;
+        case row_action::takeoff:
+            kind = pending_kind::takeoff;
+            break;
+        case row_action::drop:
+            kind = pending_kind::drop;
+            break;
+    }
+    queue_item_action( kind, row );
+    return true;
+}
+
+auto queue_container_action( const aim_row &row, const ui2::gear::container_key &container ) -> bool
+{
+    if( aim_row_item( get_avatar(), row ) == nullptr ) {
+        g_status = "无法重新定位选中的物品（可能已被移动/合并），已取消；请重新选择";
+        return false;
+    }
+    g_pending = {};
+    g_pending.kind = pending_kind::to_container;
+    g_pending.row = row;
+    g_pending.container = container;
+    return true;
+}
+
+auto status_text() -> std::string
+{
+    return g_status;
 }
 
 bool has_deferred_action()
@@ -779,7 +831,7 @@ void draw()
                 if( it != nullptr &&
                     examine_item_menu::rate_action_use( you, *it ) !=
                     examine_item_menu::hint_rating::cant ) {
-                    queue_item_action( pending_kind::use, row );
+                    queue_row_action( row, row_action::use );
                 } else {
                     g_status = "该物品没有可用动作；请用行内按钮";
                 }
@@ -882,16 +934,16 @@ void draw()
         };
 
         action_button( "使用", can_use, "没有可用动作", [&]() {
-            queue_item_action( pending_kind::use, row );
+            queue_row_action( row, row_action::use );
         } );
         action_button( "吃", can_eat, "不可食用或现在不能吃", [&]() {
-            queue_item_action( pending_kind::eat, row );
+            queue_row_action( row, row_action::eat );
         } );
         action_button( "穿", can_wear, wear_reason, [&]() {
-            queue_item_action( pending_kind::wear, row );
+            queue_row_action( row, row_action::wear );
         } );
         action_button( "脱", can_takeoff, takeoff_reason, [&]() {
-            queue_item_action( pending_kind::takeoff, row );
+            queue_row_action( row, row_action::takeoff );
         } );
         action_button( "丢下", can_drop, drop_reason, [&]() {
             g_drop_confirm_key = row_key( row );
@@ -1000,7 +1052,7 @@ void draw()
                     if( it != nullptr &&
                         examine_item_menu::rate_action_use( you, *it ) !=
                         examine_item_menu::hint_rating::cant ) {
-                        queue_item_action( pending_kind::use, row );
+                        queue_row_action( row, row_action::use );
                     }
                 }
                 if( movable && ImGui::BeginDragDropSource() ) {
@@ -1021,7 +1073,7 @@ void draw()
                                          examine_item_menu::hint_rating::cant;
                     ImGui::BeginDisabled( busy || !can_use );
                     if( ImGui::MenuItem( "使用" ) ) {
-                        queue_item_action( pending_kind::use, row );
+                        queue_row_action( row, row_action::use );
                     }
                     ImGui::EndDisabled();
                     ImGui::BeginDisabled( busy );
@@ -1242,10 +1294,8 @@ void draw()
                     std::snprintf( label, sizeof( label ), "%s##aimcont%zu", target.path.c_str(),
                                    static_cast<std::size_t>( shown ) );
                     if( ImGui::Selectable( label ) ) {
-                        g_pending = {};
-                        g_pending.kind = pending_kind::to_container;
-                        g_pending.row = snap.rows[static_cast<std::size_t>( g_selected )];
-                        g_pending.container = target.ptr;
+                        queue_container_action( snap.rows[static_cast<std::size_t>( g_selected )],
+                                                target.key );
                         ImGui::CloseCurrentPopup();
                     }
                 } else {
@@ -1285,8 +1335,8 @@ void draw()
             ImGui::TextWrapped( "后果：物品将从角色身上移开并落到脚下地面；取消不会改变任何东西。" );
             ImGui::Separator();
             if( ImGui::Button( "确认丢下", ImVec2( 100.0f, 0.0f ) ) ) {
-                queue_item_action( pending_kind::drop,
-                                   snap.rows[static_cast<std::size_t>( idx )] );
+                queue_row_action( snap.rows[static_cast<std::size_t>( idx )],
+                                  row_action::drop );
                 g_drop_confirm_key.clear();
                 ImGui::CloseCurrentPopup();
             }

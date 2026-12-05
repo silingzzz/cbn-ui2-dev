@@ -3,8 +3,11 @@
 
 #if defined( TILES )
 
+#include <optional>
 #include <string>
 #include <vector>
+
+#include "aim_snapshot.h"
 
 class Character;
 class item;
@@ -14,15 +17,37 @@ namespace ui2
 namespace gear
 {
 
+/// Structural key for one reachable container.
+///
+/// The root item is identified the same way the backpack rows are (owner source
+/// plus content fingerprint, never a raw pointer), and nested containers by the
+/// index path into the root's contents. Deferring an action with this key means
+/// a deleted or replaced container fails to resolve instead of dereferencing a
+/// dangling pointer.
+struct container_key {
+    aim_row_source root_source = aim_row_source::backpack;
+    itype_id root_type;
+    std::string root_fingerprint;
+    std::vector<int> nested;   ///< indices into contents.all_items_top() per level
+    std::string path;          ///< display only, never used for resolution
+};
+
 /// One reachable container (wielded, worn, backpack, or nested), used by the
 /// backpack panel's inline "move into container" action.
 struct container_target {
     item *ptr = nullptr;
     std::string path;
+    container_key key;
 };
 
 /// Containers reachable from the character, in gear-row order, nested included.
 auto container_targets( Character &you ) -> std::vector<container_target>;
+
+/// Re-resolve a deferred key through container_targets(). Returns nothing when
+/// the container was removed/replaced or when the key matches more than one
+/// reachable container.
+auto find_container_target( Character &you, const container_key &key ) ->
+std::optional<container_target>;
 
 /// Empty when `child` fits into `dest`; otherwise a player-facing reason.
 auto container_rejection( const item &dest, const item &child ) -> std::string;

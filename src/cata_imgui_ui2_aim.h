@@ -4,10 +4,29 @@
 
 #if defined( TILES )
 
+#include <cstdint>
+#include <string>
+
+#include "aim_snapshot.h"
+
 namespace ui2
 {
+namespace gear
+{
+struct container_key;
+} // namespace gear
+
 namespace aim
 {
+
+/// One inline row action. Mirrors the buttons in the row action strip.
+enum class row_action : std::uint8_t {
+    use,
+    eat,
+    wear,
+    takeoff,
+    drop,
+};
 
 /// PR-2A AIM-2: real backpack view plus a one-item move command.
 /// The command only builds ACT_MOVE_ITEMS; all placement rules stay in the game.
@@ -17,6 +36,17 @@ void draw();
 void toggle();
 auto is_open() -> bool;
 void set_open( bool open );
+
+/// Queue one row action through the same path the inline buttons use. Returns
+/// false when the row no longer resolves to a live item.
+auto queue_row_action( const aim_row &row, row_action action ) -> bool;
+
+/// Queue "move into container" for a structural target from
+/// ui2::gear::container_targets(). The target is re-resolved when applied.
+auto queue_container_action( const aim_row &row, const ui2::gear::container_key &container ) -> bool;
+
+/// Last player-facing status line (queue result, refusal reason, completion).
+auto status_text() -> std::string;
 
 /// True when the panel queued the legacy inventory fallback.
 bool has_deferred_action();

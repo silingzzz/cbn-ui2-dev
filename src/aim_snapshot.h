@@ -20,6 +20,21 @@ enum class aim_row_source : std::uint8_t {
     wielded,
 };
 
+/// Structural identity for one carried item instance.
+///
+/// The engine has no per-instance item id and item containers reallocate
+/// freely, so a deferred action cannot keep a raw pointer or trust a slot
+/// index alone: two same-type instances shift when an earlier stack goes away.
+/// Identity is therefore the owning source plus a fingerprint of the instance's
+/// own state (type, birthday, damage, charges, favourite flag, item vars and
+/// recursively its contents). Resolution matches the fingerprint against the
+/// live inventory and refuses to act when more than one instance matches.
+struct aim_item_identity {
+    aim_row_source source = aim_row_source::backpack;
+    itype_id type_id;
+    std::string fingerprint;
+};
+
 /// PR-2A AIM-1: read-only snapshot of the player's carried items.
 ///
 /// This layer deliberately holds NO item pointers: the game reallocates item
@@ -34,6 +49,7 @@ struct aim_row {
     aim_row_source source = aim_row_source::backpack;
     int stack_index = 0;       ///< position of the stack inside Character::inv
     int source_index = -1;     ///< position inside worn/wielded for non-backpack
+    aim_item_identity identity; ///< re-resolvable instance identity, no pointer
     int count = 0;             ///< items in the stack, or charges for charge items
     bool by_charges = false;
     units::mass weight = 0_gram;   ///< summed over the whole stack
@@ -54,7 +70,17 @@ struct aim_snapshot {
 /// "carried load" meaning.
 aim_snapshot build_aim_snapshot( Character &who );
 
-/// Resolve a row back to its live item. Returns null when the row is stale.
+/// Fingerprint of one live item instance. Stable across frames as long as the
+/// instance itself does not change; used instead of a pointer or slot index.
+auto aim_item_fingerprint( const item &it ) -> std::string;
+
+/// Selection key for a row, built from its identity. Two rows that resolve to
+/// different instances get different keys; slot positions are only appended to
+/// keep simultaneous rows apart, never used to re-resolve an action.
+auto aim_row_key( const aim_row &row ) -> std::string;
+
+/// Resolve a row back to its live item. Returns null when the row is stale or
+/// when its fingerprint matches more than one instance (refuses to guess).
 auto aim_row_item( Character &who, const aim_row &row ) -> item *;
 
 /// Case-insensitive substring match on the display name. UTF-8 bytes that are

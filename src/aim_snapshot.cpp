@@ -2,13 +2,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <string>
 #include <vector>
 
+#include "calendar.h"
 #include "character.h"
 #include "inventory.h"
 #include "item.h"
 #include "item_category.h"
+#include "item_contents.h"
 
 namespace
 {
@@ -25,6 +28,46 @@ auto lower_ascii( const std::string &text ) -> std::string
         }
     }
     return out;
+}
+
+/// Append every field that distinguishes one instance from another same-type
+/// instance, then recurse into contents so two identical containers that hold
+/// different things do not share a fingerprint.
+void append_item_fingerprint( const item &it, std::string &out )
+{
+    char head[256];
+    std::snprintf( head, sizeof( head ), "{%s|%d|%d|%d|%d|%d|",
+                   it.typeId().str().c_str(), to_turn<int>( it.birthday() ), it.damage(),
+                   it.charges, it.is_favorite ? 1 : 0,
+                   static_cast<int>( it.contents.all_items_top().size() ) );
+    out += head;
+    for( const auto &[key, value] : it.item_vars() ) {
+        out += key;
+        out += '=';
+        out += value;
+        out += ',';
+    }
+    out += '|';
+    for( const item *kid : it.contents.all_items_top() ) {
+        if( kid != nullptr ) {
+            append_item_fingerprint( *kid, out );
+        }
+        out += ';';
+    }
+    out += '}';
+}
+
+auto source_prefix( aim_row_source source ) -> char
+{
+    switch( source ) {
+        case aim_row_source::backpack:
+            return 'b';
+        case aim_row_source::worn:
+            return 'w';
+        case aim_row_source::wielded:
+            return 'h';
+    }
+    return '?';
 }
 
 struct row_options {
@@ -47,11 +90,49 @@ auto make_row( const row_options &opts ) -> aim_row
     row.source = opts.source;
     row.stack_index = opts.stack_index;
     row.source_index = opts.source_index;
+    row.identity = { .source = opts.source,
+                     .type_id = opts.first->typeId(),
+                     .fingerprint = aim_item_fingerprint( *opts.first ) };
     row.by_charges = opts.first->count_by_charges();
     row.count = opts.count;
     row.weight = opts.weight;
     row.volume = opts.volume;
     return row;
+}
+
+/// Every live instance of `type` that a row of `source` could name.
+auto item_candidates( Character &who, aim_row_source source, const itype_id &type ) ->
+std::vector<item *>
+{
+    std::vector<item *> out;
+    switch( source ) {
+        case aim_row_source::backpack: {
+            const location_inventory &inv = who.get_inv();
+            for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
+                const std::vector<item *> &stack = inv.const_stack( i );
+                if( !stack.empty() && stack.front() != nullptr &&
+                    stack.front()->typeId() == type ) {
+                    out.push_back( stack.front() );
+                }
+            }
+            break;
+        }
+        case aim_row_source::worn:
+            for( item *it : who.worn.as_vector() ) {
+                if( it != nullptr && it->typeId() == type ) {
+                    out.push_back( it );
+                }
+            }
+            break;
+        case aim_row_source::wielded:
+            for( item *it : who.wielded_items() ) {
+                if( it != nullptr && it->typeId() == type ) {
+                    out.push_back( it );
+                }
+            }
+            break;
+    }
+    return out;
 }
 
 } // namespace
@@ -133,39 +214,41 @@ aim_snapshot build_aim_snapshot( Character &who )
     return snap;
 }
 
+auto aim_item_fingerprint( const item &it ) -> std::string
+{
+    std::string out;
+    append_item_fingerprint( it, out );
+    return out;
+}
+
+auto aim_row_key( const aim_row &row ) -> std::string
+{
+    char slot[32];
+    if( row.source == aim_row_source::backpack ) {
+        std::snprintf( slot, sizeof( slot ), "|%d|", row.stack_index );
+    } else {
+        std::snprintf( slot, sizeof( slot ), "|%d|", row.source_index );
+    }
+    return std::string( 1, source_prefix( row.source ) ) + "|" + row.type_id.str() + slot +
+           row.identity.fingerprint;
+}
+
 auto aim_row_item( Character &who, const aim_row &row ) -> item *
 {
-    switch( row.source ) {
-        case aim_row_source::backpack: {
-            const location_inventory &inv = who.get_inv();
-            if( row.stack_index < 0 || row.stack_index >= static_cast<int>( inv.size() ) ) {
-                return nullptr;
-            }
-            const std::vector<item *> &stack = inv.const_stack( row.stack_index );
-            if( stack.empty() || stack.front() == nullptr ||
-                stack.front()->typeId() != row.type_id ) {
-                return nullptr;
-            }
-            return stack.front();
-        }
-        case aim_row_source::worn: {
-            const std::vector<item *> &worn = who.worn.as_vector();
-            if( row.source_index < 0 || row.source_index >= static_cast<int>( worn.size() ) ) {
-                return nullptr;
-            }
-            item *it = worn[static_cast<std::size_t>( row.source_index )];
-            return it != nullptr && it->typeId() == row.type_id ? it : nullptr;
-        }
-        case aim_row_source::wielded: {
-            const std::vector<item *> wielded = who.wielded_items();
-            if( row.source_index < 0 || row.source_index >= static_cast<int>( wielded.size() ) ) {
-                return nullptr;
-            }
-            item *it = wielded[static_cast<std::size_t>( row.source_index )];
-            return it != nullptr && it->typeId() == row.type_id ? it : nullptr;
+    std::vector<item *> matches;
+    for( item *candidate : item_candidates( who, row.identity.source, row.identity.type_id ) ) {
+        if( candidate != nullptr &&
+            aim_item_fingerprint( *candidate ) == row.identity.fingerprint ) {
+            matches.push_back( candidate );
         }
     }
-    return nullptr;
+    // Zero means the instance is gone or changed; more than one means the
+    // fingerprint cannot tell two instances apart. Both refuse instead of
+    // falling back to a slot index and acting on a neighbour.
+    if( matches.size() != 1 ) {
+        return nullptr;
+    }
+    return matches.front();
 }
 
 auto aim_row_matches( const aim_row &row, const std::string &needle ) -> bool
