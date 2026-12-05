@@ -658,6 +658,75 @@ TEST_CASE( "aim to_container fails safely when the container is removed",
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim fingerprint distinguishes rot and instance faults", "[aim][snapshot]" )
+{
+    auto fresh = item::spawn( "bologna" );
+    auto aged = item::spawn( "bologna" );
+    REQUIRE( fresh );
+    REQUIRE( aged );
+    CHECK( aim_item_fingerprint( *fresh ) == aim_item_fingerprint( *aged ) );
+    CHECK( fresh->stacks_with( *aged ) );
+
+    // Stacks_with depends on the configured merge mode, so only assert the
+    // fingerprint separates the two states.
+    aged->mod_rot( 5_minutes );
+    CHECK( aim_item_fingerprint( *fresh ) != aim_item_fingerprint( *aged ) );
+
+    auto plain_gun = item::spawn( "glock_17" );
+    auto faulty_gun = item::spawn( "glock_17" );
+    REQUIRE( plain_gun );
+    REQUIRE( faulty_gun );
+    CHECK( aim_item_fingerprint( *plain_gun ) == aim_item_fingerprint( *faulty_gun ) );
+    faulty_gun->faults.insert( fault_id( "fault_gun_blackpowder" ) );
+    CHECK( aim_item_fingerprint( *plain_gun ) != aim_item_fingerprint( *faulty_gun ) );
+}
+
+TEST_CASE( "aim ambiguous instance refuses without changing inventory",
+           "[aim][ui][gear][snapshot]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Start with one worn instance and remember its row while it is still the
+    // only match.
+    auto first = item::spawn( "jeans" );
+    item *first_ptr = first.get();
+    REQUIRE( first_ptr != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( first ), false ) );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, first_ptr );
+    REQUIRE( target_row );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::takeoff ) );
+
+    // A second, state-identical instance appears after the click. The deferred
+    // action must now refuse instead of taking off whichever copy it guesses.
+    REQUIRE( you.worn.as_vector().size() == 1 );
+    REQUIRE_FALSE( you.wear_item( item::spawn( "jeans" ), false ) );
+    REQUIRE( you.worn.as_vector().size() == 2 );
+    REQUIRE( aim_item_fingerprint( *you.worn.as_vector()[0] ) ==
+             aim_item_fingerprint( *you.worn.as_vector()[1] ) );
+
+    const aim_row_resolution resolution = resolve_aim_row( you, *target_row );
+    CHECK( resolution.status == aim_row_resolve_status::ambiguous );
+    CHECK( resolution.match_count == 2 );
+
+    CHECK( ui2::aim::take_deferred_action() );
+    CHECK( you.worn.as_vector().size() == 2 );
+    CHECK( you.is_worn( *first_ptr ) );
+    CHECK( count_avatar_items( you, "jeans" ) == 2 );
+    CHECK( ui2::aim::status_text().find( "无法唯一确定目标物品" ) != std::string::npos );
+
+    // A fresh click is refused up front with the same reason and still changes
+    // nothing.
+    ui2::aim::reset_session();
+    CHECK_FALSE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::takeoff ) );
+    CHECK( ui2::aim::status_text().find( "无法唯一确定目标物品" ) != std::string::npos );
+    CHECK( you.worn.as_vector().size() == 2 );
+    CHECK( count_avatar_items( you, "jeans" ) == 2 );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim deferred action is consumed exactly once", "[aim][ui][gear]" )
 {
     clear_avatar();

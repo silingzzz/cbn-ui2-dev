@@ -127,6 +127,23 @@ auto row_key( const aim_row &row ) -> std::string
     return aim_row_key( row );
 }
 
+/// Player-facing reason for a failed re-resolution. "Gone" and "cannot tell
+/// apart" used to share the "moved/merged" line, which lied for the ambiguous
+/// case and hid the fact that nothing was touched.
+auto resolve_refusal( const aim_row_resolution &resolution ) -> std::string
+{
+    switch( resolution.status ) {
+        case aim_row_resolve_status::ambiguous:
+            return "无法唯一确定目标物品：当前有 " + std::to_string( resolution.match_count ) +
+                   " 个实例指纹相同，动作已拒绝，库存未改变；请先移动或用掉其中一个再重试。";
+        case aim_row_resolve_status::stale:
+            return "无法重新定位选中的物品（可能已被移动/合并），已取消；请重新选择";
+        case aim_row_resolve_status::ok:
+            break;
+    }
+    return {};
+}
+
 void draw_detail( const aim_row &row, const item &it )
 {
     ImGui::TextUnformatted( row.name.c_str() );
@@ -376,13 +393,19 @@ void apply_pending_action()
             break;
         }
         default: {
-            item *it = aim_row_item( you, pending.row );
-            if( it == nullptr ) {
-                g_selected = -1;
-                g_selected_key.clear();
-                g_status = "无法重新定位选中的物品（可能已被移动/合并），已取消；请重新选择";
+            const aim_row_resolution resolution = resolve_aim_row( you, pending.row );
+            if( resolution.status != aim_row_resolve_status::ok ) {
+                g_status = resolve_refusal( resolution );
+                // An ambiguous row still exists, so keep the selection and its
+                // action strip visible: the player can move one copy and retry.
+                // Only a stale row drops the selection.
+                if( resolution.status == aim_row_resolve_status::stale ) {
+                    g_selected = -1;
+                    g_selected_key.clear();
+                }
                 break;
             }
+            item *it = resolution.live;
             switch( pending.kind ) {
                 case pending_kind::use:
                     {
@@ -505,8 +528,9 @@ void set_open( bool open )
 
 auto queue_row_action( const aim_row &row, row_action action ) -> bool
 {
-    if( aim_row_item( get_avatar(), row ) == nullptr ) {
-        g_status = "无法重新定位选中的物品（可能已被移动/合并），已取消；请重新选择";
+    const aim_row_resolution resolution = resolve_aim_row( get_avatar(), row );
+    if( resolution.status != aim_row_resolve_status::ok ) {
+        g_status = resolve_refusal( resolution );
         return false;
     }
     pending_kind kind = pending_kind::none;
@@ -533,8 +557,9 @@ auto queue_row_action( const aim_row &row, row_action action ) -> bool
 
 auto queue_container_action( const aim_row &row, const ui2::gear::container_key &container ) -> bool
 {
-    if( aim_row_item( get_avatar(), row ) == nullptr ) {
-        g_status = "无法重新定位选中的物品（可能已被移动/合并），已取消；请重新选择";
+    const aim_row_resolution resolution = resolve_aim_row( get_avatar(), row );
+    if( resolution.status != aim_row_resolve_status::ok ) {
+        g_status = resolve_refusal( resolution );
         return false;
     }
     g_pending = {};
@@ -618,8 +643,9 @@ void draw()
     const bool busy = g_pending.kind != pending_kind::none ||
                       static_cast<bool>( you.activity );
 
-    // Re-validate the selection against the freshly built snapshot: item has no
-    // stable per-instance id, so identity is (source, type, stack slot).
+    // Re-validate the selection against the freshly built snapshot. The row key
+    // carries source, type, slot and the instance fingerprint; the slot only
+    // keeps simultaneously visible rows apart, actions re-resolve by fingerprint.
     if( g_selected >= 0 ) {
         bool still_valid = false;
         for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
@@ -827,10 +853,12 @@ void draw()
               ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
             if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
                 const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
-                const item *it = aim_row_item( you, row );
-                if( it != nullptr &&
-                    examine_item_menu::rate_action_use( you, *it ) !=
-                    examine_item_menu::hint_rating::cant ) {
+                const aim_row_resolution resolution = resolve_aim_row( you, row );
+                if( resolution.status == aim_row_resolve_status::ambiguous ) {
+                    g_status = resolve_refusal( resolution );
+                } else if( resolution.live != nullptr &&
+                           examine_item_menu::rate_action_use( you, *resolution.live ) !=
+                           examine_item_menu::hint_rating::cant ) {
                     queue_row_action( row, row_action::use );
                 } else {
                     g_status = "该物品没有可用动作；请用行内按钮";
@@ -968,6 +996,24 @@ void draw()
         }
     };
 
+    // Keep the whole action strip on screen when the row cannot be resolved,
+    // but disable every button and spell out why. Hiding the strip made the
+    // ambiguous case look like a successful move/merge.
+    auto draw_blocked_action_strip = [&]( std::size_t idx, const std::string &reason ) {
+        ImGui::BeginDisabled();
+        for( const char *label : { "使用", "吃", "穿", "脱", "丢下", "放入容器" } ) {
+            char id[96];
+            std::snprintf( id, sizeof( id ), "%s##aimactblk%zu", label, idx );
+            ImGui::Button( id );
+            ImGui::SameLine();
+        }
+        ImGui::EndDisabled();
+        ImGui::NewLine();
+        ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 0.95f, 0.45f, 0.35f, 1.0f ) );
+        ImGui::TextWrapped( "%s", reason.c_str() );
+        ImGui::PopStyleColor();
+    };
+
     const float list_width = 520.0f;
     if( ImGui::BeginChild( "aim_list", ImVec2( list_width, 0.0f ), true ) ) {
         if( ImGui::Button( "把地面物品拖到这里放入背包（或点击拾取选中）",
@@ -1048,10 +1094,12 @@ void draw()
                 }
                 if( ImGui::IsItemHovered() &&
                     ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
-                    item *it = aim_row_item( you, row );
-                    if( it != nullptr &&
-                        examine_item_menu::rate_action_use( you, *it ) !=
-                        examine_item_menu::hint_rating::cant ) {
+                    const aim_row_resolution resolution = resolve_aim_row( you, row );
+                    if( resolution.status == aim_row_resolve_status::ambiguous ) {
+                        g_status = resolve_refusal( resolution );
+                    } else if( resolution.live != nullptr &&
+                               examine_item_menu::rate_action_use( you, *resolution.live ) !=
+                               examine_item_menu::hint_rating::cant ) {
                         queue_row_action( row, row_action::use );
                     }
                 }
@@ -1067,16 +1115,17 @@ void draw()
                     ImGui::OpenPopup( ctx_id );
                 }
                 if( ImGui::BeginPopup( ctx_id ) ) {
-                    item *it = aim_row_item( you, row );
-                    const bool can_use = it != nullptr &&
-                                         examine_item_menu::rate_action_use( you, *it ) !=
+                    const aim_row_resolution resolution = resolve_aim_row( you, row );
+                    const bool can_resolve = resolution.status == aim_row_resolve_status::ok;
+                    const bool can_use = can_resolve &&
+                                         examine_item_menu::rate_action_use( you, *resolution.live ) !=
                                          examine_item_menu::hint_rating::cant;
                     ImGui::BeginDisabled( busy || !can_use );
                     if( ImGui::MenuItem( "使用" ) ) {
                         queue_row_action( row, row_action::use );
                     }
                     ImGui::EndDisabled();
-                    ImGui::BeginDisabled( busy );
+                    ImGui::BeginDisabled( busy || !can_resolve );
                     if( ImGui::MenuItem( "丢下…" ) ) {
                         g_drop_confirm_key = key;
                         g_open_drop_confirm = true;
@@ -1085,6 +1134,10 @@ void draw()
                         g_open_container_popup = true;
                     }
                     ImGui::EndDisabled();
+                    if( !can_resolve ) {
+                        ImGui::Separator();
+                        ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
+                    }
                     ImGui::Separator();
                     if( movable ) {
                         char entry[160];
@@ -1107,12 +1160,14 @@ void draw()
                                      to_l( row.volume ) );
 
                 if( g_selected == static_cast<int>( idx ) ) {
-                    item *live = aim_row_item( you, row );
-                    if( live != nullptr ) {
-                        ImGui::Indent( 30.0f );
-                        draw_action_strip( row, *live, idx );
-                        ImGui::Unindent( 30.0f );
+                    const aim_row_resolution resolution = resolve_aim_row( you, row );
+                    ImGui::Indent( 30.0f );
+                    if( resolution.status == aim_row_resolve_status::ok ) {
+                        draw_action_strip( row, *resolution.live, idx );
+                    } else {
+                        draw_blocked_action_strip( idx, resolve_refusal( resolution ) );
                     }
+                    ImGui::Unindent( 30.0f );
                 }
             }
         }
@@ -1126,9 +1181,13 @@ void draw()
                                false ) ) {
             if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
                 const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
-                item *live = aim_row_item( you, row );
-                if( live != nullptr ) {
-                    draw_detail( row, *live );
+                const aim_row_resolution resolution = resolve_aim_row( you, row );
+                if( resolution.status == aim_row_resolve_status::ok ) {
+                    draw_detail( row, *resolution.live );
+                } else if( resolution.status == aim_row_resolve_status::ambiguous ) {
+                    ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 0.95f, 0.45f, 0.35f, 1.0f ) );
+                    ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
+                    ImGui::PopStyleColor();
                 } else {
                     ImGui::TextDisabled( "（物品已变化，请重新选择）" );
                 }
@@ -1276,11 +1335,13 @@ void draw()
             ImGui::CloseCurrentPopup();
         }
         const bool has_row = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() );
-        item *child = has_row ? aim_row_item( you, snap.rows[static_cast<std::size_t>( g_selected )] )
-                       : nullptr;
-        if( child == nullptr ) {
-            ImGui::TextDisabled( "物品已变化，请重新选择。" );
+        const aim_row_resolution resolution = has_row ?
+                                              resolve_aim_row( you, snap.rows[static_cast<std::size_t>( g_selected )] ) :
+                                              aim_row_resolution{};
+        if( resolution.status != aim_row_resolve_status::ok ) {
+            ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
         } else {
+            const item *child = resolution.live;
             ImGui::Text( "把 %s 放入：", plain_name( *child ).c_str() );
             ImGui::Separator();
             int shown = 0;
@@ -1322,14 +1383,17 @@ void draw()
     if( ImGui::BeginPopupModal( "确认丢弃##aim", nullptr, ImGuiWindowFlags_AlwaysAutoResize ) ) {
         const int idx = g_drop_confirm_key.empty() ? -1 :
                         find_row_index( snap, g_drop_confirm_key );
-        item *it = idx >= 0 ? aim_row_item( you, snap.rows[static_cast<std::size_t>( idx )] ) : nullptr;
-        if( it == nullptr ) {
-            ImGui::TextDisabled( "物品已变化，取消丢弃。" );
+        const aim_row_resolution resolution = idx >= 0 ?
+                                              resolve_aim_row( you, snap.rows[static_cast<std::size_t>( idx )] ) :
+                                              aim_row_resolution{};
+        if( resolution.status != aim_row_resolve_status::ok ) {
+            ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
             if( ImGui::Button( "关闭" ) ) {
                 g_drop_confirm_key.clear();
                 ImGui::CloseCurrentPopup();
             }
         } else {
+            const item *it = resolution.live;
             ImGui::Text( "动作：丢下到脚下地面" );
             ImGui::Text( "对象：%s", plain_name( *it ).c_str() );
             ImGui::TextWrapped( "后果：物品将从角色身上移开并落到脚下地面；取消不会改变任何东西。" );

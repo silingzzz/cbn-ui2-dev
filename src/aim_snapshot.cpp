@@ -12,6 +12,7 @@
 #include "item.h"
 #include "item_category.h"
 #include "item_contents.h"
+#include "mtype.h"
 
 namespace
 {
@@ -30,9 +31,24 @@ auto lower_ascii( const std::string &text ) -> std::string
     return out;
 }
 
+template<typename IdSet>
+void append_id_set( const IdSet &ids, std::string &out )
+{
+    for( const auto &id : ids ) {
+        out += id.str();
+        out += ',';
+    }
+}
+
 /// Append every field that distinguishes one instance from another same-type
 /// instance, then recurse into contents so two identical containers that hold
 /// different things do not share a fingerprint.
+///
+/// The fields mirror what the engine uses to decide that two instances are not
+/// interchangeable: a corpse carries its monster type and given name outside
+/// item vars, food carries rot, and faults/tags/techniques live on the instance
+/// rather than its type. Omitting them made distinct instances share a
+/// fingerprint and forced the resolver to refuse a perfectly identifiable row.
 void append_item_fingerprint( const item &it, std::string &out )
 {
     char head[256];
@@ -41,6 +57,24 @@ void append_item_fingerprint( const item &it, std::string &out )
                    it.charges, it.is_favorite ? 1 : 0,
                    static_cast<int>( it.contents.all_items_top().size() ) );
     out += head;
+
+    const mtype *corpse = it.get_corpse_mon();
+    out += "rot=";
+    out += std::to_string( to_turns<int>( it.get_rot() ) );
+    out += "|mon=";
+    if( corpse != nullptr ) {
+        out += corpse->id.str();
+    }
+    out += "|cname=";
+    out += it.get_corpse_name();
+    out += "|faults=";
+    append_id_set( it.faults, out );
+    out += "|tags=";
+    append_id_set( it.item_tags, out );
+    out += "|tech=";
+    append_id_set( it.get_techniques(), out );
+    out += "|";
+
     for( const auto &[key, value] : it.item_vars() ) {
         out += key;
         out += '=';
@@ -233,7 +267,7 @@ auto aim_row_key( const aim_row &row ) -> std::string
            row.identity.fingerprint;
 }
 
-auto aim_row_item( Character &who, const aim_row &row ) -> item *
+auto resolve_aim_row( Character &who, const aim_row &row ) -> aim_row_resolution
 {
     std::vector<item *> matches;
     for( item *candidate : item_candidates( who, row.identity.source, row.identity.type_id ) ) {
@@ -242,13 +276,26 @@ auto aim_row_item( Character &who, const aim_row &row ) -> item *
             matches.push_back( candidate );
         }
     }
-    // Zero means the instance is gone or changed; more than one means the
-    // fingerprint cannot tell two instances apart. Both refuse instead of
-    // falling back to a slot index and acting on a neighbour.
-    if( matches.size() != 1 ) {
-        return nullptr;
+
+    aim_row_resolution result;
+    result.match_count = static_cast<int>( matches.size() );
+    if( matches.size() == 1 ) {
+        result.status = aim_row_resolve_status::ok;
+        result.live = matches.front();
+    } else if( matches.empty() ) {
+        // Gone or changed since the row was built.
+        result.status = aim_row_resolve_status::stale;
+    } else {
+        // The fingerprint cannot tell the instances apart. Refuse instead of
+        // falling back to a slot index and acting on a neighbour.
+        result.status = aim_row_resolve_status::ambiguous;
     }
-    return matches.front();
+    return result;
+}
+
+auto aim_row_item( Character &who, const aim_row &row ) -> item *
+{
+    return resolve_aim_row( who, row ).live;
 }
 
 auto aim_row_matches( const aim_row &row, const std::string &needle ) -> bool

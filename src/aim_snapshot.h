@@ -20,6 +20,21 @@ enum class aim_row_source : std::uint8_t {
     wielded,
 };
 
+/// Why a remembered row could or could not be mapped back to one live item.
+enum class aim_row_resolve_status : std::uint8_t {
+    ok,
+    stale,      ///< no live instance matches any more
+    ambiguous,  ///< more than one live instance shares the fingerprint
+};
+
+/// Result of re-resolving a row. `live` is set only for `ok`; on `ambiguous`
+/// `match_count` says how many indistinguishable instances exist.
+struct aim_row_resolution {
+    aim_row_resolve_status status = aim_row_resolve_status::stale;
+    item *live = nullptr;
+    int match_count = 0;
+};
+
 /// Structural identity for one carried item instance.
 ///
 /// The engine has no per-instance item id and item containers reallocate
@@ -78,6 +93,10 @@ auto aim_item_fingerprint( const item &it ) -> std::string;
 /// different instances get different keys; slot positions are only appended to
 /// keep simultaneous rows apart, never used to re-resolve an action.
 auto aim_row_key( const aim_row &row ) -> std::string;
+
+/// Resolve a row and report why it failed instead of collapsing "gone" and
+/// "cannot tell apart" into one null pointer.
+auto resolve_aim_row( Character &who, const aim_row &row ) -> aim_row_resolution;
 
 /// Resolve a row back to its live item. Returns null when the row is stale or
 /// when its fingerprint matches more than one instance (refuses to guess).

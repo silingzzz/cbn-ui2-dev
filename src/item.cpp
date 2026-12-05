@@ -11711,7 +11711,7 @@ const mtype *item::get_corpse_mon() const
     return corpse;
 }
 
-std::string item::get_corpse_name()
+std::string item::get_corpse_name() const
 {
     if( corpse_name.empty() ) {
         return std::string();
