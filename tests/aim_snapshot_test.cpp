@@ -1,11 +1,20 @@
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "aim_action.h"
 #include "aim_snapshot.h"
 #include "avatar.h"
+#include "calendar.h"
 #include "catch/catch.hpp"
+#include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_gear.h"
 #include "inventory.h"
 #include "item.h"
 #include "item_category.h"
+#include "map/map.h"
+#include "player_activity.h"
 #include "player_helpers.h"
 
 // PR-2A AIM-1: unit tests for the read-only backpack snapshot layer.
@@ -173,6 +182,30 @@ TEST_CASE( "aim snapshot rebuild notices inventory changes", "[aim][snapshot]" )
     CHECK( after.build_id > before.build_id );
 }
 
+TEST_CASE( "aim snapshot includes worn rows and resolves them back", "[aim][snapshot]" )
+{
+    clear_avatar();
+    avatar &dummy = get_avatar();
+    REQUIRE_FALSE( dummy.wear_item( item::spawn( "jeans" ), false ) );
+    add_items( dummy, "bandages", 1 );
+
+    const aim_snapshot snap = build_aim_snapshot( dummy );
+    const aim_row *worn_row = nullptr;
+    for( const aim_row &row : snap.rows ) {
+        if( row.source == aim_row_source::worn && row.type_id.str() == "jeans" ) {
+            worn_row = &row;
+            break;
+        }
+    }
+    REQUIRE( worn_row != nullptr );
+    // Worn rows are not backpack stacks, so they carry no movable stack slot.
+    CHECK( worn_row->stack_index == -1 );
+    CHECK( worn_row->source_index >= 0 );
+    item *live = aim_row_item( dummy, *worn_row );
+    REQUIRE( live != nullptr );
+    CHECK( live->typeId() == worn_row->type_id );
+}
+
 TEST_CASE( "aim selection recovers safely when the item disappears", "[aim][snapshot]" )
 {
     clear_avatar();
@@ -202,3 +235,661 @@ TEST_CASE( "aim selection recovers safely when the item disappears", "[aim][snap
     // The UI contract: when the remembered row is gone, selection is dropped.
     CHECK( after.rows.empty() );
 }
+
+#if defined( TILES )
+
+// Action-path tests for the deferred inline actions. They all use the same
+// queue/apply entry points as the buttons, and assert on live item counts and
+// positions rather than on status text alone.
+namespace
+{
+
+/// Spawn `type`, mark it with a per-instance var so two same-type items form
+/// distinct stacks and get distinct fingerprints, then put it in the backpack.
+auto add_tagged_item( avatar &who, const std::string &type, const std::string &tag ) -> item *
+{
+    auto fresh = item::spawn( type );
+    fresh->set_var( "aim_test_tag", tag );
+    return &who.i_add( std::move( fresh ) );
+}
+
+auto count_avatar_items( avatar &who, const std::string &type ) -> int
+{
+    int total = 0;
+    const location_inventory &inv = who.get_inv();
+    for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
+        for( const item *stack_item : inv.const_stack( i ) ) {
+            if( stack_item != nullptr && stack_item->typeId().str() == type ) {
+                ++total;
+            }
+        }
+    }
+    for( const item *worn : who.worn.as_vector() ) {
+        if( worn != nullptr && worn->typeId().str() == type ) {
+            ++total;
+        }
+    }
+    for( const item *held : who.wielded_items() ) {
+        if( held != nullptr && held->typeId().str() == type ) {
+            ++total;
+        }
+    }
+    return total;
+}
+
+auto find_tagged_avatar_item( avatar &who, const std::string &type,
+                              const std::string &tag ) -> item *
+{
+    const location_inventory &inv = who.get_inv();
+    for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
+        for( item *stack_item : inv.const_stack( i ) ) {
+            if( stack_item != nullptr && stack_item->typeId().str() == type &&
+                stack_item->get_var( "aim_test_tag" ) == tag ) {
+                return stack_item;
+            }
+        }
+    }
+    return nullptr;
+}
+
+auto row_for_pointer( avatar &who, const aim_snapshot &snap, item *target ) ->
+std::optional<aim_row>
+{
+    for( const aim_row &row : snap.rows ) {
+        if( aim_row_item( who, row ) == target ) {
+            return row;
+        }
+    }
+    return std::nullopt;
+}
+
+/// Key the panel should hold after an action if it really kept `target`.
+auto selected_key_for( avatar &who, item *target ) -> std::string
+{
+    const aim_snapshot snap = build_aim_snapshot( who );
+    const std::optional<aim_row> row = row_for_pointer( who, snap, target );
+    return row ? aim_row_key( *row ) : std::string();
+}
+
+auto find_container_target_for( avatar &who, item *container ) ->
+std::optional<ui2::gear::container_target>
+{
+    for( const ui2::gear::container_target &target : ui2::gear::container_targets( who ) ) {
+        if( target.ptr == container ) {
+            return target;
+        }
+    }
+    return std::nullopt;
+}
+
+auto finish_activity( avatar &who ) -> void
+{
+    for( int guard = 0; who.activity && guard < 100; ++guard ) {
+        who.moves = 100;
+        who.activity->do_turn( who );
+    }
+}
+
+/// Remove the sibling stack and add a same-type decoy at the tail, so any
+/// index-based lookup would now point at the decoy instead of the target.
+auto shift_backpack_slot( avatar &who, item *sibling, const std::string &type ) -> item *
+{
+    auto removed = who.inv_remove_item( sibling );
+    CHECK( removed );
+    return add_tagged_item( who, type, "decoy" );
+}
+
+} // namespace
+
+TEST_CASE( "aim inline wear keeps the selection on the same instance",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    item *target = add_tagged_item( you, "jeans", "target" );
+    REQUIRE( target != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( target_row->source == aim_row_source::backpack );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::wear ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+
+    REQUIRE( you.is_worn( *target ) );
+    const std::string expected = selected_key_for( you, target );
+    REQUIRE_FALSE( expected.empty() );
+    CHECK( ui2::aim::selected_key() == expected );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> worn_row = row_for_pointer( you, after, target );
+    REQUIRE( worn_row );
+    CHECK( worn_row->source == aim_row_source::worn );
+    CHECK( ui2::aim::selected_key() == aim_row_key( *worn_row ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim inline takeoff keeps the selection on the same instance",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    auto piece = item::spawn( "jeans" );
+    piece->set_var( "aim_test_tag", "target" );
+    item *target = piece.get();
+    REQUIRE( target != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( piece ), false ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( target_row->source == aim_row_source::worn );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::takeoff ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+
+    CHECK_FALSE( you.is_worn( *target ) );
+    const std::string expected = selected_key_for( you, target );
+    REQUIRE_FALSE( expected.empty() );
+    CHECK( ui2::aim::selected_key() == expected );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> backpack_row = row_for_pointer( you, after, target );
+    REQUIRE( backpack_row );
+    CHECK( backpack_row->source == aim_row_source::backpack );
+    CHECK( ui2::aim::selected_key() == aim_row_key( *backpack_row ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim inline eat keeps the selection after charges change",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    add_tagged_item( you, "bread", "decoy" );
+    item *target = add_tagged_item( you, "bread", "target" );
+    REQUIRE( target != nullptr );
+    const int target_charges = target->charges;
+    REQUIRE( target_charges > 0 );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    CHECK( target->charges == target_charges - 1 );
+    const std::string expected = selected_key_for( you, target );
+    REQUIRE_FALSE( expected.empty() );
+    CHECK( ui2::aim::selected_key() == expected );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim move one item out of a stack keeps the row selected",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Two knives in one backpack stack but with different birthdays.
+    // stacks_with() ignores birthdays, so they share the stack; the old
+    // fingerprint-only key did not, so moving the front one out (x2 -> x1)
+    // replaced the key and the panel dropped the selection.
+    item *first = &you.i_add( item::spawn( "pockknife" ) );
+    auto newer = item::spawn( "pockknife" );
+    newer->set_birthday( calendar::turn + 1_hours );
+    item *second = &you.i_add( std::move( newer ) );
+    REQUIRE( first != nullptr );
+    REQUIRE( second != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const aim_row *row = find_row( snap, "pockknife" );
+    REQUIRE( row != nullptr );
+    REQUIRE( row->source == aim_row_source::backpack );
+    REQUIRE( row->count == 2 );
+    REQUIRE( row->identity.fingerprint != aim_item_fingerprint( *second ) );
+    // This is what the panel stores in g_selected_key before the action.
+    const std::string selected_key = aim_row_key( *row );
+    REQUIRE_FALSE( selected_key.empty() );
+
+    REQUIRE( aim_move_items( you, row->stack_index, row->type_id, 1,
+                             tripoint_rel_ms::zero() ) == aim_move_result::started );
+    finish_activity( you );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    const aim_row *remaining = find_row( after, "pockknife" );
+    REQUIRE( remaining != nullptr );
+    CHECK( remaining->count == 1 );
+    // The panel re-validates every frame by comparing row keys; an unchanged
+    // key keeps the row selected and the detail pane shows the remaining count.
+    CHECK( aim_row_key( *remaining ) == selected_key );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim wear action follows the selected instance after a slot shift",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    add_tagged_item( you, "jeans", "sibling" );
+    item *target = add_tagged_item( you, "jeans", "target" );
+    REQUIRE( target != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    CHECK( target_row->stack_index == 1 );   // the selected one, not the sibling
+
+    item *decoy = shift_backpack_slot( you, find_tagged_avatar_item( you, "jeans", "sibling" ),
+                                       "jeans" );
+    REQUIRE( decoy != nullptr );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::wear ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    CHECK( you.is_worn( *target ) );
+    CHECK_FALSE( you.is_worn( *decoy ) );
+    CHECK( find_tagged_avatar_item( you, "jeans", "decoy" ) == decoy );
+    CHECK( count_avatar_items( you, "jeans" ) == 2 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim takeoff action follows the selected instance after a worn-slot shift",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    auto sibling = item::spawn( "jeans" );
+    sibling->set_var( "aim_test_tag", "sibling" );
+    REQUIRE_FALSE( you.wear_item( std::move( sibling ), false ) );
+    auto target_ptr = item::spawn( "jeans" );
+    target_ptr->set_var( "aim_test_tag", "target" );
+    item *target = target_ptr.get();
+    REQUIRE( target != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( target_ptr ), false ) );
+    REQUIRE( you.worn.as_vector().size() == 2 );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( target_row->source == aim_row_source::worn );
+    CHECK( target_row->source_index == 1 );   // the selected one, not the sibling
+
+    auto removed = you.i_rem( -2 );   // worn index 0 (the sibling)
+    CHECK( removed );
+    // Same instance still resolves after its worn index shifted from 1 to 0.
+    CHECK( aim_row_item( you, *target_row ) == target );
+
+    auto decoy_ptr = item::spawn( "jeans" );
+    decoy_ptr->set_var( "aim_test_tag", "decoy" );
+    item *decoy = decoy_ptr.get();
+    REQUIRE( decoy != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( decoy_ptr ), false ) );
+
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::takeoff ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    CHECK_FALSE( you.is_worn( *target ) );
+    CHECK( you.is_worn( *decoy ) );
+    CHECK( find_tagged_avatar_item( you, "jeans", "target" ) == target );
+    CHECK( count_avatar_items( you, "jeans" ) == 2 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim use action follows the selected instance after a slot shift",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    add_tagged_item( you, "flashlight", "sibling" );
+    item *target = add_tagged_item( you, "flashlight", "target" );
+    REQUIRE( target != nullptr );
+    target->ammo_set( itype_id( "battery" ), 10 );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    CHECK( target_row->stack_index == 1 );   // the selected one, not the sibling
+
+    item *decoy = shift_backpack_slot( you, find_tagged_avatar_item( you, "flashlight", "sibling" ),
+                                       "flashlight" );
+    REQUIRE( decoy != nullptr );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::use ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    CHECK( target->typeId().str() == "flashlight_on" );
+    CHECK( decoy->typeId().str() == "flashlight" );
+    CHECK( count_avatar_items( you, "flashlight" ) == 1 );
+    CHECK( count_avatar_items( you, "flashlight_on" ) == 1 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim eat action follows the selected instance after a slot shift",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    // clear_avatar() eats one debug_nutrition ration (2100 kcal); empty the
+    // stomach again so the "too full, eat anyway?" prompt cannot veto the test.
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    add_tagged_item( you, "bread", "sibling" );
+    item *target = add_tagged_item( you, "bread", "target" );
+    REQUIRE( target != nullptr );
+    const int target_charges = target->charges;
+    REQUIRE( target_charges > 0 );
+    CHECK( target->where() == item_location_type::character );
+    CHECK( you.can_eat( *target ).success() );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    CHECK( target_row->stack_index == 1 );   // the selected one, not the sibling
+
+    item *decoy = shift_backpack_slot( you, find_tagged_avatar_item( you, "bread", "sibling" ),
+                                       "bread" );
+    REQUIRE( decoy != nullptr );
+    const int decoy_charges = decoy->charges;
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::eat ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    // Bread is eaten by the charge: the selected instance lost one, the decoy
+    // and the item count stayed put.
+    CHECK( target->charges == target_charges - 1 );
+    CHECK( decoy->charges == decoy_charges );
+    CHECK( count_avatar_items( you, "bread" ) == 2 );
+    CHECK( find_tagged_avatar_item( you, "bread", "target" ) == target );
+    CHECK( find_tagged_avatar_item( you, "bread", "decoy" ) == decoy );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim drop action follows the selected instance after a slot shift",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    add_tagged_item( you, "lighter", "sibling" );
+    item *target = add_tagged_item( you, "lighter", "target" );
+    REQUIRE( target != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    CHECK( target_row->stack_index == 1 );   // the selected one, not the sibling
+
+    item *decoy = shift_backpack_slot( you, find_tagged_avatar_item( you, "lighter", "sibling" ),
+                                       "lighter" );
+    REQUIRE( decoy != nullptr );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::drop ) );
+    CHECK( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    bool on_ground = false;
+    for( item *ground_item : get_map().i_at( you.bub_pos() ) ) {
+        if( ground_item == target ) {
+            on_ground = true;
+        }
+    }
+    CHECK( on_ground );
+    CHECK( find_tagged_avatar_item( you, "lighter", "decoy" ) == decoy );
+    CHECK( count_avatar_items( you, "lighter" ) == 1 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim to_container action follows the selected instance after a slot shift",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    item *container = you.worn.as_vector().front();
+    REQUIRE( container != nullptr );
+
+    add_tagged_item( you, "lighter", "sibling" );
+    item *target = add_tagged_item( you, "lighter", "target" );
+    REQUIRE( target != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    CHECK( target_row->stack_index == 1 );   // the selected one, not the sibling
+    const std::optional<ui2::gear::container_target> dest =
+        find_container_target_for( you, container );
+    REQUIRE( dest );
+
+    item *decoy = shift_backpack_slot( you, find_tagged_avatar_item( you, "lighter", "sibling" ),
+                                       "lighter" );
+    REQUIRE( decoy != nullptr );
+    REQUIRE( ui2::aim::queue_container_action( *target_row, dest->key ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    const std::vector<item *> contents = container->contents.all_items_top();
+    REQUIRE( contents.size() == 1 );
+    CHECK( contents.front() == target );
+    CHECK( find_tagged_avatar_item( you, "lighter", "decoy" ) == decoy );
+    CHECK( count_avatar_items( you, "lighter" ) == 1 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim to_container refuses a full container and keeps the item",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    item *bottle = add_tagged_item( you, "bottle_plastic", "bottle" );
+    item *plank = add_tagged_item( you, "2x4", "plank" );
+    REQUIRE( bottle != nullptr );
+    REQUIRE( plank != nullptr );
+    const int plank_position = you.get_inv().position_by_item( plank );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> plank_row = row_for_pointer( you, snap, plank );
+    const std::optional<ui2::gear::container_target> dest =
+        find_container_target_for( you, bottle );
+    REQUIRE( plank_row );
+    REQUIRE( dest );
+    REQUIRE( ui2::aim::queue_container_action( *plank_row, dest->key ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    CHECK( count_avatar_items( you, "2x4" ) == 1 );
+    CHECK( you.get_inv().position_by_item( plank ) == plank_position );
+    CHECK( bottle->contents.empty() );
+    CHECK( ui2::aim::status_text().find( "装不下" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim to_container refuses an incompatible container and keeps the item",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    item *backpack = you.worn.as_vector().front();
+    REQUIRE( backpack != nullptr );
+    item *water = add_tagged_item( you, "water_clean", "water" );
+    REQUIRE( water != nullptr );
+    const int water_position = you.get_inv().position_by_item( water );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> water_row = row_for_pointer( you, snap, water );
+    const std::optional<ui2::gear::container_target> dest =
+        find_container_target_for( you, backpack );
+    REQUIRE( water_row );
+    REQUIRE( dest );
+    REQUIRE( ui2::aim::queue_container_action( *water_row, dest->key ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    CHECK( count_avatar_items( you, "water_clean" ) == 1 );
+    CHECK( you.get_inv().position_by_item( water ) == water_position );
+    CHECK( backpack->contents.empty() );
+    CHECK( ui2::aim::status_text().find( "不能收纳" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim wear refuses an occupied slot and keeps both items",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    auto first = item::spawn( "backpack_hiking" );
+    item *worn_first = first.get();
+    REQUIRE( worn_first != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( first ), false ) );
+    item *second = add_tagged_item( you, "backpack_hiking", "second" );
+    REQUIRE( second != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> second_row = row_for_pointer( you, snap, second );
+    REQUIRE( second_row );
+    REQUIRE( ui2::aim::queue_row_action( *second_row, ui2::aim::row_action::wear ) );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    CHECK( you.worn.as_vector().size() == 1 );
+    CHECK( you.is_worn( *worn_first ) );
+    CHECK_FALSE( you.is_worn( *second ) );
+    CHECK( find_tagged_avatar_item( you, "backpack_hiking", "second" ) == second );
+    CHECK( count_avatar_items( you, "backpack_hiking" ) == 2 );
+    CHECK( ui2::aim::status_text().find( "不能穿" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim to_container fails safely when the container is removed",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    item *backpack = you.worn.as_vector().front();
+    REQUIRE( backpack != nullptr );
+    item *target = add_tagged_item( you, "lighter", "target" );
+    REQUIRE( target != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    const std::optional<ui2::gear::container_target> dest =
+        find_container_target_for( you, backpack );
+    REQUIRE( target_row );
+    REQUIRE( dest );
+
+    REQUIRE( ui2::aim::queue_container_action( *target_row, dest->key ) );
+    // The container goes away after the click but before handle_action runs.
+    auto removed = you.i_rem( -2 );
+    CHECK( removed );
+    CHECK( ui2::aim::take_deferred_action() );
+
+    CHECK( count_avatar_items( you, "lighter" ) == 1 );
+    CHECK( find_tagged_avatar_item( you, "lighter", "target" ) == target );
+    CHECK( ui2::aim::status_text().find( "已不存在" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim fingerprint distinguishes rot and instance faults", "[aim][snapshot]" )
+{
+    auto fresh = item::spawn( "bologna" );
+    auto aged = item::spawn( "bologna" );
+    REQUIRE( fresh );
+    REQUIRE( aged );
+    CHECK( aim_item_fingerprint( *fresh ) == aim_item_fingerprint( *aged ) );
+    CHECK( fresh->stacks_with( *aged ) );
+
+    // Stacks_with depends on the configured merge mode, so only assert the
+    // fingerprint separates the two states.
+    aged->mod_rot( 5_minutes );
+    CHECK( aim_item_fingerprint( *fresh ) != aim_item_fingerprint( *aged ) );
+
+    auto plain_gun = item::spawn( "glock_17" );
+    auto faulty_gun = item::spawn( "glock_17" );
+    REQUIRE( plain_gun );
+    REQUIRE( faulty_gun );
+    CHECK( aim_item_fingerprint( *plain_gun ) == aim_item_fingerprint( *faulty_gun ) );
+    faulty_gun->faults.insert( fault_id( "fault_gun_blackpowder" ) );
+    CHECK( aim_item_fingerprint( *plain_gun ) != aim_item_fingerprint( *faulty_gun ) );
+}
+
+TEST_CASE( "aim ambiguous instance refuses without changing inventory",
+           "[aim][ui][gear][snapshot]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Start with one worn instance and remember its row while it is still the
+    // only match.
+    auto first = item::spawn( "jeans" );
+    item *first_ptr = first.get();
+    REQUIRE( first_ptr != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( first ), false ) );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, first_ptr );
+    REQUIRE( target_row );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::takeoff ) );
+
+    // A second, state-identical instance appears after the click. The deferred
+    // action must now refuse instead of taking off whichever copy it guesses.
+    REQUIRE( you.worn.as_vector().size() == 1 );
+    REQUIRE_FALSE( you.wear_item( item::spawn( "jeans" ), false ) );
+    REQUIRE( you.worn.as_vector().size() == 2 );
+    REQUIRE( aim_item_fingerprint( *you.worn.as_vector()[0] ) ==
+             aim_item_fingerprint( *you.worn.as_vector()[1] ) );
+
+    const aim_row_resolution resolution = resolve_aim_row( you, *target_row );
+    CHECK( resolution.status == aim_row_resolve_status::ambiguous );
+    CHECK( resolution.match_count == 2 );
+
+    CHECK( ui2::aim::take_deferred_action() );
+    CHECK( you.worn.as_vector().size() == 2 );
+    CHECK( you.is_worn( *first_ptr ) );
+    CHECK( count_avatar_items( you, "jeans" ) == 2 );
+    CHECK( ui2::aim::status_text().find( "无法唯一确定目标物品" ) != std::string::npos );
+
+    // A fresh click is refused up front with the same reason and still changes
+    // nothing.
+    ui2::aim::reset_session();
+    CHECK_FALSE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::takeoff ) );
+    CHECK( ui2::aim::status_text().find( "无法唯一确定目标物品" ) != std::string::npos );
+    CHECK( you.worn.as_vector().size() == 2 );
+    CHECK( count_avatar_items( you, "jeans" ) == 2 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim deferred action is consumed exactly once", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    item *target = add_tagged_item( you, "jeans", "target" );
+    REQUIRE( target != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::wear ) );
+    CHECK( ui2::aim::has_deferred_action() );
+
+    // Two consecutive frames call apply; only the first may move the item.
+    CHECK( ui2::aim::take_deferred_action() );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK_FALSE( ui2::aim::take_deferred_action() );
+
+    CHECK( you.worn.as_vector().size() == 1 );
+    CHECK( you.is_worn( *target ) );
+    CHECK( count_avatar_items( you, "jeans" ) == 1 );
+    ui2::aim::reset_session();
+}
+
+#endif // TILES

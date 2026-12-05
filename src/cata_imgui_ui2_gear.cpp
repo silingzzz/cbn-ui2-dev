@@ -23,6 +23,9 @@
 namespace
 {
 
+using container_target = ui2::gear::container_target;
+using container_key = ui2::gear::container_key;
+
 bool g_open = false;
 item *g_selected = nullptr;
 item *g_selected_parent = nullptr;
@@ -56,36 +59,36 @@ struct gear_drag_payload {
     item *parent = nullptr;
 };
 
-struct container_choice {
-    item *ptr = nullptr;
-    std::string path;
-};
-
 struct gear_row {
     item *ptr = nullptr;
     const char *slot = "";
+    aim_row_source source = aim_row_source::backpack;
+    int index = -1;
 };
 
 auto build_rows() -> std::vector<gear_row>
 {
     std::vector<gear_row> rows;
     Character &you = get_avatar();
-    for( item *wielded : you.wielded_items() ) {
-        if( wielded != nullptr ) {
-            rows.push_back( { wielded, "持握" } );
+    const std::vector<item *> wielded = you.wielded_items();
+    for( std::size_t i = 0; i < wielded.size(); ++i ) {
+        if( wielded[i] != nullptr ) {
+            rows.push_back( { wielded[i], "持握", aim_row_source::wielded,
+                              static_cast<int>( i ) } );
         }
     }
-    for( auto iter = you.worn.begin(); iter != you.worn.end(); ++iter ) {
-        item *worn = *iter;
-        if( worn != nullptr ) {
-            rows.push_back( { worn, "穿戴" } );
+    const std::vector<item *> &worn = you.worn.as_vector();
+    for( std::size_t i = 0; i < worn.size(); ++i ) {
+        if( worn[i] != nullptr ) {
+            rows.push_back( { worn[i], "穿戴", aim_row_source::worn,
+                              static_cast<int>( i ) } );
         }
     }
     const location_inventory &inv = you.get_inv();
     for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
         const std::vector<item *> &stack = inv.const_stack( i );
         if( !stack.empty() && stack.front() != nullptr ) {
-            rows.push_back( { stack.front(), "背包" } );
+            rows.push_back( { stack.front(), "背包", aim_row_source::backpack, i } );
         }
     }
     return rows;
@@ -155,17 +158,41 @@ bool contains_item( const item &root, const item *needle )
     return false;
 }
 
-void collect_containers( item &root, const std::string &path,
-                         std::vector<container_choice> &out )
+void collect_containers( item &root, const container_key &base,
+                         std::vector<container_target> &out )
 {
     if( can_store_items( root ) ) {
-        out.push_back( { &root, path } );
+        out.push_back( { &root, base.path, base } );
     }
-    for( item *kid : contents_of( root ) ) {
-        if( kid != nullptr ) {
-            collect_containers( *kid, path + " / " + plain_name( *kid ), out );
+    const std::vector<item *> kids = contents_of( root );
+    for( std::size_t i = 0; i < kids.size(); ++i ) {
+        item *kid = kids[i];
+        if( kid == nullptr ) {
+            continue;
         }
+        // The nested index path is part of the key: names are only display.
+        container_key next = base;
+        next.nested.push_back( static_cast<int>( i ) );
+        next.path += " / " + std::to_string( i ) + ":" + plain_name( *kid );
+        collect_containers( *kid, next, out );
     }
+}
+
+auto same_container_key( const container_key &lhs, const container_key &rhs ) -> bool
+{
+    return lhs.root_source == rhs.root_source && lhs.root_type == rhs.root_type &&
+           lhs.root_fingerprint == rhs.root_fingerprint && lhs.nested == rhs.nested;
+}
+
+auto root_container_key( const gear_row &row ) -> container_key
+{
+    container_key base;
+    base.root_source = row.source;
+    base.root_type = row.ptr->typeId();
+    base.root_fingerprint = aim_item_fingerprint( *row.ptr );
+    base.path = std::string( row.slot ) + "[" + std::to_string( row.index ) + "] " +
+                plain_name( *row.ptr );
+    return base;
 }
 
 void draw_drag_source( item &it, item *parent )
@@ -221,8 +248,9 @@ void draw_item_tree( item &it, item *parent )
 
 bool take_off_to_inventory( Character &you, item &it )
 {
+    const std::string name = plain_name( it );
     if( !you.can_takeoff( it ).success() ) {
-        you.add_msg_if_player( m_info, "现在不能卸下 %s。", plain_name( it ) );
+        you.add_msg_if_player( m_info, "现在不能卸下 %s。", name );
         return false;
     }
     std::vector<detached_ptr<item>> detached;
@@ -239,27 +267,16 @@ bool take_off_to_inventory( Character &you, item &it )
         }
     }
     if( dropped ) {
-        g_notice = "已卸下 " + plain_name( it ) + "（背包超重/超体积，已放在地面）";
+        g_notice = "已卸下 " + name + "（背包超重/超体积，已放在地面）";
     }
     return true;
 }
 
 bool move_child( Character &you, item &child, item &dest )
 {
-    if( !can_store_items( dest ) ) {
-        you.add_msg_if_player( m_info, "%s 不是容器。", plain_name( dest ) );
-        return false;
-    }
-    if( child.parent_item() == &dest || contains_item( child, &dest ) ) {
-        you.add_msg_if_player( m_info, "不能把物品移入自身或它自己的子容器。" );
-        return false;
-    }
-    if( !can_accept( dest, child ) ) {
-        you.add_msg_if_player( m_info, "%s 不能收纳 %s。", plain_name( dest ), plain_name( child ) );
-        return false;
-    }
-    if( dest.contents.item_size_modifier() + child.volume() > dest.get_total_capacity() ) {
-        you.add_msg_if_player( m_info, "%s 装不下 %s。", plain_name( dest ), plain_name( child ) );
+    const std::string reason = ui2::gear::container_rejection( dest, child );
+    if( !reason.empty() ) {
+        you.add_msg_if_player( m_info, "%s", reason );
         return false;
     }
     const std::string child_name = plain_name( child );
@@ -326,7 +343,7 @@ void apply_pending()
             g_selected_parent = nullptr;
             break;
         case pending_kind::takeoff:
-            if( take_off_to_inventory( you, it ) ) {
+            if( ui2::gear::take_off_to_backpack( you, it ) ) {
                 if( g_notice.empty() ) {
                     g_notice = "已卸下 " + name;
                 }
@@ -352,22 +369,11 @@ void apply_pending()
             break;
         }
         case pending_kind::wear: {
-            const auto check = you.can_wear( it );
-            if( !check.success() ) {
-                you.add_msg_if_player( m_info, "%s", check.c_str() );
-                g_notice = "不能穿戴 " + name + "：" + check.c_str();
-                g_notice_error = true;
+            if( ui2::gear::wear_from_backpack( you, it ) ) {
+                g_notice = "已穿上 " + name;
             } else {
-                detached_ptr<item> piece = it.detach();
-                detached_ptr<item> left = you.wear_item( std::move( piece ), true );
-                if( left ) {
-                    you.i_add( std::move( left ) );
-                    you.add_msg_if_player( m_warning, "穿不上 %s。", name );
-                    g_notice = "穿不上 " + name;
-                    g_notice_error = true;
-                } else {
-                    g_notice = "已穿上 " + name;
-                }
+                g_notice = "不能穿戴 " + name;
+                g_notice_error = true;
             }
             g_selected = nullptr;
             g_selected_parent = nullptr;
@@ -474,6 +480,82 @@ bool can_add_to_inventory( const Character &you, const item &it )
     }
     return you.can_pick_weight( it, !get_option<bool>( "DANGEROUS_PICKUPS" ) ) &&
            you.can_pick_volume( it );
+}
+
+auto container_targets( Character &you ) -> std::vector<container_target>
+{
+    std::vector<container_target> out;
+    for( const gear_row &row : build_rows() ) {
+        if( row.ptr == nullptr ) {
+            continue;
+        }
+        const container_key base = root_container_key( row );
+        collect_containers( *row.ptr, base, out );
+    }
+    return out;
+}
+
+auto find_container_target( Character &you, const container_key &key ) ->
+std::optional<container_target>
+{
+    std::vector<container_target> matches;
+    for( const container_target &target : container_targets( you ) ) {
+        if( same_container_key( target.key, key ) ) {
+            matches.push_back( target );
+        }
+    }
+    if( matches.size() != 1 ) {
+        return std::nullopt;
+    }
+    return matches.front();
+}
+
+auto container_rejection( const item &dest, const item &child ) -> std::string
+{
+    if( !can_store_items( dest ) ) {
+        return plain_name( dest ) + " 不是容器。";
+    }
+    if( child.parent_item() == &dest || contains_item( child, &dest ) ) {
+        return "不能把物品移入自身或它自己的子容器。";
+    }
+    if( !can_accept( dest, child ) ) {
+        return plain_name( dest ) + " 不能收纳 " + plain_name( child ) + "。";
+    }
+    if( dest.contents.item_size_modifier() + child.volume() > dest.get_total_capacity() ) {
+        return plain_name( dest ) + " 装不下 " + plain_name( child ) + "。";
+    }
+    return {};
+}
+
+auto move_item_to_container( Character &you, item &child, item &dest ) -> bool
+{
+    return move_child( you, child, dest );
+}
+
+auto take_off_to_backpack( Character &you, item &it ) -> bool
+{
+    return take_off_to_inventory( you, it );
+}
+
+auto wear_from_backpack( Character &you, item &it ) -> bool
+{
+    const std::string name = plain_name( it );
+    const auto check = you.can_wear( it );
+    if( !check.success() ) {
+        you.add_msg_if_player( m_info, "%s", check.c_str() );
+        return false;
+    }
+    detached_ptr<item> piece = it.detach();
+    if( !piece ) {
+        return false;
+    }
+    detached_ptr<item> left = you.wear_item( std::move( piece ), true );
+    if( left ) {
+        you.i_add( std::move( left ) );
+        you.add_msg_if_player( m_warning, "穿不上 %s。", name );
+        return false;
+    }
+    return true;
 }
 
 bool is_open()
@@ -605,11 +687,13 @@ void draw()
             auto draw_move_combo = [&]() {
                 ImGui::SetNextItemWidth( 240.0f );
                 if( ImGui::BeginCombo( "移入容器", "选择目标容器（含嵌套）" ) ) {
-                    std::vector<container_choice> choices;
+                    std::vector<container_target> choices;
                     for( const gear_row &row : rows ) {
-                        if( row.ptr != nullptr ) {
-                            collect_containers( *row.ptr, plain_name( *row.ptr ), choices );
+                        if( row.ptr == nullptr ) {
+                            continue;
                         }
+                        const container_key base = root_container_key( row );
+                        collect_containers( *row.ptr, base, choices );
                     }
                     for( std::size_t i = 0; i < choices.size(); ++i ) {
                         item *dest = choices[i].ptr;

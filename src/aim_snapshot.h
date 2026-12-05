@@ -10,8 +10,47 @@
 #include "units.h"
 
 class Character;
+class item;
 
-/// PR-2A AIM-1: read-only snapshot of the player's backpack.
+/// Where a row's item currently lives. Backpack rows can be moved to the map;
+/// worn/wielded rows are shown so `i` can offer take-off/use/drop inline.
+enum class aim_row_source : std::uint8_t {
+    backpack,
+    worn,
+    wielded,
+};
+
+/// Why a remembered row could or could not be mapped back to one live item.
+enum class aim_row_resolve_status : std::uint8_t {
+    ok,
+    stale,      ///< no live instance matches any more
+    ambiguous,  ///< more than one live instance shares the fingerprint
+};
+
+/// Result of re-resolving a row. `live` is set only for `ok`; on `ambiguous`
+/// `match_count` says how many indistinguishable instances exist.
+struct aim_row_resolution {
+    aim_row_resolve_status status = aim_row_resolve_status::stale;
+    item *live = nullptr;
+    int match_count = 0;
+};
+
+/// Structural identity for one carried item instance.
+///
+/// The engine has no per-instance item id and item containers reallocate
+/// freely, so a deferred action cannot keep a raw pointer or trust a slot
+/// index alone: two same-type instances shift when an earlier stack goes away.
+/// Identity is therefore the owning source plus a fingerprint of the instance's
+/// own state (type, birthday, damage, charges, favourite flag, item vars and
+/// recursively its contents). Resolution matches the fingerprint against the
+/// live inventory and refuses to act when more than one instance matches.
+struct aim_item_identity {
+    aim_row_source source = aim_row_source::backpack;
+    itype_id type_id;
+    std::string fingerprint;
+};
+
+/// PR-2A AIM-1: read-only snapshot of the player's carried items.
 ///
 /// This layer deliberately holds NO item pointers: the game reallocates item
 /// containers freely, so a snapshot only keeps lightweight display fields. The
@@ -22,11 +61,19 @@ struct aim_row {
     std::string category_id;   ///< item::get_category_id()
     std::string category_name; ///< item::get_category().name()
     itype_id type_id;          ///< stable to the *type* level, not per instance
+    aim_row_source source = aim_row_source::backpack;
     int stack_index = 0;       ///< position of the stack inside Character::inv
+    int source_index = -1;     ///< position inside worn/wielded for non-backpack
+    aim_item_identity identity; ///< re-resolvable instance identity, no pointer
     int count = 0;             ///< items in the stack, or charges for charge items
     bool by_charges = false;
     units::mass weight = 0_gram;   ///< summed over the whole stack
     units::volume volume = 0_ml;   ///< summed over the whole stack
+    /// Instance fingerprint with consumable state removed (charge counts and
+    /// contents). Only the UI uses it, to keep the same row selected after
+    /// eating/drinking or filling/emptying; deferred actions still resolve
+    /// through `identity.fingerprint`.
+    std::string selection_fingerprint;
 };
 
 struct aim_snapshot {
@@ -38,9 +85,28 @@ struct aim_snapshot {
     std::uint64_t build_id = 0;
 };
 
-/// Build the snapshot from the real backpack only (Character::inv).
-/// Worn, wielded, ground and vehicle items are intentionally out of scope.
+/// Build the snapshot from the character's backpack, worn and wielded items.
+/// Total weight/volume stay backpack-only so the panel keeps its original
+/// "carried load" meaning.
 aim_snapshot build_aim_snapshot( Character &who );
+
+/// Fingerprint of one live item instance. Stable across frames as long as the
+/// instance itself does not change; used instead of a pointer or slot index.
+auto aim_item_fingerprint( const item &it ) -> std::string;
+
+/// Selection key for a row. Backpack rows are keyed by their stack slot, so the
+/// key survives a stack count change (moving/eating one item out); worn and
+/// wielded rows add the instance fingerprint because each of them is one item.
+/// Actions themselves always re-resolve through `identity.fingerprint`.
+auto aim_row_key( const aim_row &row ) -> std::string;
+
+/// Resolve a row and report why it failed instead of collapsing "gone" and
+/// "cannot tell apart" into one null pointer.
+auto resolve_aim_row( Character &who, const aim_row &row ) -> aim_row_resolution;
+
+/// Resolve a row back to its live item. Returns null when the row is stale or
+/// when its fingerprint matches more than one instance (refuses to guess).
+auto aim_row_item( Character &who, const aim_row &row ) -> item *;
 
 /// Case-insensitive substring match on the display name. UTF-8 bytes that are
 /// not ASCII are passed through untouched, so CJK still matches exactly.

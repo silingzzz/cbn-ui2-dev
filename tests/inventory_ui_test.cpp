@@ -1,3 +1,4 @@
+#include <string>
 #include <utility>
 
 #include "avatar.h"
@@ -291,4 +292,24 @@ TEST_CASE( "ui2 gear inventory capacity predicate rejects overweight and overvol
     REQUIRE( second_plank );
     CHECK_FALSE( ui2::gear::can_add_to_inventory( you, *second_plank ) );
 }
+TEST_CASE( "ui2 gear container transfer reports the written refusal",
+           "[ui][gear][inventory]" ) {
+    auto &you = get_avatar();
+    clear_character( you, false );
+    REQUIRE_FALSE( you.wear_item( item::spawn( "jeans" ), false ) );
+    REQUIRE_FALSE( you.worn.empty() );
+    item *jeans = you.worn.as_vector().front();
+    REQUIRE( jeans != nullptr );
+
+    auto plank = item::spawn( "2x4" );
+    REQUIRE( plank );
+    const std::string refusal = ui2::gear::container_rejection( *jeans, *plank );
+    CHECK_FALSE( refusal.empty() );
+    CHECK( refusal.find( "装不下" ) != std::string::npos );
+
+    auto lighter = item::spawn( "lighter" );
+    REQUIRE( lighter );
+    CHECK( ui2::gear::container_rejection( *jeans, *lighter ).empty() );
+}
+
 #endif
