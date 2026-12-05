@@ -13,12 +13,15 @@
 #include "aim_action.h"
 #include "aim_snapshot.h"
 #include "avatar.h"
+#include "avatar_action.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_zone.h"
+#include "character.h"
+#include "examine_item_menu.h"
 #include "game_inventory.h"
 #include "inventory.h"
 #include "item.h"
@@ -32,16 +35,16 @@ namespace
 
 // ---------------------------------------------------------------------------
 // PR-2A AIM-2: real backpack view with a one-to-N item move command.
-// The UI only builds an activity request; ACT_MOVE_ITEMS still owns capacity,
-// weight, ownership and placement checks. Nothing here moves an item directly.
+// 0.3 card 2: rows also carry in-place use / eat / wear / take-off / drop /
+// container-transfer actions. Buttons only queue a request; game::handle_action
+// consumes it after the ImGui frame, so the panel no longer waits for F10.
 // ---------------------------------------------------------------------------
 
 bool g_open = false;
-bool g_legacy_inventory_pending = false;
 char g_search[64] = "";
 std::string g_category;   // empty = all categories
 int g_selected = -1;      // index into the snapshot rows of the current frame
-std::string g_selected_key;   // "category|type|stack" identity for re-validation
+std::string g_selected_key;   // stable row identity for re-validation
 int g_dest_index = 0;
 int g_move_amount = 1;
 bool g_move_pending = false;
@@ -49,9 +52,41 @@ bool g_ground_open = false;
 int g_ground_target = 0;   // index into aim_move_targets()
 int g_selected_ground = -1;
 bool g_pickup_pending = false;
-std::string g_status = "每帧重建快照 · 可移动物品";
+std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
 std::vector<std::string> g_checked_keys;
 std::string g_last_filter;
+bool g_scroll_to_selected = false;
+
+enum class pending_kind {
+    none,
+    move,
+    batch_move,
+    pickup,
+    legacy_inventory,
+    use,
+    eat,
+    wear,
+    takeoff,
+    drop,
+    to_container,
+};
+
+struct pending_action {
+    pending_kind kind = pending_kind::none;
+    aim_row row;
+    int amount = 1;
+    tripoint_rel_ms target = tripoint_rel_ms::zero();
+    std::vector<aim_move_request> requests;
+    tripoint_bub_ms ground = tripoint_bub_ms::zero();
+    aim_ground_request ground_request;
+    item *container = nullptr;
+};
+
+pending_action g_pending;
+bool g_activity_hold = false;
+std::string g_drop_confirm_key;
+bool g_open_drop_confirm = false;
+bool g_open_container_popup = false;
 
 auto to_kg( units::mass m ) -> double
 {
@@ -63,33 +98,54 @@ auto to_l( units::volume v ) -> double
     return static_cast<double>( units::to_milliliter( v ) ) / 1000.0;
 }
 
+auto plain_name( const item &it ) -> std::string
+{
+    return remove_color_tags( it.tname() );
+}
+
+auto plain_name_by_row( const aim_row &row ) -> std::string
+{
+    return remove_color_tags( row.name );
+}
+
+auto row_source_badge( aim_row_source source ) -> const char *
+{
+    switch( source ) {
+        case aim_row_source::backpack:
+            return "";
+        case aim_row_source::worn:
+            return "［穿戴］";
+        case aim_row_source::wielded:
+            return "［持握］";
+    }
+    return "";
+}
+
 auto row_key( const aim_row &row ) -> std::string
 {
     char buf[32];
-    std::snprintf( buf, sizeof( buf ), "|%d", row.stack_index );
-    return row.category_id + "|" + row.type_id.str() + buf;
+    switch( row.source ) {
+        case aim_row_source::backpack:
+            std::snprintf( buf, sizeof( buf ), "|%d", row.stack_index );
+            return "b|" + row.category_id + "|" + row.type_id.str() + buf;
+        case aim_row_source::worn:
+            std::snprintf( buf, sizeof( buf ), "|%d", row.source_index );
+            return "w|" + row.type_id.str() + buf;
+        case aim_row_source::wielded:
+            std::snprintf( buf, sizeof( buf ), "|%d", row.source_index );
+            return "h|" + row.type_id.str() + buf;
+    }
+    return {};
 }
 
-void draw_detail( const aim_row &row )
+void draw_detail( const aim_row &row, const item &it )
 {
-    // Details are generated here, inside the same frame that validated the row,
-    // so the reference cannot outlive the inventory state it came from.
-    const location_inventory &inv = get_avatar().get_inv();
-    const int stack = row.stack_index;
-    if( stack < 0 || stack >= static_cast<int>( inv.size() ) ) {
-        ImGui::TextDisabled( "（背包已变化，请重新选择）" );
-        return;
-    }
-    const std::vector<item *> &items = inv.const_stack( stack );
-    if( items.empty() || items.front() == nullptr ) {
-        ImGui::TextDisabled( "（背包已变化，请重新选择）" );
-        return;
-    }
     ImGui::TextUnformatted( row.name.c_str() );
-    ImGui::TextDisabled( "分类：%s　数量：%d　重量：%.2f kg　体积：%.2f L",
-                         row.category_name.c_str(), row.count, to_kg( row.weight ), to_l( row.volume ) );
+    ImGui::TextDisabled( "%s分类：%s　数量：%d　重量：%.2f kg　体积：%.2f L",
+                         row_source_badge( row.source ), row.category_name.c_str(), row.count,
+                         to_kg( row.weight ), to_l( row.volume ) );
     ImGui::Separator();
-    for( const iteminfo &ii : items.front()->info() ) {
+    for( const iteminfo &ii : it.info() ) {
         // Mirrors format_item_info(): <num> is replaced by sValue only when
         // the entry has a real numeric value; -999 means "no value".
         std::string line = ii.bDrawName ? ii.sName : "";
@@ -149,6 +205,9 @@ std::vector<aim_move_request>
             continue;
         }
         const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
+        if( row.source != aim_row_source::backpack ) {
+            continue;
+        }
         aim_move_request request;
         request.stack_index = row.stack_index;
         request.type = row.type_id;
@@ -158,47 +217,35 @@ std::vector<aim_move_request>
     return requests;
 }
 
-auto submit_move( const aim_row &row, int amount, const aim_move_target &target ) -> aim_move_result
+void queue_move( const aim_row &row, int amount, const aim_move_target &target )
 {
-    const aim_move_result result = aim_move_items(
-                                      get_avatar(), row.stack_index, row.type_id, amount, target.offset );
-    if( result == aim_move_result::started ) {
-        g_move_pending = true;
-        char msg[512];
-        std::snprintf( msg, sizeof( msg ),
-                       "已提交：%s → %s，移动 %d 件。按 F10 关闭覆盖层，游戏才会推进并执行。",
-                       row.name.c_str(), target.label, amount );
-        g_status = msg;
-        add_msg( m_info, "已提交移动：%s → %s（%d 件）", row.name.c_str(), target.label, amount );
-    } else {
-        g_selected = -1;
-        g_selected_key.clear();
-        g_status = "背包已变化：选择已清除，请重新选择";
-    }
-    return result;
+    g_pending = {};
+    g_pending.kind = pending_kind::move;
+    g_pending.row = row;
+    g_pending.amount = std::max( 1, std::min( amount, row.count ) );
+    g_pending.target = target.offset;
+    g_status = "已提交：" + plain_name_by_row( row ) + " → " + target.label + "，游戏自动执行。";
 }
 
-auto submit_batch( const std::vector<aim_move_request> &requests, int total,
-                   const aim_move_target &target ) -> aim_move_result
+void queue_batch( const std::vector<aim_move_request> &requests, int total,
+                  const aim_move_target &target )
 {
-    const aim_move_result result = aim_move_items( get_avatar(), requests, target.offset );
-    if( result == aim_move_result::started ) {
-        g_move_pending = true;
-        char msg[512];
-        std::snprintf( msg, sizeof( msg ),
-                       "已提交：%d 行 / 共 %d 件 → %s。按 F10 关闭覆盖层，游戏才会推进并执行。",
-                       static_cast<int>( requests.size() ), total, target.label );
-        g_status = msg;
-        g_checked_keys.clear();
-        add_msg( m_info, "已提交批量移动：%d 行 / %d 件 → %s",
-                 static_cast<int>( requests.size() ), total, target.label );
-    } else {
-        g_selected = -1;
-        g_selected_key.clear();
-        g_checked_keys.clear();
-        g_status = "背包已变化：批量选择已清除，请重新选择";
-    }
-    return result;
+    g_pending = {};
+    g_pending.kind = pending_kind::batch_move;
+    g_pending.requests = requests;
+    g_pending.amount = total;
+    g_pending.target = target.offset;
+    char msg[256];
+    std::snprintf( msg, sizeof( msg ), "已提交：%d 行 / 共 %d 件 → %s，游戏自动执行。",
+                   static_cast<int>( requests.size() ), total, target.label );
+    g_status = msg;
+}
+
+void queue_item_action( pending_kind kind, const aim_row &row )
+{
+    g_pending = {};
+    g_pending.kind = kind;
+    g_pending.row = row;
 }
 
 auto current_ground_tile() -> tripoint_bub_ms
@@ -237,16 +284,191 @@ auto parse_ground_payload( const char *data, std::size_t size, aim_ground_reques
     return request.stack_index >= 0 && !request.type.is_empty() && request.amount > 0;
 }
 
-void submit_pickup( const aim_ground_request &request )
+void queue_pickup( const aim_ground_request &request )
 {
-    const aim_pickup_result result = aim_pickup_items( get_avatar(), current_ground_tile(),
-                                   std::vector<aim_ground_request>{ request } );
-    if( result == aim_pickup_result::started ) {
-        g_pickup_pending = true;
-        g_status = "已提交拾取；按 F10 关闭覆盖层，游戏才会推进并执行。";
-        add_msg( m_info, "已提交拾取：%s（%d 件）", request.type.str().c_str(), request.amount );
-    } else {
-        g_status = "地面物品已变化，拾取未提交";
+    g_pending = {};
+    g_pending.kind = pending_kind::pickup;
+    g_pending.ground = current_ground_tile();
+    g_pending.ground_request = request;
+    g_status = "已提交拾取，游戏自动执行。";
+}
+
+void start_activity_hold_if_needed()
+{
+    if( get_avatar().activity ) {
+        cata_imgui::begin_legacy_popup();
+        g_activity_hold = true;
+    }
+}
+
+void apply_pending_action()
+{
+    if( g_pending.kind == pending_kind::none ) {
+        return;
+    }
+    const pending_action pending = std::move( g_pending );
+    g_pending = {};
+    avatar &you = get_avatar();
+
+    switch( pending.kind ) {
+        case pending_kind::legacy_inventory:
+            // The legacy screen replaces this panel: Esc in the old UI should land
+            // back on the map, not on the AIM overlay behind it.
+            ui2::aim::set_open( false );
+            {
+                cata_imgui::legacy_popup_scope imgui_gate;
+                game_menus::inv::common( you );
+            }
+            break;
+        case pending_kind::move: {
+            cata_imgui::begin_legacy_popup();
+            const aim_move_result result = aim_move_items(
+                                              you, pending.row.stack_index, pending.row.type_id,
+                                              pending.amount, pending.target );
+            if( result == aim_move_result::started && you.activity ) {
+                g_move_pending = true;
+                g_activity_hold = true;
+                g_status = "移动已开始；活动自动推进，完成后面板恢复。";
+                add_msg( m_info, "已开始移动：%s（%d 件）", plain_name_by_row( pending.row ),
+                         pending.amount );
+            } else if( result == aim_move_result::started ) {
+                cata_imgui::end_legacy_popup();
+                g_move_pending = true;
+                g_status = "移动已提交。";
+            } else {
+                cata_imgui::end_legacy_popup();
+                g_selected = -1;
+                g_selected_key.clear();
+                g_status = "背包已变化：选择已清除，请重新选择";
+            }
+            break;
+        }
+        case pending_kind::batch_move: {
+            cata_imgui::begin_legacy_popup();
+            const aim_move_result result = aim_move_items( you, pending.requests, pending.target );
+            if( result == aim_move_result::started && you.activity ) {
+                g_move_pending = true;
+                g_activity_hold = true;
+                g_status = "批量移动已开始；活动自动推进，完成后面板恢复。";
+                add_msg( m_info, "已开始批量移动：%d 行 / %d 件",
+                         static_cast<int>( pending.requests.size() ), pending.amount );
+            } else if( result == aim_move_result::started ) {
+                cata_imgui::end_legacy_popup();
+                g_move_pending = true;
+                g_status = "批量移动已提交。";
+            } else {
+                cata_imgui::end_legacy_popup();
+                g_selected = -1;
+                g_selected_key.clear();
+                g_checked_keys.clear();
+                g_status = "背包已变化：批量选择已清除，请重新选择";
+            }
+            break;
+        }
+        case pending_kind::pickup: {
+            cata_imgui::begin_legacy_popup();
+            const aim_pickup_result result = aim_pickup_items(
+                                                 you, pending.ground,
+                                                 std::vector<aim_ground_request>{ pending.ground_request } );
+            if( result == aim_pickup_result::started && you.activity ) {
+                g_pickup_pending = true;
+                g_activity_hold = true;
+                g_status = "拾取已开始；活动自动推进，完成后面板恢复。";
+                add_msg( m_info, "已开始拾取：%s（%d 件）",
+                         pending.ground_request.type.str(), pending.ground_request.amount );
+            } else if( result == aim_pickup_result::started ) {
+                cata_imgui::end_legacy_popup();
+                g_pickup_pending = true;
+                g_status = "拾取已提交。";
+            } else {
+                cata_imgui::end_legacy_popup();
+                g_status = "地面物品已变化，拾取未提交";
+            }
+            break;
+        }
+        default: {
+            item *it = aim_row_item( you, pending.row );
+            if( it == nullptr ) {
+                g_selected = -1;
+                g_selected_key.clear();
+                g_status = "物品已变化：选择已清除，请重新选择";
+                break;
+            }
+            switch( pending.kind ) {
+                case pending_kind::use:
+                    {
+                        // The legacy skill/file UI needs the input, not the overlay.
+                        cata_imgui::legacy_popup_scope imgui_gate;
+                        avatar_action::use_item( you, it );
+                    }
+                    start_activity_hold_if_needed();
+                    if( !g_activity_hold ) {
+                        g_status = "已使用 " + plain_name_by_row( pending.row );
+                    } else {
+                        g_status = "使用已开始；活动自动推进，完成后面板恢复。";
+                    }
+                    break;
+                case pending_kind::eat:
+                    {
+                        cata_imgui::legacy_popup_scope imgui_gate;
+                        avatar_action::eat( you, it );
+                    }
+                    start_activity_hold_if_needed();
+                    if( !g_activity_hold ) {
+                        g_status = "已食用 " + plain_name_by_row( pending.row );
+                    } else {
+                        g_status = "进食已开始；活动自动推进，完成后面板恢复。";
+                    }
+                    break;
+                case pending_kind::wear: {
+                    const std::string name = plain_name( *it );
+                    if( ui2::gear::wear_from_backpack( you, *it ) ) {
+                        g_status = "已穿上 " + name;
+                    } else {
+                        g_status = "不能穿 " + name + "（见消息）";
+                    }
+                    break;
+                }
+                case pending_kind::takeoff: {
+                    const std::string name = plain_name( *it );
+                    if( ui2::gear::take_off_to_backpack( you, *it ) ) {
+                        g_status = "已脱下 " + name + "（放回背包）";
+                    } else {
+                        g_status = "不能脱下 " + name + "（见消息）";
+                    }
+                    break;
+                }
+                case pending_kind::drop:
+                    g_selected = -1;
+                    g_selected_key.clear();
+                    you.drop( *it, you.bub_pos() );
+                    if( you.activity ) {
+                        cata_imgui::begin_legacy_popup();
+                        g_activity_hold = true;
+                        g_status = "已丢下 " + plain_name_by_row( pending.row ) +
+                                   "；活动自动推进，完成后面板恢复。";
+                    } else {
+                        g_status = "未能丢下 " + plain_name_by_row( pending.row ) + "（见消息）";
+                    }
+                    break;
+                case pending_kind::to_container: {
+                    const std::string child_name = plain_name( *it );
+                    if( pending.container != nullptr &&
+                        ui2::gear::move_item_to_container( you, *it, *pending.container ) ) {
+                        g_status = "已把 " + child_name + " 移入 " +
+                                   plain_name( *pending.container ) + "。";
+                        g_selected = -1;
+                        g_selected_key.clear();
+                    } else {
+                        g_status = "移入失败（见消息）";
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+            break;
+        }
     }
 }
 
@@ -271,27 +493,57 @@ void set_open( bool open )
 {
     g_open = open;
     if( !open ) {
-        g_legacy_inventory_pending = false;
+        g_pending = {};
     }
 }
 
 bool has_deferred_action()
 {
-    return g_legacy_inventory_pending;
+    return g_pending.kind != pending_kind::none;
 }
 
 bool take_deferred_action()
 {
-    if( !g_legacy_inventory_pending ) {
+    if( g_pending.kind == pending_kind::none ) {
         return false;
     }
-    g_legacy_inventory_pending = false;
-    // Switching to the legacy screen replaces this panel: Esc in the old UI
-    // should land back on the map, not on the AIM overlay behind it.
-    set_open( false );
-    cata_imgui::legacy_popup_scope imgui_gate;
-    game_menus::inv::common( get_avatar() );
+    apply_pending_action();
     return true;
+}
+
+auto poll_activity_hold() -> bool
+{
+    if( !g_activity_hold ) {
+        return false;
+    }
+    if( get_avatar().activity ) {
+        return false;
+    }
+    g_activity_hold = false;
+    cata_imgui::end_legacy_popup();
+    g_status = "活动已完成，面板已恢复。";
+    return true;
+}
+
+void reset_session()
+{
+    g_open = false;
+    g_pending = {};
+    g_selected = -1;
+    g_selected_key.clear();
+    g_checked_keys.clear();
+    g_move_pending = false;
+    g_pickup_pending = false;
+    g_selected_ground = -1;
+    g_drop_confirm_key.clear();
+    g_open_drop_confirm = false;
+    g_open_container_popup = false;
+    g_scroll_to_selected = false;
+    if( g_activity_hold ) {
+        g_activity_hold = false;
+        cata_imgui::end_legacy_popup();
+    }
+    g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
 }
 
 void draw()
@@ -301,18 +553,21 @@ void draw()
     }
 
     const aim_snapshot snap = build_aim_snapshot( get_avatar() );
+    avatar &you = get_avatar();
 
     // The activity owns the move from here on; once the game has consumed it the
     // button becomes available again on the next open.
-    if( g_move_pending && !get_avatar().activity ) {
+    if( g_move_pending && !you.activity ) {
         g_move_pending = false;
     }
-    if( g_pickup_pending && !get_avatar().activity ) {
+    if( g_pickup_pending && !you.activity ) {
         g_pickup_pending = false;
     }
+    const bool busy = g_pending.kind != pending_kind::none ||
+                      static_cast<bool>( you.activity );
 
     // Re-validate the selection against the freshly built snapshot: item has no
-    // stable per-instance id, so identity is (category, type, stack slot).
+    // stable per-instance id, so identity is (source, type, stack slot).
     if( g_selected >= 0 ) {
         bool still_valid = false;
         for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
@@ -325,11 +580,16 @@ void draw()
         if( !still_valid ) {
             g_selected = -1;
             g_selected_key.clear();
-            g_status = "背包已变化：选择已清除";
+            g_status = "物品已变化：选择已清除";
         }
     }
+    if( !g_drop_confirm_key.empty() &&
+        ( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ||
+          row_key( snap.rows[static_cast<std::size_t>( g_selected )] ) != g_drop_confirm_key ) ) {
+        g_drop_confirm_key.clear();
+    }
 
-    // Batch identity is also (category, type, stack slot). Drop keys whose stack
+    // Batch identity is also (source, type, stack slot). Drop keys whose stack
     // disappeared, and clear the batch when the filter changes so hidden rows
     // cannot be moved by accident.
     for( auto it = g_checked_keys.begin(); it != g_checked_keys.end(); ) {
@@ -350,7 +610,7 @@ void draw()
 
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
     ImGui::SetNextWindowSize( ImVec2( 900.0f, 560.0f ), ImGuiCond_FirstUseEver );
-    if( !ImGui::Begin( "新版 AIM（开发预览）· 背包移动", &g_open ) ) {
+    if( !ImGui::Begin( "新版 AIM（开发预览）· 背包/装备", &g_open ) ) {
         ImGui::End();
         return;
     }
@@ -396,11 +656,12 @@ void draw()
     }
     ImGui::SameLine();
     if( ImGui::SmallButton( "旧版背包界面…" ) ) {
-        g_legacy_inventory_pending = true;
+        g_pending = {};
+        g_pending.kind = pending_kind::legacy_inventory;
     }
 
     ImGui::SameLine();
-    ImGui::TextDisabled( "共 %d 项 ｜ 总重 %.2f kg ｜ 总体积 %.2f L ｜ 刷新 #%llu",
+    ImGui::TextDisabled( "共 %d 项 ｜ 背包总重 %.2f kg ｜ 背包总体积 %.2f L ｜ 刷新 #%llu",
                          static_cast<int>( snap.rows.size() ), to_kg( snap.total_weight ),
                          to_l( snap.total_volume ), static_cast<unsigned long long>( snap.build_id ) );
 
@@ -408,12 +669,15 @@ void draw()
     ImGui::SameLine();
     if( ImGui::SmallButton( "全选当前筛选" ) ) {
         for( const std::size_t idx : visible ) {
+            if( snap.rows[idx].source != aim_row_source::backpack ) {
+                continue;
+            }
             const std::string key = row_key( snap.rows[idx] );
             if( !is_checked( key ) ) {
                 g_checked_keys.push_back( key );
             }
         }
-        g_status = "已全选当前筛选";
+        g_status = "已全选当前筛选中的背包行";
     }
     ImGui::SameLine();
     if( ImGui::SmallButton( "清空勾选" ) ) {
@@ -421,7 +685,7 @@ void draw()
         g_status = "已清空批量勾选";
     }
     ImGui::SameLine();
-    ImGui::TextDisabled( "Ctrl+A 全选 ｜ Ctrl+Enter 移动" );
+    ImGui::TextDisabled( "Ctrl+A 全选 ｜ Ctrl+Enter 移动 ｜ 回车 使用" );
 
     ImGui::Separator();
 
@@ -434,6 +698,9 @@ void draw()
 
     auto select_all_visible = [&snap, &visible]() {
         for( const std::size_t idx : visible ) {
+            if( snap.rows[idx].source != aim_row_source::backpack ) {
+                continue;
+            }
             const std::string key = row_key( snap.rows[idx] );
             if( !is_checked( key ) ) {
                 g_checked_keys.push_back( key );
@@ -450,27 +717,204 @@ void draw()
                 total += request.amount;
             }
             if( !requests.empty() ) {
-                return submit_batch( requests, total, targets[g_dest_index] );
+                queue_batch( requests, total, targets[g_dest_index] );
+                return aim_move_result::started;
             }
         }
         if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
             const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
-            return submit_move( row, std::max( 1, std::min( g_move_amount, row.count ) ),
-                                targets[g_dest_index] );
+            if( row.source != aim_row_source::backpack ) {
+                g_status = "穿戴/持握中的物品不能直接移动；先在行内脱下/收起。";
+                return aim_move_result::stale_selection;
+            }
+            queue_move( row, std::max( 1, std::min( g_move_amount, row.count ) ),
+                        targets[g_dest_index] );
+            return aim_move_result::started;
         }
         return aim_move_result::stale_selection;
     };
 
     if( !ImGui::GetIO().WantTextInput &&
         ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) ) {
+        const int visible_count = static_cast<int>( visible.size() );
+        int cursor = -1;
+        for( int i = 0; i < visible_count; ++i ) {
+            if( g_selected == static_cast<int>( visible[static_cast<std::size_t>( i )] ) ) {
+                cursor = i;
+                break;
+            }
+        }
+        auto move_cursor = [&]( int delta ) {
+            if( visible_count == 0 ) {
+                return;
+            }
+            cursor = cursor < 0 ? 0 : std::clamp( cursor + delta, 0, visible_count - 1 );
+            select_row( visible[static_cast<std::size_t>( cursor )] );
+            g_scroll_to_selected = true;
+        };
+        if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, true ) ) {
+            move_cursor( 1 );
+        }
+        if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, true ) ) {
+            move_cursor( -1 );
+        }
+        if( ImGui::IsKeyPressed( ImGuiKey_Home ) ) {
+            cursor = 0;
+            if( visible_count > 0 ) {
+                select_row( visible.front() );
+                g_scroll_to_selected = true;
+            }
+        }
+        if( ImGui::IsKeyPressed( ImGuiKey_End ) && visible_count > 0 ) {
+            cursor = visible_count - 1;
+            select_row( visible.back() );
+            g_scroll_to_selected = true;
+        }
+        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
+            ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
+              ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
+            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
+                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+                const item *it = aim_row_item( you, row );
+                if( it != nullptr &&
+                    examine_item_menu::rate_action_use( you, *it ) !=
+                    examine_item_menu::hint_rating::cant ) {
+                    queue_item_action( pending_kind::use, row );
+                } else {
+                    g_status = "该物品没有可用动作；请用行内按钮";
+                }
+            }
+        }
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
             select_all_visible();
-            g_status = "已全选当前筛选";
+            g_status = "已全选当前筛选中的背包行";
         }
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_Enter ) && !g_move_pending ) {
             commit_current();
         }
     }
+
+    // Everything that can be offered for one row, including the disabled state
+    // and the reason shown in a tooltip / footer line.
+    auto draw_action_strip = [&]( const aim_row &row, item &it, std::size_t idx ) {
+        const auto use_rating = examine_item_menu::rate_action_use( you, it );
+        const auto eat_rating = examine_item_menu::rate_action_eat( you, it );
+        const bool can_use = use_rating != examine_item_menu::hint_rating::cant;
+        const bool can_eat = eat_rating != examine_item_menu::hint_rating::cant;
+
+        std::string wear_reason;
+        bool can_wear = row.source == aim_row_source::backpack && it.is_armor();
+        if( row.source != aim_row_source::backpack ) {
+            wear_reason = "需在背包中（先脱下/收起）";
+        } else if( !it.is_armor() ) {
+            wear_reason = "不是可穿戴物品";
+        } else {
+            const auto check = you.can_wear( it );
+            can_wear = check.success();
+            if( !can_wear ) {
+                wear_reason = check.c_str();
+            }
+        }
+
+        std::string takeoff_reason;
+        bool can_takeoff = row.source == aim_row_source::worn;
+        if( !can_takeoff ) {
+            takeoff_reason = "未穿戴";
+        } else {
+            const auto check = you.can_takeoff( it );
+            can_takeoff = check.success();
+            if( !can_takeoff ) {
+                takeoff_reason = check.c_str();
+            }
+        }
+
+        std::string drop_reason;
+        bool can_drop = true;
+        if( row.source == aim_row_source::worn ) {
+            const auto check = you.can_takeoff( it );
+            can_drop = check.success();
+            if( !can_drop ) {
+                drop_reason = check.c_str();
+            }
+        } else if( row.source == aim_row_source::wielded ) {
+            const auto check = you.can_unwield( it );
+            can_drop = check.success();
+            if( !can_drop ) {
+                drop_reason = check.c_str();
+            }
+        }
+
+        bool can_container = row.source == aim_row_source::backpack;
+        std::string container_reason;
+        if( !can_container ) {
+            container_reason = "需在背包中（先脱下/收起）";
+        } else {
+            bool has_target = false;
+            for( const ui2::gear::container_target &target : ui2::gear::container_targets( you ) ) {
+                if( target.ptr != nullptr && target.ptr != &it ) {
+                    has_target = true;
+                    break;
+                }
+            }
+            if( !has_target ) {
+                can_container = false;
+                container_reason = "没有可用容器";
+            }
+        }
+
+        std::vector<std::string> disabled;
+        auto action_button = [&]( const char *label, bool enabled, const std::string &reason,
+        auto &&on_click ) {
+            char id[96];
+            std::snprintf( id, sizeof( id ), "%s##aimact%zu", label, idx );
+            ImGui::BeginDisabled( busy || !enabled );
+            if( ImGui::Button( id ) ) {
+                on_click();
+            }
+            if( !enabled && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                ImGui::SetTooltip( "%s", reason.c_str() );
+            }
+            ImGui::EndDisabled();
+            if( !enabled ) {
+                disabled.push_back( std::string( label ) + "：" + reason );
+            }
+            ImGui::SameLine();
+        };
+
+        action_button( "使用", can_use, "没有可用动作", [&]() {
+            queue_item_action( pending_kind::use, row );
+        } );
+        action_button( "吃", can_eat, "不可食用或现在不能吃", [&]() {
+            queue_item_action( pending_kind::eat, row );
+        } );
+        action_button( "穿", can_wear, wear_reason, [&]() {
+            queue_item_action( pending_kind::wear, row );
+        } );
+        action_button( "脱", can_takeoff, takeoff_reason, [&]() {
+            queue_item_action( pending_kind::takeoff, row );
+        } );
+        action_button( "丢下", can_drop, drop_reason, [&]() {
+            g_drop_confirm_key = row_key( row );
+            g_open_drop_confirm = true;
+        } );
+        action_button( "放入容器", can_container, container_reason, [&]() {
+            g_open_container_popup = true;
+        } );
+        ImGui::NewLine();
+
+        if( !disabled.empty() ) {
+            std::string reasons;
+            for( const std::string &reason : disabled ) {
+                if( !reasons.empty() ) {
+                    reasons += "；";
+                }
+                reasons += reason;
+            }
+            ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 0.62f, 0.62f, 0.62f, 1.0f ) );
+            ImGui::TextWrapped( "不可用：%s", reasons.c_str() );
+            ImGui::PopStyleColor();
+        }
+    };
 
     const float list_width = 520.0f;
     if( ImGui::BeginChild( "aim_list", ImVec2( list_width, 0.0f ), true ) ) {
@@ -483,7 +927,7 @@ void draw()
             for( item *it : stack ) {
                 if( idx == g_selected_ground && it != nullptr ) {
                     aim_ground_request request{ idx, it->typeId(), ground_pickup_amount( *it ) };
-                    submit_pickup( request );
+                    queue_pickup( request );
                     picked = true;
                     break;
                 }
@@ -498,7 +942,7 @@ void draw()
                 aim_ground_request request;
                 if( parse_ground_payload( static_cast<const char *>( payload->Data ),
                                           static_cast<std::size_t>( payload->DataSize ), request ) ) {
-                    submit_pickup( request );
+                    queue_pickup( request );
                 } else {
                     g_status = "拖放来源已失效，请重新选择地面物品";
                 }
@@ -518,28 +962,48 @@ void draw()
                     ImGui::Spacing();
                     ImGui::TextDisabled( "▸ %s", last_category.c_str() );
                 }
+                const bool movable = row.source == aim_row_source::backpack;
                 const std::string key = row_key( row );
                 bool checked = is_checked( key );
-                char chk_id[64];
-                std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
-                if( ImGui::Checkbox( chk_id, &checked ) ) {
-                    toggle_checked( key );
-                    if( checked ) {
-                        select_row( idx );
+                if( movable ) {
+                    char chk_id[64];
+                    std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
+                    if( ImGui::Checkbox( chk_id, &checked ) ) {
+                        toggle_checked( key );
+                        if( checked ) {
+                            select_row( idx );
+                        }
                     }
+                } else {
+                    ImGui::Dummy( ImVec2( 20.0f, 20.0f ) );
                 }
                 ImGui::SameLine( 0.0f, 6.0f );
 
                 char label[256];
-                std::snprintf( label, sizeof( label ), "%s##%zu", row.name.c_str(), idx );
-                if( ImGui::Selectable( label, g_selected == static_cast<int>( idx ) ) ) {
+                std::snprintf( label, sizeof( label ), "%s%s##%zu",
+                               row_source_badge( row.source ), row.name.c_str(), idx );
+                if( ImGui::Selectable( label, g_selected == static_cast<int>( idx ),
+                                       ImGuiSelectableFlags_AllowDoubleClick ) ) {
                     select_row( idx );
+                }
+                if( g_scroll_to_selected && g_selected == static_cast<int>( idx ) ) {
+                    ImGui::SetScrollHereY( 0.5f );
+                    g_scroll_to_selected = false;
                 }
                 const bool row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
                 if( row_right_clicked ) {
                     select_row( idx );
                 }
-                if( ImGui::BeginDragDropSource() ) {
+                if( ImGui::IsItemHovered() &&
+                    ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
+                    item *it = aim_row_item( you, row );
+                    if( it != nullptr &&
+                        examine_item_menu::rate_action_use( you, *it ) !=
+                        examine_item_menu::hint_rating::cant ) {
+                        queue_item_action( pending_kind::use, row );
+                    }
+                }
+                if( movable && ImGui::BeginDragDropSource() ) {
                     ImGui::SetDragDropPayload( "AIM_ROW", key.c_str(), key.size() + 1 );
                     ImGui::Text( "移动：%s（%d 件）", row.name.c_str(), g_move_amount );
                     ImGui::EndDragDropSource();
@@ -551,22 +1015,53 @@ void draw()
                     ImGui::OpenPopup( ctx_id );
                 }
                 if( ImGui::BeginPopup( ctx_id ) ) {
-                    char entry[160];
-                    std::snprintf( entry, sizeof( entry ), "移动 %d 件到%s", g_move_amount,
-                                   targets[g_dest_index].label );
-                    ImGui::BeginDisabled( g_move_pending );
-                    if( ImGui::MenuItem( entry ) ) {
-                        submit_move( row, g_move_amount, targets[g_dest_index] );
+                    item *it = aim_row_item( you, row );
+                    const bool can_use = it != nullptr &&
+                                         examine_item_menu::rate_action_use( you, *it ) !=
+                                         examine_item_menu::hint_rating::cant;
+                    ImGui::BeginDisabled( busy || !can_use );
+                    if( ImGui::MenuItem( "使用" ) ) {
+                        queue_item_action( pending_kind::use, row );
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::BeginDisabled( busy );
+                    if( ImGui::MenuItem( "丢下…" ) ) {
+                        g_drop_confirm_key = key;
+                        g_open_drop_confirm = true;
+                    }
+                    if( movable && ImGui::MenuItem( "放入容器…" ) ) {
+                        g_open_container_popup = true;
                     }
                     ImGui::EndDisabled();
                     ImGui::Separator();
-                    ImGui::MenuItem( "拖到右侧九宫格也可移动", nullptr, false, false );
+                    if( movable ) {
+                        char entry[160];
+                        std::snprintf( entry, sizeof( entry ), "移动 %d 件到%s", g_move_amount,
+                                       targets[g_dest_index].label );
+                        ImGui::BeginDisabled( g_move_pending );
+                        if( ImGui::MenuItem( entry ) ) {
+                            queue_move( row, g_move_amount, targets[g_dest_index] );
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::MenuItem( "拖到右侧九宫格也可移动", nullptr, false, false );
+                    } else {
+                        ImGui::MenuItem( "穿戴/持握中的物品需先脱下/收起", nullptr, false, false );
+                    }
                     ImGui::EndPopup();
                 }
 
                 ImGui::SameLine( 310.0f );
                 ImGui::TextDisabled( "x%d ｜ %.2f kg ｜ %.2f L", row.count, to_kg( row.weight ),
                                      to_l( row.volume ) );
+
+                if( g_selected == static_cast<int>( idx ) ) {
+                    item *live = aim_row_item( you, row );
+                    if( live != nullptr ) {
+                        ImGui::Indent( 30.0f );
+                        draw_action_strip( row, *live, idx );
+                        ImGui::Unindent( 30.0f );
+                    }
+                }
             }
         }
     }
@@ -578,7 +1073,13 @@ void draw()
         if( ImGui::BeginChild( "aim_detail_scroll", ImVec2( 0.0f, std::max( 120.0f, inner_height - 292.0f ) ),
                                false ) ) {
             if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
-                draw_detail( snap.rows[static_cast<std::size_t>( g_selected )] );
+                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+                item *live = aim_row_item( you, row );
+                if( live != nullptr ) {
+                    draw_detail( row, *live );
+                } else {
+                    ImGui::TextDisabled( "（物品已变化，请重新选择）" );
+                }
             } else {
                 ImGui::TextDisabled( "选择左侧物品查看真实详情" );
                 ImGui::Separator();
@@ -592,23 +1093,29 @@ void draw()
         const bool has_active = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() );
         const aim_row *active_row = has_active ?
                                     &snap.rows[static_cast<std::size_t>( g_selected )] : nullptr;
+        const bool active_movable = active_row != nullptr &&
+                                    active_row->source == aim_row_source::backpack;
 
         int batch_max = 0;
         for( const std::string &key : g_checked_keys ) {
             const int idx = find_row_index( snap, key );
-            if( idx >= 0 ) {
+            if( idx >= 0 && snap.rows[static_cast<std::size_t>( idx )].source ==
+                aim_row_source::backpack ) {
                 batch_max = std::max( batch_max,
                                       snap.rows[static_cast<std::size_t>( idx )].count );
             }
         }
         const bool has_batch = !g_checked_keys.empty() && batch_max > 0;
-        const int amount_max = has_batch ? batch_max : ( active_row ? active_row->count : 0 );
+        const int amount_max = std::max( batch_max, active_movable ? active_row->count : 0 );
 
         if( !has_active && !has_batch ) {
             ImGui::TextDisabled( "先选中左侧物品，或勾选若干行。" );
+        } else if( !active_movable && !has_batch ) {
+            ImGui::TextDisabled( "穿戴/持握中的物品不能直接移动；先用行内按钮脱下/收起。" );
         } else {
             if( active_row != nullptr ) {
-                ImGui::Text( "当前物品：%s（最多 %d 件）", active_row->name.c_str(), active_row->count );
+                ImGui::Text( "当前物品：%s（最多 %d 件）", active_row->name.c_str(),
+                             active_row->count );
             }
             if( has_batch ) {
                 ImGui::Text( "批量勾选：%d 行（按行各自上限，最多到 %d）",
@@ -645,12 +1152,16 @@ void draw()
                             const int idx = find_row_index( snap, key );
                             if( idx >= 0 ) {
                                 const aim_row &dropped = snap.rows[static_cast<std::size_t>( idx )];
-                                const int amount = g_selected == idx ?
-                                                   std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
-                                if( g_selected != idx ) {
-                                    select_row( static_cast<std::size_t>( idx ) );
+                                if( dropped.source != aim_row_source::backpack ) {
+                                    g_status = "穿戴/持握中的物品不能直接移动。";
+                                } else {
+                                    const int amount = g_selected == idx ?
+                                                       std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
+                                    if( g_selected != idx ) {
+                                        select_row( static_cast<std::size_t>( idx ) );
+                                    }
+                                    queue_move( dropped, amount, targets[ti] );
                                 }
-                                submit_move( dropped, amount, targets[ti] );
                             } else {
                                 g_status = "拖放来源已失效，请重新选择";
                             }
@@ -664,8 +1175,8 @@ void draw()
             ImGui::SetNextItemWidth( 110.0f );
             ImGui::InputInt( "##move_amount", &g_move_amount, 1, 10 );
             ImGui::SameLine();
-            ImGui::TextDisabled( has_batch ? "每行数量（按各自上限截断）" : "数量（1–%d）", batch_max );
-            g_move_amount = std::max( 1, std::min( g_move_amount, amount_max ) );
+            ImGui::TextDisabled( has_batch ? "每行数量（按各自上限截断）" : "数量（1–%d）", amount_max );
+            g_move_amount = std::max( 1, std::min( g_move_amount, std::max( 1, amount_max ) ) );
 
             if( has_batch ) {
                 const std::vector<aim_move_request> requests =
@@ -681,31 +1192,118 @@ void draw()
                                static_cast<int>( requests.size() ), total, targets[g_dest_index].label );
                 if( ImGui::Button( g_move_pending ? "已提交，等待执行" : batch_label,
                                    ImVec2( -1.0f, 0.0f ) ) ) {
-                    submit_batch( requests, total, targets[g_dest_index] );
+                    queue_batch( requests, total, targets[g_dest_index] );
                 }
                 ImGui::EndDisabled();
-            } else if( active_row != nullptr ) {
+            } else if( active_movable && active_row != nullptr ) {
                 ImGui::BeginDisabled( g_move_pending );
                 char move_label[96];
                 std::snprintf( move_label, sizeof( move_label ), "移动 %d 件 → %s", g_move_amount,
                                targets[g_dest_index].label );
                 if( ImGui::Button( g_move_pending ? "已提交，等待执行" : move_label, ImVec2( -1.0f, 0.0f ) ) ) {
-                    submit_move( *active_row, g_move_amount, targets[g_dest_index] );
+                    queue_move( *active_row, g_move_amount, targets[g_dest_index] );
                 }
                 ImGui::EndDisabled();
             }
-            ImGui::TextDisabled( "容量、重量、归属与落点由 ACT_MOVE_ITEMS 判定。" );
+            ImGui::TextDisabled( "容量、重量、归属与落点由活动结算；提交后自动推进。" );
             if( g_move_pending ) {
-                ImGui::TextDisabled( "已提交：按 F10 关闭覆盖层推进时间。" );
+                ImGui::TextDisabled( "移动活动进行中，完成后面板自动恢复。" );
             }
         }
     }
     ImGui::EndChild();
 
+    // Container picker. Every target stays visible; the ones that reject the
+    // item say why, so the refusal path is explicit instead of silent.
+    if( g_open_container_popup ) {
+        ImGui::OpenPopup( "放入容器##aim" );
+        g_open_container_popup = false;
+    }
+    if( ImGui::BeginPopup( "放入容器##aim" ) ) {
+        if( ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
+            ImGui::CloseCurrentPopup();
+        }
+        const bool has_row = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() );
+        item *child = has_row ? aim_row_item( you, snap.rows[static_cast<std::size_t>( g_selected )] )
+                       : nullptr;
+        if( child == nullptr ) {
+            ImGui::TextDisabled( "物品已变化，请重新选择。" );
+        } else {
+            ImGui::Text( "把 %s 放入：", plain_name( *child ).c_str() );
+            ImGui::Separator();
+            int shown = 0;
+            for( const ui2::gear::container_target &target : ui2::gear::container_targets( you ) ) {
+                if( target.ptr == nullptr ) {
+                    continue;
+                }
+                const std::string reason = ui2::gear::container_rejection( *target.ptr, *child );
+                char label[640];
+                if( reason.empty() ) {
+                    std::snprintf( label, sizeof( label ), "%s##aimcont%zu", target.path.c_str(),
+                                   static_cast<std::size_t>( shown ) );
+                    if( ImGui::Selectable( label ) ) {
+                        g_pending = {};
+                        g_pending.kind = pending_kind::to_container;
+                        g_pending.row = snap.rows[static_cast<std::size_t>( g_selected )];
+                        g_pending.container = target.ptr;
+                        ImGui::CloseCurrentPopup();
+                    }
+                } else {
+                    std::snprintf( label, sizeof( label ), "%s（%s）##aimcont%zu",
+                                   target.path.c_str(), reason.c_str(),
+                                   static_cast<std::size_t>( shown ) );
+                    ImGui::Selectable( label, false, ImGuiSelectableFlags_Disabled );
+                }
+                ++shown;
+            }
+            if( shown == 0 ) {
+                ImGui::TextDisabled( "没有可用容器。" );
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    // Always-on confirmation for drop. The test path needs a visible cancel, and
+    // favourite/active items make an accidental drop unrecoverable.
+    if( g_open_drop_confirm ) {
+        ImGui::OpenPopup( "确认丢弃##aim" );
+        g_open_drop_confirm = false;
+    }
+    if( ImGui::BeginPopupModal( "确认丢弃##aim", nullptr, ImGuiWindowFlags_AlwaysAutoResize ) ) {
+        const int idx = g_drop_confirm_key.empty() ? -1 :
+                        find_row_index( snap, g_drop_confirm_key );
+        item *it = idx >= 0 ? aim_row_item( you, snap.rows[static_cast<std::size_t>( idx )] ) : nullptr;
+        if( it == nullptr ) {
+            ImGui::TextDisabled( "物品已变化，取消丢弃。" );
+            if( ImGui::Button( "关闭" ) ) {
+                g_drop_confirm_key.clear();
+                ImGui::CloseCurrentPopup();
+            }
+        } else {
+            ImGui::Text( "动作：丢下到脚下地面" );
+            ImGui::Text( "对象：%s", plain_name( *it ).c_str() );
+            ImGui::TextWrapped( "后果：物品将从角色身上移开并落到脚下地面；取消不会改变任何东西。" );
+            ImGui::Separator();
+            if( ImGui::Button( "确认丢下", ImVec2( 100.0f, 0.0f ) ) ) {
+                queue_item_action( pending_kind::drop,
+                                   snap.rows[static_cast<std::size_t>( idx )] );
+                g_drop_confirm_key.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if( ImGui::Button( "取消", ImVec2( 80.0f, 0.0f ) ) ||
+                ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
+                g_drop_confirm_key.clear();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+
     ImGui::Separator();
     ImGui::TextDisabled( "%s", g_status.c_str() );
     ImGui::SameLine();
-    ImGui::TextDisabled( "｜数据源：Character::inv（其余操作仍走旧 AIM）" );
+    ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品仍走旧 AIM）" );
 
     ImGui::End();
 
@@ -718,7 +1316,7 @@ void draw()
     bool ground_open = true;
     if( ImGui::Begin( "地面物品##aim_ground", &ground_open,
                       ImGuiWindowFlags_NoSavedSettings ) ) {
-        const auto &targets = aim_move_targets();
+        const auto &ground_targets = aim_move_targets();
         const tripoint_bub_ms ground = current_ground_tile();
         const tripoint_abs_ms ground_abs = bub_to_abs( ground );
         ImGui::Text( "脚下与相邻地面格（%d,%d,%d）", ground_abs.x(), ground_abs.y(), ground_abs.z() );
@@ -736,7 +1334,8 @@ void draw()
                     ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.24f, 0.52f, 0.86f, 1.0f ) );
                 }
                 char tile_label[64];
-                std::snprintf( tile_label, sizeof( tile_label ), "%s##gt%d", targets[ti].label, ti );
+                std::snprintf( tile_label, sizeof( tile_label ), "%s##gt%d",
+                               ground_targets[ti].label, ti );
                 if( ImGui::Button( tile_label, ImVec2( 72.0f, 26.0f ) ) ) {
                     g_ground_target = ti;
                     g_selected_ground = -1;
@@ -769,7 +1368,7 @@ void draw()
                     g_selected_ground = idx;
                     if( ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
                         aim_ground_request request{ idx, it->typeId(), amount };
-                        submit_pickup( request );
+                        queue_pickup( request );
                     }
                 }
                 if( ImGui::BeginDragDropSource() ) {
@@ -790,7 +1389,7 @@ void draw()
                     ImGui::BeginDisabled( g_pickup_pending );
                     if( ImGui::MenuItem( "拾取到背包" ) ) {
                         aim_ground_request request{ idx, it->typeId(), amount };
-                        submit_pickup( request );
+                        queue_pickup( request );
                     }
                     ImGui::EndDisabled();
                     ImGui::EndPopup();
@@ -811,7 +1410,7 @@ void draw()
                 if( idx == g_selected_ground && it != nullptr ) {
                     const int amount = ground_pickup_amount( *it );
                     aim_ground_request request{ idx, it->typeId(), amount };
-                    submit_pickup( request );
+                    queue_pickup( request );
                     break;
                 }
                 ++idx;
@@ -825,8 +1424,12 @@ void draw()
                                  g_selected < static_cast<int>( snap.rows.size() );
             if( has_row ) {
                 const aim_row &dropped = snap.rows[static_cast<std::size_t>( g_selected )];
-                const int amount = std::max( 1, std::min( g_move_amount, dropped.count ) );
-                submit_move( dropped, amount, targets[g_ground_target] );
+                if( dropped.source != aim_row_source::backpack ) {
+                    g_status = "穿戴/持握中的物品不能直接移动；先用行内脱下/收起。";
+                } else {
+                    const int amount = std::max( 1, std::min( g_move_amount, dropped.count ) );
+                    queue_move( dropped, amount, ground_targets[g_ground_target] );
+                }
             } else {
                 g_status = "先在左侧选中一件背包物品";
             }
@@ -838,18 +1441,22 @@ void draw()
                 const int idx = find_row_index( snap, key );
                 if( idx >= 0 ) {
                     const aim_row &dropped = snap.rows[static_cast<std::size_t>( idx )];
-                    const int amount = g_selected == idx ?
-                                       std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
-                    submit_move( dropped, amount, targets[g_ground_target] );
+                    if( dropped.source != aim_row_source::backpack ) {
+                        g_status = "穿戴/持握中的物品不能直接移动。";
+                    } else {
+                        const int amount = g_selected == idx ?
+                                           std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
+                        queue_move( dropped, amount, ground_targets[g_ground_target] );
+                    }
                 } else {
                     g_status = "拖放来源已失效，请重新选择";
                 }
             }
             ImGui::EndDragDropTarget();
         }
-        ImGui::TextDisabled( "容量、重量与耗时由 ACT_PICKUP / ACT_MOVE_ITEMS 判定。" );
+        ImGui::TextDisabled( "容量、重量与耗时由 ACT_PICKUP / ACT_MOVE_ITEMS 判定；提交后自动推进。" );
         if( g_pickup_pending || g_move_pending ) {
-            ImGui::TextDisabled( "已提交：按 F10 关闭覆盖层推进时间。" );
+            ImGui::TextDisabled( "活动进行中，完成后面板自动恢复。" );
         }
     }
     ImGui::End();

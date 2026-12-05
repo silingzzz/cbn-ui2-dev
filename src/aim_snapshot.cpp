@@ -27,6 +27,33 @@ auto lower_ascii( const std::string &text ) -> std::string
     return out;
 }
 
+struct row_options {
+    const item *first = nullptr;
+    aim_row_source source = aim_row_source::backpack;
+    int stack_index = -1;
+    int source_index = -1;
+    int count = 0;
+    units::mass weight = 0_gram;
+    units::volume volume = 0_ml;
+};
+
+auto make_row( const row_options &opts ) -> aim_row
+{
+    aim_row row;
+    row.name = opts.first->tname();
+    row.category_id = opts.first->get_category_id();
+    row.category_name = opts.first->get_category().name();
+    row.type_id = opts.first->typeId();
+    row.source = opts.source;
+    row.stack_index = opts.stack_index;
+    row.source_index = opts.source_index;
+    row.by_charges = opts.first->count_by_charges();
+    row.count = opts.count;
+    row.weight = opts.weight;
+    row.volume = opts.volume;
+    return row;
+}
+
 } // namespace
 
 aim_snapshot build_aim_snapshot( Character &who )
@@ -34,9 +61,40 @@ aim_snapshot build_aim_snapshot( Character &who )
     aim_snapshot snap;
     snap.build_id = ++g_build_counter;
 
+    // Wielded and worn items are listed first so the panel can offer the
+    // take-off / drop / use actions inline. They are never movable to the map
+    // until the player takes them off; the UI enforces that.
+    const std::vector<item *> wielded = who.wielded_items();
+    for( std::size_t i = 0; i < wielded.size(); ++i ) {
+        const item *it = wielded[i];
+        if( it == nullptr ) {
+            continue;
+        }
+        snap.rows.push_back( make_row( { .first = it,
+                                         .source = aim_row_source::wielded,
+                                         .source_index = static_cast<int>( i ),
+                                         .count = std::max( 1, it->count() ),
+                                         .weight = it->weight(),
+                                         .volume = it->volume() } ) );
+    }
+
+    const std::vector<item *> &worn = who.worn.as_vector();
+    for( std::size_t i = 0; i < worn.size(); ++i ) {
+        const item *it = worn[i];
+        if( it == nullptr ) {
+            continue;
+        }
+        snap.rows.push_back( make_row( { .first = it,
+                                         .source = aim_row_source::worn,
+                                         .source_index = static_cast<int>( i ),
+                                         .count = std::max( 1, it->count() ),
+                                         .weight = it->weight(),
+                                         .volume = it->volume() } ) );
+    }
+
     const location_inventory &inv = who.get_inv();
     const int stacks = static_cast<int>( inv.size() );
-    snap.rows.reserve( static_cast<std::size_t>( stacks ) );
+    snap.rows.reserve( snap.rows.size() + static_cast<std::size_t>( stacks ) );
 
     for( int i = 0; i < stacks; ++i ) {
         const std::vector<item *> &stack = inv.const_stack( i );
@@ -44,14 +102,6 @@ aim_snapshot build_aim_snapshot( Character &who )
             continue;
         }
         const item &first = *stack.front();
-
-        aim_row row;
-        row.name = first.tname();
-        row.category_id = first.get_category_id();
-        row.category_name = first.get_category().name();
-        row.type_id = first.typeId();
-        row.stack_index = i;
-        row.by_charges = first.count_by_charges();
 
         units::mass weight = 0_gram;
         units::volume volume = 0_ml;
@@ -62,20 +112,60 @@ aim_snapshot build_aim_snapshot( Character &who )
             weight += it->weight();
             volume += it->volume();
         }
-        row.weight = weight;
-        row.volume = volume;
-        row.count = row.by_charges ? first.charges : static_cast<int>( stack.size() );
-
-        if( row.count <= 0 ) {
+        const int count = first.count_by_charges() ? first.charges :
+                          static_cast<int>( stack.size() );
+        if( count <= 0 ) {
             continue;
         }
 
+        snap.rows.push_back( make_row( { .first = &first,
+                                         .source = aim_row_source::backpack,
+                                         .stack_index = i,
+                                         .count = count,
+                                         .weight = weight,
+                                         .volume = volume } ) );
+
+        // The panel's advertised load stays backpack-only.
         snap.total_weight += weight;
         snap.total_volume += volume;
-        snap.rows.push_back( row );
     }
 
     return snap;
+}
+
+auto aim_row_item( Character &who, const aim_row &row ) -> item *
+{
+    switch( row.source ) {
+        case aim_row_source::backpack: {
+            const location_inventory &inv = who.get_inv();
+            if( row.stack_index < 0 || row.stack_index >= static_cast<int>( inv.size() ) ) {
+                return nullptr;
+            }
+            const std::vector<item *> &stack = inv.const_stack( row.stack_index );
+            if( stack.empty() || stack.front() == nullptr ||
+                stack.front()->typeId() != row.type_id ) {
+                return nullptr;
+            }
+            return stack.front();
+        }
+        case aim_row_source::worn: {
+            const std::vector<item *> &worn = who.worn.as_vector();
+            if( row.source_index < 0 || row.source_index >= static_cast<int>( worn.size() ) ) {
+                return nullptr;
+            }
+            item *it = worn[static_cast<std::size_t>( row.source_index )];
+            return it != nullptr && it->typeId() == row.type_id ? it : nullptr;
+        }
+        case aim_row_source::wielded: {
+            const std::vector<item *> wielded = who.wielded_items();
+            if( row.source_index < 0 || row.source_index >= static_cast<int>( wielded.size() ) ) {
+                return nullptr;
+            }
+            item *it = wielded[static_cast<std::size_t>( row.source_index )];
+            return it != nullptr && it->typeId() == row.type_id ? it : nullptr;
+        }
+    }
+    return nullptr;
 }
 
 auto aim_row_matches( const aim_row &row, const std::string &needle ) -> bool

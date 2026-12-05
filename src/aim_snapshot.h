@@ -10,8 +10,17 @@
 #include "units.h"
 
 class Character;
+class item;
 
-/// PR-2A AIM-1: read-only snapshot of the player's backpack.
+/// Where a row's item currently lives. Backpack rows can be moved to the map;
+/// worn/wielded rows are shown so `i` can offer take-off/use/drop inline.
+enum class aim_row_source : std::uint8_t {
+    backpack,
+    worn,
+    wielded,
+};
+
+/// PR-2A AIM-1: read-only snapshot of the player's carried items.
 ///
 /// This layer deliberately holds NO item pointers: the game reallocates item
 /// containers freely, so a snapshot only keeps lightweight display fields. The
@@ -22,7 +31,9 @@ struct aim_row {
     std::string category_id;   ///< item::get_category_id()
     std::string category_name; ///< item::get_category().name()
     itype_id type_id;          ///< stable to the *type* level, not per instance
+    aim_row_source source = aim_row_source::backpack;
     int stack_index = 0;       ///< position of the stack inside Character::inv
+    int source_index = -1;     ///< position inside worn/wielded for non-backpack
     int count = 0;             ///< items in the stack, or charges for charge items
     bool by_charges = false;
     units::mass weight = 0_gram;   ///< summed over the whole stack
@@ -38,9 +49,13 @@ struct aim_snapshot {
     std::uint64_t build_id = 0;
 };
 
-/// Build the snapshot from the real backpack only (Character::inv).
-/// Worn, wielded, ground and vehicle items are intentionally out of scope.
+/// Build the snapshot from the character's backpack, worn and wielded items.
+/// Total weight/volume stay backpack-only so the panel keeps its original
+/// "carried load" meaning.
 aim_snapshot build_aim_snapshot( Character &who );
+
+/// Resolve a row back to its live item. Returns null when the row is stale.
+auto aim_row_item( Character &who, const aim_row &row ) -> item *;
 
 /// Case-insensitive substring match on the display name. UTF-8 bytes that are
 /// not ASCII are passed through untouched, so CJK still matches exactly.

@@ -22,6 +22,7 @@ namespace ui2
 void reset_session()
 {
     ui2::shell::reset_session();
+    ui2::aim::reset_session();
     ui2::gear::reset_session();
     ui2::slash::reset_session();
     ui2::craft::reset_session();

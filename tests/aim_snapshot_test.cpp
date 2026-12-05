@@ -173,6 +173,30 @@ TEST_CASE( "aim snapshot rebuild notices inventory changes", "[aim][snapshot]" )
     CHECK( after.build_id > before.build_id );
 }
 
+TEST_CASE( "aim snapshot includes worn rows and resolves them back", "[aim][snapshot]" )
+{
+    clear_avatar();
+    avatar &dummy = get_avatar();
+    REQUIRE_FALSE( dummy.wear_item( item::spawn( "jeans" ), false ) );
+    add_items( dummy, "bandages", 1 );
+
+    const aim_snapshot snap = build_aim_snapshot( dummy );
+    const aim_row *worn_row = nullptr;
+    for( const aim_row &row : snap.rows ) {
+        if( row.source == aim_row_source::worn && row.type_id.str() == "jeans" ) {
+            worn_row = &row;
+            break;
+        }
+    }
+    REQUIRE( worn_row != nullptr );
+    // Worn rows are not backpack stacks, so they carry no movable stack slot.
+    CHECK( worn_row->stack_index == -1 );
+    CHECK( worn_row->source_index >= 0 );
+    item *live = aim_row_item( dummy, *worn_row );
+    REQUIRE( live != nullptr );
+    CHECK( live->typeId() == worn_row->type_id );
+}
+
 TEST_CASE( "aim selection recovers safely when the item disappears", "[aim][snapshot]" )
 {
     clear_avatar();

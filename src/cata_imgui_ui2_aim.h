@@ -24,6 +24,13 @@ bool has_deferred_action();
 /// Run the queued legacy inventory fallback from game::handle_action().
 bool take_deferred_action();
 
+/// Restore the overlay once a submitted activity finished (the overlay is
+/// hidden while the map shows the activity progress bar).
+auto poll_activity_hold() -> bool;
+
+/// Clear queued actions and the selection across saves/new games.
+void reset_session();
+
 } // namespace aim
 } // namespace ui2
 
