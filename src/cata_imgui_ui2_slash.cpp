@@ -82,6 +82,10 @@ auto source_from_saved_area( int area ) -> slash_source
             return { slash_source_kind::ground, tripoint_rel_ms::north() };
         case AIM_NORTHEAST:
             return { slash_source_kind::ground, tripoint_rel_ms::north_east() };
+        case AIM_ALL:
+            return { slash_source_kind::all_around, tripoint_rel_ms::zero() };
+        case AIM_DRAGGED:
+            return { slash_source_kind::dragged_vehicle, tripoint_rel_ms::zero() };
         default:
             return { slash_source_kind::inventory, tripoint_rel_ms::zero() };
     }
@@ -92,7 +96,17 @@ auto same_source( const slash_source &a, const slash_source &b ) -> bool
     if( a.kind != b.kind ) {
         return false;
     }
-    return a.kind == slash_source_kind::inventory || a.offset == b.offset;
+    switch( a.kind ) {
+        case slash_source_kind::inventory:
+        case slash_source_kind::all_around:
+        case slash_source_kind::dragged_vehicle:
+            // These kinds ignore the retained per-pane offset.
+            return true;
+        case slash_source_kind::ground:
+        case slash_source_kind::vehicle:
+            return a.offset == b.offset;
+    }
+    return false;
 }
 
 void reset_panes()
@@ -188,6 +202,23 @@ auto checked_totals( const pane_state &pane, const slash_snapshot &snap, units::
     return rows;
 }
 
+auto source_kind_label( slash_source_kind kind ) -> const char *
+{
+    switch( kind ) {
+        case slash_source_kind::inventory:
+            return "背包";
+        case slash_source_kind::ground:
+            return "地面";
+        case slash_source_kind::vehicle:
+            return "载具货舱";
+        case slash_source_kind::all_around:
+            return "全部周围";
+        case slash_source_kind::dragged_vehicle:
+            return "Grabbed Vehicle（GR）";
+    }
+    return "未知";
+}
+
 auto pane_source_label( const slash_source &source ) -> std::string
 {
     switch( source.kind ) {
@@ -199,6 +230,10 @@ auto pane_source_label( const slash_source &source ) -> std::string
         case slash_source_kind::vehicle:
             return std::string( "载具货舱 · " ) +
                    aim_move_targets()[offset_index_of( source.offset )].label;
+        case slash_source_kind::all_around:
+            return "全部周围（9 格）";
+        case slash_source_kind::dragged_vehicle:
+            return "Grabbed Vehicle（GR）";
     }
     return "未知";
 }
@@ -238,25 +273,26 @@ void draw_pane( int index, const slash_snapshot &snap )
         // ---- source selector -------------------------------------------------
         ImGui::TextColored( ImVec4( 0.55f, 0.82f, 1.0f, 1.0f ), "%s", index == 0 ? "左栏" : "右栏" );
         ImGui::SameLine();
-        ImGui::SetNextItemWidth( 110.0f );
-        const char *kind_label = pane.source.kind == slash_source_kind::inventory ? "背包" :
-                                 pane.source.kind == slash_source_kind::ground ? "地面" : "载具货舱";
+        ImGui::SetNextItemWidth( 260.0f );
+        const char *kind_label = source_kind_label( pane.source.kind );
         if( ImGui::BeginCombo( "##source_kind", kind_label ) ) {
-            if( ImGui::Selectable( "背包", pane.source.kind == slash_source_kind::inventory ) ) {
-                pane.source.kind = slash_source_kind::inventory;
-                pane.checked.clear();
-            }
-            if( ImGui::Selectable( "地面", pane.source.kind == slash_source_kind::ground ) ) {
-                pane.source.kind = slash_source_kind::ground;
-                pane.checked.clear();
-            }
-            if( ImGui::Selectable( "载具货舱", pane.source.kind == slash_source_kind::vehicle ) ) {
-                pane.source.kind = slash_source_kind::vehicle;
-                pane.checked.clear();
+            const std::pair<slash_source_kind, const char *> kinds[] = {
+                { slash_source_kind::inventory, "背包" },
+                { slash_source_kind::ground, "地面" },
+                { slash_source_kind::vehicle, "载具货舱" },
+                { slash_source_kind::all_around, "全部周围" },
+                { slash_source_kind::dragged_vehicle, "Grabbed Vehicle（GR）" },
+            };
+            for( const auto &[kind, label] : kinds ) {
+                if( ImGui::Selectable( label, pane.source.kind == kind ) ) {
+                    pane.source.kind = kind;
+                    pane.checked.clear();
+                }
             }
             ImGui::EndCombo();
         }
-        if( pane.source.kind != slash_source_kind::inventory ) {
+        if( pane.source.kind == slash_source_kind::ground ||
+            pane.source.kind == slash_source_kind::vehicle ) {
             ImGui::SameLine();
             ImGui::SetNextItemWidth( 82.0f );
             const int offset_index = offset_index_of( pane.source.offset );
@@ -338,6 +374,10 @@ void draw_pane( int index, const slash_snapshot &snap )
                                    to_l( row.volume ) );
                     if( ImGui::Selectable( label, checked ) ) {
                         toggle_checked( pane, key );
+                    }
+                    if( !row.origin_label.empty() ) {
+                        ImGui::SameLine( 0.0f, 8.0f );
+                        ImGui::TextDisabled( "[%s]", row.origin_label.c_str() );
                     }
                     ImGui::PopID();
                 }
