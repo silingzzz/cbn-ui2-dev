@@ -970,6 +970,36 @@ TEST_CASE( "aim nav keys are queued only while the panel is open", "[aim][ui]" )
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim nav maps arrow and numpad keys to the same movement", "[aim][ui]" )
+{
+    using ui2::aim::aim_nav_action;
+    // Physical aliases: arrows and the game's numpad movement keys.
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_DOWN ) == aim_nav_action::down );
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_KP_2 ) == aim_nav_action::down );
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_UP ) == aim_nav_action::up );
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_KP_8 ) == aim_nav_action::up );
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_PAGEDOWN ) == aim_nav_action::page_down );
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_KP_3 ) == aim_nav_action::page_down );
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_PAGEUP ) == aim_nav_action::page_up );
+    CHECK( ui2::aim::aim_nav_action_for_key( SDLK_KP_9 ) == aim_nav_action::page_up );
+
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    CHECK( ui2::aim::handle_key( SDLK_DOWN, false ) );
+    CHECK( ui2::aim::take_nav_request().delta == 1 );
+    CHECK( ui2::aim::handle_key( SDLK_KP_2, false ) );
+    CHECK( ui2::aim::take_nav_request().delta == 1 );
+    CHECK( ui2::aim::handle_key( SDLK_UP, false ) );
+    CHECK( ui2::aim::take_nav_request().delta == -1 );
+    CHECK( ui2::aim::handle_key( SDLK_KP_8, false ) );
+    CHECK( ui2::aim::take_nav_request().delta == -1 );
+    CHECK( ui2::aim::handle_key( SDLK_KP_3, false ) );
+    CHECK( ui2::aim::take_nav_request().delta == 10 );
+    CHECK( ui2::aim::handle_key( SDLK_KP_9, false ) );
+    CHECK( ui2::aim::take_nav_request().delta == -10 );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "ui2 shell hotkey opens the item panel and respects text input", "[aim][ui]" )
 {
     ui2::shell::close_all();

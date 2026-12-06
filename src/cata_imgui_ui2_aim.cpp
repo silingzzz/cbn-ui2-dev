@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "character.h"
 #include "examine_item_menu.h"
 #include "game_inventory.h"
+#include "input.h"
 #include "inventory.h"
 #include "item.h"
 #include "map/map.h"
@@ -684,6 +686,107 @@ namespace ui2
 namespace aim
 {
 
+namespace
+{
+
+/// Translate the SDL keycodes the game's input layer knows into the keyboard
+/// codes stored in input_event. Printable ASCII maps to itself (see
+/// input_manager::init_keycode_mapping()), named keys follow sdl_keysym_to_curses()
+/// and the numpad follows sdltiles.cpp's SDL_EVENT_KEY_DOWN handler.
+auto sdl_key_to_input_key( int sdl_key ) -> int
+{
+    // SDL orders SDLK_KP_1 .. SDLK_KP_9 then SDLK_KP_0; the game's NUMPAD_1 .. 0
+    // use the same order, which is what sdltiles.cpp relies on.
+    if( sdl_key >= SDLK_KP_1 && sdl_key <= SDLK_KP_0 ) {
+        return sdl_key - SDLK_KP_1 + NUMPAD_1;
+    }
+    switch( sdl_key ) {
+        case SDLK_UP:
+            return KEY_UP;
+        case SDLK_DOWN:
+            return KEY_DOWN;
+        case SDLK_LEFT:
+            return KEY_LEFT;
+        case SDLK_RIGHT:
+            return KEY_RIGHT;
+        case SDLK_PAGEUP:
+            return KEY_PPAGE;
+        case SDLK_PAGEDOWN:
+            return KEY_NPAGE;
+        case SDLK_HOME:
+            return KEY_HOME;
+        case SDLK_END:
+            return KEY_END;
+        default:
+            break;
+    }
+    if( sdl_key >= ' ' && sdl_key <= '~' ) {
+        return sdl_key;
+    }
+    return 0;
+}
+
+auto action_has_key( int input_key, const char *action_id ) -> bool
+{
+    // UILIST is the list-navigation context; get_input_for_action() falls back
+    // to the default context for actions this category does not override
+    // (PAGE_UP/PAGE_DOWN live in the default context).
+    const std::vector<input_event> &events =
+        inp_mngr.get_input_for_action( action_id, "UILIST" );
+    return std::ranges::any_of( events, [input_key]( const input_event &event ) {
+        return event.type == input_event_t::keyboard && event.modifiers.empty() &&
+               event.get_first_input() == input_key;
+    } );
+}
+
+} // namespace
+
+auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action
+{
+    // The numpad is bound to movement in keybindings.json. Accept the physical
+    // aliases directly so the panel works even before/without bindings being
+    // loaded; 9/3 are the numpad PageUp/PageDown equivalents used by the
+    // acceptance harness. 4/6 have no vertical meaning here, but they still go
+    // through the binding lookup below when a user rebinds UP/DOWN to them.
+    switch( sdl_key ) {
+        case SDLK_UP:
+        case SDLK_KP_8:
+            return aim_nav_action::up;
+        case SDLK_DOWN:
+        case SDLK_KP_2:
+            return aim_nav_action::down;
+        case SDLK_PAGEUP:
+        case SDLK_KP_9:
+            return aim_nav_action::page_up;
+        case SDLK_PAGEDOWN:
+        case SDLK_KP_3:
+            return aim_nav_action::page_down;
+        case SDLK_HOME:
+            return aim_nav_action::home;
+        case SDLK_END:
+            return aim_nav_action::end;
+        default:
+            break;
+    }
+
+    const int input_key = sdl_key_to_input_key( sdl_key );
+    if( input_key != 0 ) {
+        if( action_has_key( input_key, "UP" ) ) {
+            return aim_nav_action::up;
+        }
+        if( action_has_key( input_key, "DOWN" ) ) {
+            return aim_nav_action::down;
+        }
+        if( action_has_key( input_key, "PAGE_UP" ) ) {
+            return aim_nav_action::page_up;
+        }
+        if( action_has_key( input_key, "PAGE_DOWN" ) ) {
+            return aim_nav_action::page_down;
+        }
+    }
+    return aim_nav_action::none;
+}
+
 auto is_open() -> bool
 {
     return g_open;
@@ -725,25 +828,26 @@ auto handle_key( int sdl_key, bool text_input ) -> bool
         ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
         return false;
     }
-    switch( sdl_key ) {
-        case SDLK_DOWN:
+    switch( aim_nav_action_for_key( sdl_key ) ) {
+        case aim_nav_action::down:
             ++g_nav_request.delta;
             return true;
-        case SDLK_UP:
+        case aim_nav_action::up:
             --g_nav_request.delta;
             return true;
-        case SDLK_PAGEDOWN:
+        case aim_nav_action::page_down:
             g_nav_request.delta += 10;
             return true;
-        case SDLK_PAGEUP:
+        case aim_nav_action::page_up:
             g_nav_request.delta -= 10;
             return true;
-        case SDLK_HOME:
+        case aim_nav_action::home:
             g_nav_request.to_home = true;
             return true;
-        case SDLK_END:
+        case aim_nav_action::end:
             g_nav_request.to_end = true;
             return true;
+        case aim_nav_action::none:
         default:
             return false;
     }
@@ -1280,7 +1384,10 @@ void draw()
     };
 
     const float list_width = 520.0f;
-    if( ImGui::BeginChild( "aim_list", ImVec2( list_width, 0.0f ), true ) ) {
+    // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
+    // and reach the rows instead of stopping at the child window boundary.
+    if( ImGui::BeginChild( "aim_list", ImVec2( list_width, 0.0f ),
+                           ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened ) ) {
         if( ImGui::Button( "把地面物品拖到这里放入背包（或点击拾取选中）",
                            ImVec2( -1.0f, 30.0f ) ) ) {
             map &here = get_map();

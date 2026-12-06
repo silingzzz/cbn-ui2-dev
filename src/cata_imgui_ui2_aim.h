@@ -76,10 +76,26 @@ struct aim_nav_request {
     auto is_empty() const -> bool { return delta == 0 && !to_home && !to_end; }
 };
 
+/// One list movement a raw SDL keycode can request.
+enum class aim_nav_action : int {
+    none,
+    up,
+    down,
+    page_up,
+    page_down,
+    home,
+    end
+};
+
+/// Resolve a raw SDL keycode to a list action. Arrows and the numpad equivalents
+/// are always accepted; any other key is resolved through the game's UILIST
+/// UP/DOWN/PAGE_UP/PAGE_DOWN bindings, so a rebind keeps working.
+auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action;
+
 /// Queue one navigation key for the AIM list. Up/Down/PageUp/PageDown/Home/End
-/// are consumed so they can never reach the paused game as movement. Returns
-/// false (and queues nothing) when the panel is closed, a text field owns the
-/// key, or an ImGui popup is open.
+/// and their numpad equivalents are consumed so they can never reach the paused
+/// game as movement. Returns false (and queues nothing) when the panel is
+/// closed, a text field owns the key, or an ImGui popup is open.
 auto handle_key( int sdl_key, bool text_input ) -> bool;
 
 /// Consume the accumulated navigation request. draw() calls this once per
