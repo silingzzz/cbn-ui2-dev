@@ -49,10 +49,14 @@ bool g_redraw_pending = false;
 bool g_clear_text_focus = false;
 SDL_Window *g_window = nullptr;
 SDL_Renderer *g_renderer = nullptr;
-// Text input is enabled only while an ImGui widget actually wants text. SDL's
-// global text-input mode activates the OS IME on Windows; leaving it on for
-// button-only overlays makes the IME swallow letters after the overlay closes,
-// killing game keys until the window is refocused.
+// Text input is enabled only while the game (or an ImGui text widget) actually
+// wants text. SDL's global text-input mode activates the OS IME on Windows;
+// keeping it on while a button-only ImGui overlay is focused makes the IME
+// swallow letters. The reverse matters just as much: the game translates
+// ordinary letters through SDL_EVENT_TEXT_INPUT (its KEY_DOWN path only knows
+// named keys), so leaving text input stopped after the overlay closes kills
+// every letter key on the map. sync_text_input() therefore describes whether
+// SDL text input should currently be active, not merely "the overlay wants it".
 bool g_text_input_active = false;
 
 static void sync_text_input( bool want_text )
@@ -232,6 +236,32 @@ void trace_maybe_log()
     g_trace.lag_n = 0;
 }
 
+// Per-key line, written immediately. The aggregate IMGUI_TRACE snapshot only
+// proves that *some* key reached the overlay; this one names the key and the
+// route it took, which is what separates "never arrived" from "arrived but was
+// swallowed by the wrong layer".
+void trace_key( const SDL_Event &ev, const char *route )
+{
+    if( !trace_on() ) {
+        return;
+    }
+    const char *const trace_path = SDL_getenv( "CBN_IMGUI_TRACE" );
+    const char *const path = ( trace_path != nullptr && trace_path[0] != '\0' &&
+                               std::string( trace_path ) != "1" ) ? trace_path : "imgui_trace.log";
+    const char *const name = SDL_GetKeyName( ev.key.key );
+    if( FILE *const f = std::fopen( path, "a" ) ) {
+        std::fprintf( f,
+                      "IMGUI_KEY t=%llu key=%s sym=%d sc=%d rep=%d mod=%d open=%d aim=%d text=%d popup=%d route=%s\n",
+                      static_cast<unsigned long long>( SDL_GetTicks() ), name != nullptr ? name : "?",
+                      static_cast<int>( ev.key.key ), static_cast<int>( ev.key.scancode ),
+                      ev.key.repeat ? 1 : 0, static_cast<int>( ev.key.mod ), g_open ? 1 : 0,
+                      ui2::aim::is_open() ? 1 : 0, ImGui::GetIO().WantTextInput ? 1 : 0,
+                      ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                          ImGuiPopupFlags_AnyPopupLevel ) ? 1 : 0, route );
+        std::fclose( f );
+    }
+}
+
 // Keyboard ownership, indexed by SDL scancode. Latching the owner at KEYDOWN is
 // what keeps DOWN/UP consistent: re-querying WantCaptureKeyboard on release
 // would misroute a key when focus or the overlay state changed while it was
@@ -355,7 +385,9 @@ void toggle()
         ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
-        sync_text_input( false );
+        // The map is visible again and its game loop needs SDL text input for
+        // ordinary letters; the overlay had switched it off on the way in.
+        sync_text_input( true );
         g_redraw_pending = true;
         g_mouse_passthrough = false;
         // A focused text widget would otherwise keep eating keystrokes after the
@@ -542,6 +574,7 @@ auto process_event( const SDL_Event &event ) -> bool
         // While a legacy popup owns input, F10 must not pull the overlay back
         // over it.
         if( g_legacy_popup_depth > 0 ) {
+            trace_key( event, "f10_legacy_blocked" );
             return true;
         }
         // F10 toggles the overlay and belongs to it for this press (including
@@ -550,6 +583,7 @@ auto process_event( const SDL_Event &event ) -> bool
             toggle();
         }
         key_owner_table[key_slot( event.key.scancode )] = KEY_OWNER_IMGUI;
+        trace_key( event, "f10_toggle" );
         return true;
     }
 
@@ -569,6 +603,7 @@ auto process_event( const SDL_Event &event ) -> bool
                 if( trace_on() ) {
                     ++g_trace.key_ui;
                 }
+                trace_key( event, "world_hotkey" );
                 return true;
             }
             // The shell bar is part of the modal overlay, so the game's direct
@@ -582,6 +617,21 @@ auto process_event( const SDL_Event &event ) -> bool
                 if( trace_on() ) {
                     ++g_trace.key_ui;
                 }
+                trace_key( event, "shell_hotkey" );
+                return true;
+            }
+            // Arrow/Page keys drive the AIM list from the event layer, not from
+            // a poll inside draw(): a synthetic press that is released before
+            // the next 30 Hz overlay frame would otherwise never register. They
+            // are consumed here so the paused game can never read them as
+            // movement.
+            if( g_open && ui2::aim::handle_key( static_cast<int>( event.key.key ),
+                                                io.WantTextInput ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, "aim_nav" );
                 return true;
             }
             // The UI 2.0 overlay is modal: while it is open, the game must not
@@ -593,6 +643,7 @@ auto process_event( const SDL_Event &event ) -> bool
             if( trace_on() && captured ) {
                 ++g_trace.key_ui;
             }
+            trace_key( event, captured ? "overlay_capture" : "game_passthrough" );
             return captured;
         }
         case SDL_EVENT_KEY_UP: {
@@ -608,6 +659,15 @@ auto process_event( const SDL_Event &event ) -> bool
         case SDL_EVENT_TEXT_EDITING:
             // Text entry is governed by WantTextInput, which is narrower than
             // WantCaptureKeyboard (a focused button wants keys, not characters).
+            // Ordinary letters reach the game through this path, so trace it
+            // too: an `i` that shows no KEY_DOWN must still be identifiable.
+            if( trace_on() && event.type == SDL_EVENT_TEXT_INPUT ) {
+                char note[128];
+                std::snprintf( note, sizeof( note ), "text_input text=%s open=%d aim=%d text_wanted=%d",
+                               event.text.text, g_open ? 1 : 0, ui2::aim::is_open() ? 1 : 0,
+                               io.WantTextInput ? 1 : 0 );
+                trace_note( note );
+            }
             return g_open && io.WantTextInput;
         default:
             break;
@@ -658,7 +718,8 @@ void begin_legacy_popup()
         g_open = false;
         g_redraw_pending = true;
         g_clear_text_focus = true;
-        sync_text_input( false );
+        // The legacy popup is the game's own input loop: it needs letters.
+        sync_text_input( true );
         forget_key_ownership();
     }
 }
@@ -724,10 +785,10 @@ auto render( SDL_Renderer *renderer ) -> void
     g_popup_open_at_frame_start = ImGui::IsPopupOpen(
         "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
     ImGui::NewFrame();
-    // Keep SDL text input in step with the focused ImGui widget. This runs
-    // before the panels draw, so a newly focused search box takes effect on the
-    // next frame; releasing it immediately restores normal game key handling.
-    sync_text_input( g_open && ImGui::GetIO().WantTextInput );
+    // Keep SDL text input in step with whoever currently owns the keyboard:
+    // the game whenever the overlay is hidden, an ImGui text widget while one
+    // is focused, and neither while a button-only overlay owns the keys.
+    sync_text_input( !g_open || ImGui::GetIO().WantTextInput );
     trace_frame();
     if( g_clear_text_focus ) {
         // Drop any focused widget so a closed overlay stops consuming keys.
@@ -802,6 +863,21 @@ auto want_capture_keyboard() -> bool
 auto popup_open_at_frame_start() -> bool
 {
     return g_popup_open_at_frame_start;
+}
+
+void trace_note( const char *note )
+{
+    if( !trace_on() || note == nullptr ) {
+        return;
+    }
+    const char *const trace_path = SDL_getenv( "CBN_IMGUI_TRACE" );
+    const char *const path = ( trace_path != nullptr && trace_path[0] != '\0' &&
+                               std::string( trace_path ) != "1" ) ? trace_path : "imgui_trace.log";
+    if( FILE *const f = std::fopen( path, "a" ) ) {
+        std::fprintf( f, "IMGUI_NOTE t=%llu %s\n",
+                      static_cast<unsigned long long>( SDL_GetTicks() ), note );
+        std::fclose( f );
+    }
 }
 
 void trace_game_mouse( int kind )

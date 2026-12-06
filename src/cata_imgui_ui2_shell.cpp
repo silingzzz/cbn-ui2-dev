@@ -201,16 +201,21 @@ auto handle_hotkey( int sdl_key, bool text_input ) -> bool
     if( text_input ) {
         return false;
     }
+    // A dropdown/menu owns the key next. An *active widget* must not block the
+    // hotkey: after a panel closes the shell may still have an active id, and
+    // that used to make `i` a silent no-op.
     if( ImGui::GetCurrentContext() != nullptr &&
-        ( ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ||
-          ImGui::IsAnyItemActive() ) ) {
+        ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
         return false;
     }
     switch( sdl_key ) {
         case 'i':
+        case 'I':
             // Same panel as the game's ACTION_INVENTORY binding. While the
             // overlay is open the game never receives that action, so the
-            // shell has to open the direct panel itself.
+            // shell has to open the direct panel itself. Accept the shifted
+            // keysym too because SDL reports 'I' when CapsLock/shift is active.
+            cata_imgui::trace_note( "shell_hotkey i open_aim" );
             open( panel::aim );
             return true;
         default:
@@ -238,6 +243,8 @@ void open( panel target )
 
 void open_standalone( panel target )
 {
+    cata_imgui::trace_note( target == panel::aim ? "shell_open_standalone aim" :
+                            "shell_open_standalone other" );
     open( target );
     if( !cata_imgui::is_open() ) {
         cata_imgui::toggle();

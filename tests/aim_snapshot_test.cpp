@@ -240,6 +240,8 @@ TEST_CASE( "aim selection recovers safely when the item disappears", "[aim][snap
 
 #if defined( TILES )
 
+#include <SDL3/SDL_keycode.h>
+
 // Action-path tests for the deferred inline actions. They all use the same
 // queue/apply entry points as the buttons, and assert on live item counts and
 // positions rather than on status text alone.
@@ -941,6 +943,33 @@ TEST_CASE( "aim keyboard cursor clamps at the list edges", "[aim][ui]" )
     CHECK( aim_clamp_cursor( 0, 0, -1 ) == -1 );
 }
 
+TEST_CASE( "aim nav keys are queued only while the panel is open", "[aim][ui]" )
+{
+    ui2::aim::reset_session();
+    // Closed panel: the key belongs to the game / other UI.
+    CHECK_FALSE( ui2::aim::handle_key( SDLK_DOWN, false ) );
+    CHECK( ui2::aim::take_nav_request().is_empty() );
+
+    ui2::aim::set_open( true );
+    CHECK( ui2::aim::handle_key( SDLK_DOWN, false ) );
+    CHECK( ui2::aim::handle_key( SDLK_DOWN, false ) );
+    CHECK( ui2::aim::handle_key( SDLK_PAGEDOWN, false ) );
+    // A focused text field owns the key, so no movement is queued for it.
+    CHECK_FALSE( ui2::aim::handle_key( SDLK_DOWN, true ) );
+    const ui2::aim::aim_nav_request nav = ui2::aim::take_nav_request();
+    CHECK( nav.delta == 12 );
+    CHECK_FALSE( nav.to_home );
+    CHECK( ui2::aim::take_nav_request().is_empty() );
+
+    CHECK( ui2::aim::handle_key( SDLK_HOME, false ) );
+    CHECK( ui2::aim::take_nav_request().to_home );
+    CHECK( ui2::aim::handle_key( SDLK_END, false ) );
+    CHECK( ui2::aim::take_nav_request().to_end );
+    CHECK_FALSE( ui2::aim::handle_key( 'i', false ) );
+
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "ui2 shell hotkey opens the item panel and respects text input", "[aim][ui]" )
 {
     ui2::shell::close_all();
@@ -953,6 +982,12 @@ TEST_CASE( "ui2 shell hotkey opens the item panel and respects text input", "[ai
     // Otherwise `i` must reopen the panel even though the modal overlay
     // captured the key before game::handle_action saw it.
     CHECK( ui2::shell::handle_hotkey( 'i', false ) );
+    CHECK( ui2::aim::is_open() );
+
+    // SDL reports the shifted keysym when CapsLock/shift is active; it still
+    // means the inventory panel.
+    ui2::shell::close_all();
+    CHECK( ui2::shell::handle_hotkey( 'I', false ) );
     CHECK( ui2::aim::is_open() );
 
     ui2::aim::reset_session();

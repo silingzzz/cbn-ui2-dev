@@ -56,6 +56,11 @@ auto want_capture_keyboard() -> bool;
 /// close just the innermost layer.
 auto popup_open_at_frame_start() -> bool;
 
+/// Append one diagnostic line to the CBN_IMGUI_TRACE file. No-op when tracing
+/// is off. UI code uses it for per-frame decisions that the aggregate counters
+/// cannot explain (which key arrived, which path consumed it).
+void trace_note( const char *note );
+
 /// Drop all latched keyboard ownership (focus loss). Without this a key taken
 /// by the overlay before losing focus could stay "owned" and swallow its release.
 void forget_key_ownership();
