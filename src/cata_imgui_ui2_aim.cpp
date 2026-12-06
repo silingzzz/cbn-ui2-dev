@@ -42,6 +42,11 @@ namespace
 // ---------------------------------------------------------------------------
 
 bool g_open = false;
+// Set when the panel was just opened. The window must take keyboard focus on
+// the next frame, otherwise the arrow-key row navigation below (which is gated
+// on IsWindowFocused) never runs when the shell bar or another window was the
+// last focused one.
+bool g_focus_pending = false;
 char g_search[64] = "";
 std::string g_category;   // empty = all categories
 int g_selected = -1;      // index into the snapshot rows of the current frame
@@ -161,6 +166,31 @@ auto row_key( const aim_row &row ) -> std::string
 auto row_slot( const aim_row &row ) -> int
 {
     return row.source == aim_row_source::backpack ? row.stack_index : row.source_index;
+}
+
+/// Open the drop confirmation for one row. Worn/wielded items are allowed to
+/// drop (Character::drop takes care of the implicit take-off/unwield), but a
+/// blocking rule must produce a visible reason instead of a dead button.
+/// Returns false when the action cannot be offered.
+auto request_drop( const aim_row &row, item &it ) -> bool
+{
+    if( row.source == aim_row_source::worn ) {
+        const auto check = get_avatar().can_takeoff( it );
+        if( !check.success() ) {
+            g_status = check.c_str();
+            return false;
+        }
+    } else if( row.source == aim_row_source::wielded ) {
+        const auto check = get_avatar().can_unwield( it );
+        if( !check.success() ) {
+            g_status = check.c_str();
+            return false;
+        }
+    }
+    g_drop_confirm_key = row_key( row );
+    g_open_drop_confirm = true;
+    g_status = "请确认丢下 " + plain_name( it );
+    return true;
 }
 
 auto preferred_selection_source( pending_kind kind, aim_row_source fallback ) -> aim_row_source
@@ -653,10 +683,16 @@ auto is_open() -> bool
 void toggle()
 {
     g_open = !g_open;
+    if( g_open ) {
+        g_focus_pending = true;
+    }
 }
 
 void set_open( bool open )
 {
+    if( open && !g_open ) {
+        g_focus_pending = true;
+    }
     g_open = open;
     if( !open ) {
         g_pending = {};
@@ -758,6 +794,7 @@ void reset_session()
     g_open_drop_confirm = false;
     g_open_container_popup = false;
     g_scroll_to_selected = false;
+    g_focus_pending = false;
     if( g_activity_hold ) {
         g_activity_hold = false;
         cata_imgui::end_legacy_popup();
@@ -830,6 +867,13 @@ void draw()
 
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
     ImGui::SetNextWindowSize( ImVec2( 900.0f, 560.0f ), ImGuiCond_FirstUseEver );
+    if( g_focus_pending ) {
+        // Take keyboard focus when the panel appears so Up/Down/PageUp/PageDown
+        // work without first clicking the list. The shell bar is drawn first and
+        // could otherwise keep focus, which silently disabled row navigation.
+        ImGui::SetNextWindowFocus();
+        g_focus_pending = false;
+    }
     if( !ImGui::Begin( "新版 AIM（开发预览）· 背包/装备", &g_open ) ) {
         ImGui::End();
         return;
@@ -905,7 +949,7 @@ void draw()
         g_status = "已清空批量勾选";
     }
     ImGui::SameLine();
-    ImGui::TextDisabled( "Ctrl+A 全选 ｜ Ctrl+Enter 移动 ｜ 回车 使用" );
+    ImGui::TextDisabled( "Ctrl+A 全选 ｜ Ctrl+Enter 移动 ｜ 回车 使用 ｜ D 丢下" );
 
     ImGui::Separator();
 
@@ -966,10 +1010,11 @@ void draw()
             }
         }
         auto move_cursor = [&]( int delta ) {
-            if( visible_count == 0 ) {
+            const int next = aim_clamp_cursor( cursor, delta, visible_count );
+            if( next < 0 ) {
                 return;
             }
-            cursor = cursor < 0 ? 0 : std::clamp( cursor + delta, 0, visible_count - 1 );
+            cursor = next;
             select_row( visible[static_cast<std::size_t>( cursor )] );
             g_scroll_to_selected = true;
         };
@@ -978,6 +1023,12 @@ void draw()
         }
         if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, true ) ) {
             move_cursor( -1 );
+        }
+        if( ImGui::IsKeyPressed( ImGuiKey_PageDown, true ) ) {
+            move_cursor( 10 );
+        }
+        if( ImGui::IsKeyPressed( ImGuiKey_PageUp, true ) ) {
+            move_cursor( -10 );
         }
         if( ImGui::IsKeyPressed( ImGuiKey_Home ) ) {
             cursor = 0;
@@ -1011,6 +1062,18 @@ void draw()
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
             select_all_visible();
             g_status = "已全选当前筛选中的背包行";
+        }
+        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
+            ImGui::IsKeyPressed( ImGuiKey_D ) ) {
+            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
+                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+                const aim_row_resolution resolution = resolve_aim_row( you, row );
+                if( resolution.status != aim_row_resolve_status::ok ) {
+                    g_status = resolve_refusal( resolution );
+                } else if( resolution.live != nullptr ) {
+                    request_drop( row, *resolution.live );
+                }
+            }
         }
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_Enter ) && !g_move_pending ) {
             commit_current();
@@ -1117,8 +1180,7 @@ void draw()
             queue_row_action( row, row_action::takeoff );
         } );
         action_button( "丢下", can_drop, drop_reason, [&]() {
-            g_drop_confirm_key = row_key( row );
-            g_open_drop_confirm = true;
+            request_drop( row, it );
         } );
         action_button( "放入容器", can_container, container_reason, [&]() {
             g_open_container_popup = true;

@@ -341,6 +341,17 @@ auto aim_visible_rows( const aim_snapshot &snap, const std::string &category_id,
     return out;
 }
 
+auto aim_clamp_cursor( int cursor, int delta, int count ) -> int
+{
+    if( count <= 0 ) {
+        return -1;
+    }
+    if( cursor < 0 ) {
+        return 0;
+    }
+    return std::clamp( cursor + delta, 0, count - 1 );
+}
+
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>
 {
     std::vector<std::string> out;

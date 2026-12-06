@@ -8,8 +8,10 @@
 #include "avatar.h"
 #include "calendar.h"
 #include "catch/catch.hpp"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_gear.h"
+#include "cata_imgui_ui2_shell.h"
 #include "inventory.h"
 #include "item.h"
 #include "item_category.h"
@@ -890,6 +892,71 @@ TEST_CASE( "aim deferred action is consumed exactly once", "[aim][ui][gear]" )
     CHECK( you.is_worn( *target ) );
     CHECK( count_avatar_items( you, "jeans" ) == 1 );
     ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim drop action drops a worn item to the ground", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    auto piece = item::spawn( "wristwatch" );
+    piece->set_var( "aim_test_tag", "target" );
+    item *target = piece.get();
+    REQUIRE( target != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( piece ), false ) );
+    REQUIRE( you.is_worn( *target ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> worn_row = row_for_pointer( you, snap, target );
+    REQUIRE( worn_row );
+    CHECK( worn_row->source == aim_row_source::worn );
+
+    // Worn items are droppable: Character::drop performs the implicit take-off.
+    REQUIRE( ui2::aim::queue_row_action( *worn_row, ui2::aim::row_action::drop ) );
+    CHECK( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    CHECK_FALSE( you.is_worn( *target ) );
+    bool on_ground = false;
+    for( item *ground_item : get_map().i_at( you.bub_pos() ) ) {
+        if( ground_item == target ) {
+            on_ground = true;
+        }
+    }
+    CHECK( on_ground );
+    // It left the character entirely (not carried/worn any more).
+    CHECK( count_avatar_items( you, "wristwatch" ) == 0 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim keyboard cursor clamps at the list edges", "[aim][ui]" )
+{
+    CHECK( aim_clamp_cursor( -1, 1, 3 ) == 0 );
+    CHECK( aim_clamp_cursor( 0, 1, 3 ) == 1 );
+    CHECK( aim_clamp_cursor( 2, 1, 3 ) == 2 );
+    CHECK( aim_clamp_cursor( 0, -1, 3 ) == 0 );
+    CHECK( aim_clamp_cursor( 1, 10, 3 ) == 2 );
+    CHECK( aim_clamp_cursor( 2, -10, 3 ) == 0 );
+    CHECK( aim_clamp_cursor( 0, 1, 0 ) == -1 );
+    CHECK( aim_clamp_cursor( 0, 0, -1 ) == -1 );
+}
+
+TEST_CASE( "ui2 shell hotkey opens the item panel and respects text input", "[aim][ui]" )
+{
+    ui2::shell::close_all();
+    REQUIRE_FALSE( ui2::aim::is_open() );
+
+    // A focused text field keeps the letter for the search box.
+    CHECK_FALSE( ui2::shell::handle_hotkey( 'i', true ) );
+    CHECK_FALSE( ui2::aim::is_open() );
+
+    // Otherwise `i` must reopen the panel even though the modal overlay
+    // captured the key before game::handle_action saw it.
+    CHECK( ui2::shell::handle_hotkey( 'i', false ) );
+    CHECK( ui2::aim::is_open() );
+
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
 }
 
 #endif // TILES

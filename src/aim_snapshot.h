@@ -117,6 +117,12 @@ auto aim_row_matches( const aim_row &row, const std::string &needle ) -> bool;
 auto aim_visible_rows( const aim_snapshot &snap, const std::string &category_id,
                        const std::string &needle ) -> std::vector<std::size_t>;
 
+/// Move a keyboard list cursor by `delta` and clamp it into [0, count - 1].
+/// An unset cursor (-1) lands on the first row. Returns -1 for an empty list.
+/// Pure so the keyboard navigation rules can be regression-tested without a
+/// live ImGui frame.
+auto aim_clamp_cursor( int cursor, int delta, int count ) -> int;
+
 /// Category ids present in the snapshot, in first-seen order.
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>;
 

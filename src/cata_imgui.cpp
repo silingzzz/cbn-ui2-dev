@@ -34,6 +34,9 @@ namespace
 
 bool g_initialized = false;
 bool g_open = false;
+// Snapshot of the popup stack taken before NewFrame(), because ImGui's nav
+// layer closes non-modal popups inside NewFrame() and the shell draws after it.
+bool g_popup_open_at_frame_start = false;
 // World inspect is the only non-modal surface: the map remains clickable while
 // the platform shell is visible. Every other panel keeps the old full-modal
 // mouse gate.
@@ -568,6 +571,19 @@ auto process_event( const SDL_Event &event ) -> bool
                 }
                 return true;
             }
+            // The shell bar is part of the modal overlay, so the game's direct
+            // panel hotkeys never reach game::handle_action while it is visible.
+            // Offer the same key to the shell so `i` can return to the item
+            // panel instead of being swallowed. Text fields keep their letters
+            // because handle_hotkey() refuses while WantTextInput is set.
+            if( g_open && ui2::shell::handle_hotkey( static_cast<int>( event.key.key ),
+                                                     io.WantTextInput ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                return true;
+            }
             // The UI 2.0 overlay is modal: while it is open, the game must not
             // act on keys that ImGui did not route to a text field. This also
             // keeps Space/Enter from leaking to the paused game when a
@@ -701,6 +717,12 @@ auto render( SDL_Renderer *renderer ) -> void
         io.DisplayFramebufferScale = ImVec2( 1.0f, 1.0f );
     }
 
+    // Snapshot before NewFrame's nav pass can auto-close a dropdown: the shell
+    // draws afterwards and needs to know this Escape belonged to that popup.
+    // IsPopupOpen with AnyPopupId+AnyPopupLevel only reads OpenPopupStack, so it
+    // is safe to call before NewFrame (no current-window dereference).
+    g_popup_open_at_frame_start = ImGui::IsPopupOpen(
+        "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
     ImGui::NewFrame();
     // Keep SDL text input in step with the focused ImGui widget. This runs
     // before the panels draw, so a newly focused search box takes effect on the
@@ -775,6 +797,11 @@ auto want_capture_keyboard() -> bool
     // trigger actions behind the overlay. While open, the platform owns the
     // keyboard; legacy popup scopes hide the overlay first.
     return g_open && g_initialized;
+}
+
+auto popup_open_at_frame_start() -> bool
+{
+    return g_popup_open_at_frame_start;
 }
 
 void trace_game_mouse( int kind )
