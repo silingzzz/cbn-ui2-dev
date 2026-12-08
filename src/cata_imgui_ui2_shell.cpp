@@ -195,6 +195,34 @@ auto any_open() -> bool
     return active() != panel::none;
 }
 
+auto handle_hotkey( int sdl_key, bool text_input ) -> bool
+{
+    // A focused text field owns letters; never steal them from the search box.
+    if( text_input ) {
+        return false;
+    }
+    // A dropdown/menu owns the key next. An *active widget* must not block the
+    // hotkey: after a panel closes the shell may still have an active id, and
+    // that used to make `i` a silent no-op.
+    if( ImGui::GetCurrentContext() != nullptr &&
+        ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
+        return false;
+    }
+    switch( sdl_key ) {
+        case 'i':
+        case 'I':
+            // Same panel as the game's ACTION_INVENTORY binding. While the
+            // overlay is open the game never receives that action, so the
+            // shell has to open the direct panel itself. Accept the shifted
+            // keysym too because SDL reports 'I' when CapsLock/shift is active.
+            cata_imgui::trace_note( "shell_hotkey i open_aim" );
+            open( panel::aim );
+            return true;
+        default:
+            return false;
+    }
+}
+
 void close_all()
 {
     for( panel p : { panel::aim, panel::gear, panel::slash, panel::craft, panel::messages,
@@ -215,6 +243,8 @@ void open( panel target )
 
 void open_standalone( panel target )
 {
+    cata_imgui::trace_note( target == panel::aim ? "shell_open_standalone aim" :
+                            "shell_open_standalone other" );
     open( target );
     if( !cata_imgui::is_open() ) {
         cata_imgui::toggle();
@@ -260,8 +290,12 @@ void draw()
 
     // Escape is the single return path: close the active panel first, then
     // close the overlay. In standalone mode, Escape closes both in one step.
-    const bool popup_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
-                            ImGuiPopupFlags_AnyPopupLevel );
+    // Use the pre-frame popup snapshot as well: ImGui's nav pass closes a
+    // dropdown inside NewFrame(), so IsPopupOpen() is already false by the time
+    // the shell draws and one Escape would otherwise close two layers.
+    const bool popup_open = cata_imgui::popup_open_at_frame_start() ||
+                            ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                ImGuiPopupFlags_AnyPopupLevel );
     if( ImGui::IsKeyPressed( ImGuiKey_Escape ) && !popup_open && !ImGui::IsAnyItemActive() ) {
         if( ui2::world::is_open() && ui2::world::handle_escape() ) {
             // The world panel consumes the first Escape to clear selection or

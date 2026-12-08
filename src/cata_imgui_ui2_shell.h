@@ -52,6 +52,13 @@ auto active() -> panel;
 
 auto any_open() -> bool;
 
+/// Handle a direct-panel hotkey at the SDL event layer while the overlay is
+/// already open. The modal overlay captures every key before the game's action
+/// loop sees it, so `i` from the shell bar used to do nothing; this mirrors the
+/// standalone game binding without letting text fields lose characters.
+/// Returns true when the key was consumed.
+auto handle_hotkey( int sdl_key, bool text_input ) -> bool;
+
 } // namespace shell
 } // namespace ui2
 

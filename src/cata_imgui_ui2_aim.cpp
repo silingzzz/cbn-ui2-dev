@@ -6,10 +6,12 @@
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <vector>
 
 #include <imgui.h>
+#include <SDL3/SDL.h>
 
 #include "aim_action.h"
 #include "aim_snapshot.h"
@@ -24,6 +26,7 @@
 #include "character.h"
 #include "examine_item_menu.h"
 #include "game_inventory.h"
+#include "input.h"
 #include "inventory.h"
 #include "item.h"
 #include "map/map.h"
@@ -42,6 +45,11 @@ namespace
 // ---------------------------------------------------------------------------
 
 bool g_open = false;
+// Set when the panel was just opened. The window must take keyboard focus on
+// the next frame, otherwise the arrow-key row navigation below (which is gated
+// on IsWindowFocused) never runs when the shell bar or another window was the
+// last focused one.
+bool g_focus_pending = false;
 char g_search[64] = "";
 std::string g_category;   // empty = all categories
 int g_selected = -1;      // index into the snapshot rows of the current frame
@@ -57,6 +65,10 @@ std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回
 std::vector<std::string> g_checked_keys;
 std::string g_last_filter;
 bool g_scroll_to_selected = false;
+// Navigation captured at the SDL event layer, applied by draw() against the
+// current filter. Keeping it out of ImGui's key state makes it independent of
+// window focus and of whether a press+release fits inside one overlay frame.
+ui2::aim::aim_nav_request g_nav_request;
 
 enum class pending_kind {
     none,
@@ -161,6 +173,35 @@ auto row_key( const aim_row &row ) -> std::string
 auto row_slot( const aim_row &row ) -> int
 {
     return row.source == aim_row_source::backpack ? row.stack_index : row.source_index;
+}
+
+/// Open the drop confirmation for one row. Worn/wielded items are allowed to
+/// drop (Character::drop takes care of the implicit take-off/unwield), but a
+/// blocking rule must produce a visible reason instead of a dead button.
+/// Returns false when the action cannot be offered.
+auto request_drop( const aim_row &row, item &it, const char *source ) -> bool
+{
+    char note[320];
+    std::snprintf( note, sizeof( note ), "aim_drop_request source=%s row=%s", source,
+                   row_key( row ).c_str() );
+    cata_imgui::trace_note( note );
+    if( row.source == aim_row_source::worn ) {
+        const auto check = get_avatar().can_takeoff( it );
+        if( !check.success() ) {
+            g_status = check.c_str();
+            return false;
+        }
+    } else if( row.source == aim_row_source::wielded ) {
+        const auto check = get_avatar().can_unwield( it );
+        if( !check.success() ) {
+            g_status = check.c_str();
+            return false;
+        }
+    }
+    g_drop_confirm_key = row_key( row );
+    g_open_drop_confirm = true;
+    g_status = "请确认丢下 " + plain_name( it );
+    return true;
 }
 
 auto preferred_selection_source( pending_kind kind, aim_row_source fallback ) -> aim_row_source
@@ -645,6 +686,107 @@ namespace ui2
 namespace aim
 {
 
+namespace
+{
+
+/// Translate the SDL keycodes the game's input layer knows into the keyboard
+/// codes stored in input_event. Printable ASCII maps to itself (see
+/// input_manager::init_keycode_mapping()), named keys follow sdl_keysym_to_curses()
+/// and the numpad follows sdltiles.cpp's SDL_EVENT_KEY_DOWN handler.
+auto sdl_key_to_input_key( int sdl_key ) -> int
+{
+    // SDL orders SDLK_KP_1 .. SDLK_KP_9 then SDLK_KP_0; the game's NUMPAD_1 .. 0
+    // use the same order, which is what sdltiles.cpp relies on.
+    if( sdl_key >= SDLK_KP_1 && sdl_key <= SDLK_KP_0 ) {
+        return sdl_key - SDLK_KP_1 + NUMPAD_1;
+    }
+    switch( sdl_key ) {
+        case SDLK_UP:
+            return KEY_UP;
+        case SDLK_DOWN:
+            return KEY_DOWN;
+        case SDLK_LEFT:
+            return KEY_LEFT;
+        case SDLK_RIGHT:
+            return KEY_RIGHT;
+        case SDLK_PAGEUP:
+            return KEY_PPAGE;
+        case SDLK_PAGEDOWN:
+            return KEY_NPAGE;
+        case SDLK_HOME:
+            return KEY_HOME;
+        case SDLK_END:
+            return KEY_END;
+        default:
+            break;
+    }
+    if( sdl_key >= ' ' && sdl_key <= '~' ) {
+        return sdl_key;
+    }
+    return 0;
+}
+
+auto action_has_key( int input_key, const char *action_id ) -> bool
+{
+    // UILIST is the list-navigation context; get_input_for_action() falls back
+    // to the default context for actions this category does not override
+    // (PAGE_UP/PAGE_DOWN live in the default context).
+    const std::vector<input_event> &events =
+        inp_mngr.get_input_for_action( action_id, "UILIST" );
+    return std::ranges::any_of( events, [input_key]( const input_event &event ) {
+        return event.type == input_event_t::keyboard && event.modifiers.empty() &&
+               event.get_first_input() == input_key;
+    } );
+}
+
+} // namespace
+
+auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action
+{
+    // The numpad is bound to movement in keybindings.json. Accept the physical
+    // aliases directly so the panel works even before/without bindings being
+    // loaded; 9/3 are the numpad PageUp/PageDown equivalents used by the
+    // acceptance harness. 4/6 have no vertical meaning here, but they still go
+    // through the binding lookup below when a user rebinds UP/DOWN to them.
+    switch( sdl_key ) {
+        case SDLK_UP:
+        case SDLK_KP_8:
+            return aim_nav_action::up;
+        case SDLK_DOWN:
+        case SDLK_KP_2:
+            return aim_nav_action::down;
+        case SDLK_PAGEUP:
+        case SDLK_KP_9:
+            return aim_nav_action::page_up;
+        case SDLK_PAGEDOWN:
+        case SDLK_KP_3:
+            return aim_nav_action::page_down;
+        case SDLK_HOME:
+            return aim_nav_action::home;
+        case SDLK_END:
+            return aim_nav_action::end;
+        default:
+            break;
+    }
+
+    const int input_key = sdl_key_to_input_key( sdl_key );
+    if( input_key != 0 ) {
+        if( action_has_key( input_key, "UP" ) ) {
+            return aim_nav_action::up;
+        }
+        if( action_has_key( input_key, "DOWN" ) ) {
+            return aim_nav_action::down;
+        }
+        if( action_has_key( input_key, "PAGE_UP" ) ) {
+            return aim_nav_action::page_up;
+        }
+        if( action_has_key( input_key, "PAGE_DOWN" ) ) {
+            return aim_nav_action::page_down;
+        }
+    }
+    return aim_nav_action::none;
+}
+
 auto is_open() -> bool
 {
     return g_open;
@@ -653,14 +795,69 @@ auto is_open() -> bool
 void toggle()
 {
     g_open = !g_open;
+    if( g_open ) {
+        g_focus_pending = true;
+    }
+    cata_imgui::trace_note( g_open ? "aim_toggle open=1" : "aim_toggle open=0" );
 }
 
 void set_open( bool open )
 {
+    if( open && !g_open ) {
+        g_focus_pending = true;
+    }
+    if( open != g_open ) {
+        cata_imgui::trace_note( open ? "aim_set_open open=1" : "aim_set_open open=0" );
+    }
     g_open = open;
     if( !open ) {
         g_pending = {};
+        g_nav_request = {};
     }
+}
+
+auto handle_key( int sdl_key, bool text_input ) -> bool
+{
+    if( !g_open || text_input ) {
+        return false;
+    }
+    // A dropdown / modal owns the arrows while it is open (the container picker
+    // and the drop confirmation both need them), so only queue list movement
+    // when nothing above the list is active.
+    if( ImGui::GetCurrentContext() != nullptr &&
+        ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
+        return false;
+    }
+    switch( aim_nav_action_for_key( sdl_key ) ) {
+        case aim_nav_action::down:
+            ++g_nav_request.delta;
+            return true;
+        case aim_nav_action::up:
+            --g_nav_request.delta;
+            return true;
+        case aim_nav_action::page_down:
+            g_nav_request.delta += 10;
+            return true;
+        case aim_nav_action::page_up:
+            g_nav_request.delta -= 10;
+            return true;
+        case aim_nav_action::home:
+            g_nav_request.to_home = true;
+            return true;
+        case aim_nav_action::end:
+            g_nav_request.to_end = true;
+            return true;
+        case aim_nav_action::none:
+        default:
+            return false;
+    }
+}
+
+auto take_nav_request() -> aim_nav_request
+{
+    aim_nav_request request = g_nav_request;
+    g_nav_request = {};
+    return request;
 }
 
 auto queue_row_action( const aim_row &row, row_action action ) -> bool
@@ -758,6 +955,8 @@ void reset_session()
     g_open_drop_confirm = false;
     g_open_container_popup = false;
     g_scroll_to_selected = false;
+    g_focus_pending = false;
+    g_nav_request = {};
     if( g_activity_hold ) {
         g_activity_hold = false;
         cata_imgui::end_legacy_popup();
@@ -830,6 +1029,13 @@ void draw()
 
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
     ImGui::SetNextWindowSize( ImVec2( 900.0f, 560.0f ), ImGuiCond_FirstUseEver );
+    if( g_focus_pending ) {
+        // Take keyboard focus when the panel appears so Up/Down/PageUp/PageDown
+        // work without first clicking the list. The shell bar is drawn first and
+        // could otherwise keep focus, which silently disabled row navigation.
+        ImGui::SetNextWindowFocus();
+        g_focus_pending = false;
+    }
     if( !ImGui::Begin( "新版 AIM（开发预览）· 背包/装备", &g_open ) ) {
         ImGui::End();
         return;
@@ -905,7 +1111,7 @@ void draw()
         g_status = "已清空批量勾选";
     }
     ImGui::SameLine();
-    ImGui::TextDisabled( "Ctrl+A 全选 ｜ Ctrl+Enter 移动 ｜ 回车 使用" );
+    ImGui::TextDisabled( "Ctrl+A 全选 ｜ Ctrl+Enter 移动 ｜ 回车 使用 ｜ D 丢下" );
 
     ImGui::Separator();
 
@@ -955,8 +1161,12 @@ void draw()
         return aim_move_result::stale_selection;
     };
 
-    if( !ImGui::GetIO().WantTextInput &&
-        ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) ) {
+    // Apply navigation queued by the SDL event layer. It deliberately does not
+    // depend on ImGui window focus, nor on the press still being down when the
+    // next overlay frame runs: a synthetic key that is released between two
+    // 30 Hz frames would otherwise be invisible to IsKeyPressed().
+    const aim_nav_request nav = take_nav_request();
+    if( !nav.is_empty() ) {
         const int visible_count = static_cast<int>( visible.size() );
         int cursor = -1;
         for( int i = 0; i < visible_count; ++i ) {
@@ -965,32 +1175,28 @@ void draw()
                 break;
             }
         }
-        auto move_cursor = [&]( int delta ) {
-            if( visible_count == 0 ) {
-                return;
-            }
-            cursor = cursor < 0 ? 0 : std::clamp( cursor + delta, 0, visible_count - 1 );
-            select_row( visible[static_cast<std::size_t>( cursor )] );
+        int next = -1;
+        if( nav.to_home ) {
+            next = visible_count > 0 ? 0 : -1;
+        } else if( nav.to_end ) {
+            next = visible_count > 0 ? visible_count - 1 : -1;
+        } else {
+            next = aim_clamp_cursor( cursor, nav.delta, visible_count );
+        }
+        if( next >= 0 ) {
+            select_row( visible[static_cast<std::size_t>( next )] );
             g_scroll_to_selected = true;
-        };
-        if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, true ) ) {
-            move_cursor( 1 );
+            char note[160];
+            std::snprintf( note, sizeof( note ),
+                           "aim_nav delta=%d home=%d end=%d from=%d to=%d count=%d",
+                           nav.delta, nav.to_home ? 1 : 0, nav.to_end ? 1 : 0, cursor, next,
+                           visible_count );
+            cata_imgui::trace_note( note );
         }
-        if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, true ) ) {
-            move_cursor( -1 );
-        }
-        if( ImGui::IsKeyPressed( ImGuiKey_Home ) ) {
-            cursor = 0;
-            if( visible_count > 0 ) {
-                select_row( visible.front() );
-                g_scroll_to_selected = true;
-            }
-        }
-        if( ImGui::IsKeyPressed( ImGuiKey_End ) && visible_count > 0 ) {
-            cursor = visible_count - 1;
-            select_row( visible.back() );
-            g_scroll_to_selected = true;
-        }
+    }
+
+    if( !ImGui::GetIO().WantTextInput &&
+        ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) ) {
         if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
             ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
               ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
@@ -1011,6 +1217,18 @@ void draw()
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
             select_all_visible();
             g_status = "已全选当前筛选中的背包行";
+        }
+        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
+            ImGui::IsKeyPressed( ImGuiKey_D ) ) {
+            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
+                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+                const aim_row_resolution resolution = resolve_aim_row( you, row );
+                if( resolution.status != aim_row_resolve_status::ok ) {
+                    g_status = resolve_refusal( resolution );
+                } else if( resolution.live != nullptr ) {
+                    request_drop( row, *resolution.live, "key_d" );
+                }
+            }
         }
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_Enter ) && !g_move_pending ) {
             commit_current();
@@ -1086,12 +1304,20 @@ void draw()
         }
 
         std::vector<std::string> disabled;
+        // Buttons that start a new activity wait for the current one; the drop
+        // button is exempt because it only opens a confirmation (same as the D
+        // key), and a busy gate here used to disable it silently.
+        const bool idle_ok = !busy;
+        auto busy_reason = [&]( bool enabled, const std::string &reason ) -> std::string {
+            return enabled && busy ? "活动进行中，完成后再操作" : reason;
+        };
         auto action_button = [&]( const char *label, bool enabled, const std::string &reason,
         auto &&on_click ) {
             char id[96];
             std::snprintf( id, sizeof( id ), "%s##aimact%zu", label, idx );
-            ImGui::BeginDisabled( busy || !enabled );
+            ImGui::BeginDisabled( !enabled );
             if( ImGui::Button( id ) ) {
+                cata_imgui::trace_note( ( std::string( "aim_button label=" ) + label ).c_str() );
                 on_click();
             }
             if( !enabled && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
@@ -1104,23 +1330,23 @@ void draw()
             ImGui::SameLine();
         };
 
-        action_button( "使用", can_use, "没有可用动作", [&]() {
+        action_button( "使用", can_use && idle_ok, busy_reason( can_use, "没有可用动作" ), [&]() {
             queue_row_action( row, row_action::use );
         } );
-        action_button( "吃", can_eat, "不可食用或现在不能吃", [&]() {
+        action_button( "吃", can_eat && idle_ok, busy_reason( can_eat, "不可食用或现在不能吃" ), [&]() {
             queue_row_action( row, row_action::eat );
         } );
-        action_button( "穿", can_wear, wear_reason, [&]() {
+        action_button( "穿", can_wear && idle_ok, busy_reason( can_wear, wear_reason ), [&]() {
             queue_row_action( row, row_action::wear );
         } );
-        action_button( "脱", can_takeoff, takeoff_reason, [&]() {
+        action_button( "脱", can_takeoff && idle_ok, busy_reason( can_takeoff, takeoff_reason ), [&]() {
             queue_row_action( row, row_action::takeoff );
         } );
         action_button( "丢下", can_drop, drop_reason, [&]() {
-            g_drop_confirm_key = row_key( row );
-            g_open_drop_confirm = true;
+            request_drop( row, it, "button" );
         } );
-        action_button( "放入容器", can_container, container_reason, [&]() {
+        action_button( "放入容器", can_container && idle_ok,
+                       busy_reason( can_container, container_reason ), [&]() {
             g_open_container_popup = true;
         } );
         ImGui::NewLine();
@@ -1158,7 +1384,10 @@ void draw()
     };
 
     const float list_width = 520.0f;
-    if( ImGui::BeginChild( "aim_list", ImVec2( list_width, 0.0f ), true ) ) {
+    // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
+    // and reach the rows instead of stopping at the child window boundary.
+    if( ImGui::BeginChild( "aim_list", ImVec2( list_width, 0.0f ),
+                           ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened ) ) {
         if( ImGui::Button( "把地面物品拖到这里放入背包（或点击拾取选中）",
                            ImVec2( -1.0f, 30.0f ) ) ) {
             map &here = get_map();
@@ -1271,11 +1500,14 @@ void draw()
                         queue_row_action( row, row_action::use );
                     }
                     ImGui::EndDisabled();
-                    ImGui::BeginDisabled( busy || !can_resolve );
+                    // Drop only opens a confirmation, so it stays available
+                    // while an activity runs (same rule as the D key/button).
+                    ImGui::BeginDisabled( !can_resolve );
                     if( ImGui::MenuItem( "丢下…" ) ) {
-                        g_drop_confirm_key = key;
-                        g_open_drop_confirm = true;
+                        request_drop( row, *resolution.live, "context_menu" );
                     }
+                    ImGui::EndDisabled();
+                    ImGui::BeginDisabled( busy || !can_resolve );
                     if( movable && ImGui::MenuItem( "放入容器…" ) ) {
                         g_open_container_popup = true;
                     }

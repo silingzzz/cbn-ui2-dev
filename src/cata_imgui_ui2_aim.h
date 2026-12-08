@@ -66,6 +66,42 @@ auto poll_activity_hold() -> bool;
 /// Clear queued actions and the selection across saves/new games.
 void reset_session();
 
+/// One list-navigation request queued at the SDL event layer. Movement is
+/// applied on the next draw against the freshly filtered row list, so a key
+/// press is never lost just because it was released between overlay frames.
+struct aim_nav_request {
+    int delta = 0;
+    bool to_home = false;
+    bool to_end = false;
+    auto is_empty() const -> bool { return delta == 0 && !to_home && !to_end; }
+};
+
+/// One list movement a raw SDL keycode can request.
+enum class aim_nav_action : int {
+    none,
+    up,
+    down,
+    page_up,
+    page_down,
+    home,
+    end
+};
+
+/// Resolve a raw SDL keycode to a list action. Arrows and the numpad equivalents
+/// are always accepted; any other key is resolved through the game's UILIST
+/// UP/DOWN/PAGE_UP/PAGE_DOWN bindings, so a rebind keeps working.
+auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action;
+
+/// Queue one navigation key for the AIM list. Up/Down/PageUp/PageDown/Home/End
+/// and their numpad equivalents are consumed so they can never reach the paused
+/// game as movement. Returns false (and queues nothing) when the panel is
+/// closed, a text field owns the key, or an ImGui popup is open.
+auto handle_key( int sdl_key, bool text_input ) -> bool;
+
+/// Consume the accumulated navigation request. draw() calls this once per
+/// frame; tests use it to assert what the event layer captured.
+auto take_nav_request() -> aim_nav_request;
+
 } // namespace aim
 } // namespace ui2
 
