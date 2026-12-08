@@ -74,6 +74,14 @@ ui2::aim::aim_nav_request g_nav_request;
 int g_traced_hover_row = -1;
 bool g_traced_list_hovered = false;
 bool g_traced_mouse_down = false;
+// Button whose rect received the press. The panel completes the click itself
+// when ImGui's own press/release pair did not survive two overlay frames; the
+// key is row-slot + action-slot so it stays stable while the strip is redrawn.
+int g_armed_button = -1;
+// Draw-time row bands for the aimhover trace. Row bands cover the whole visual
+// row (checkbox included) and keep the strip separate, so the trace can name the
+// zone instead of only saying "no row here".
+std::vector<aim_row_band> g_row_bands;
 
 enum class pending_kind {
     none,
@@ -965,6 +973,8 @@ void reset_session()
     g_traced_hover_row = -1;
     g_traced_list_hovered = false;
     g_traced_mouse_down = false;
+    g_armed_button = -1;
+    g_row_bands.clear();
     if( g_activity_hold ) {
         g_activity_hold = false;
         cata_imgui::end_legacy_popup();
@@ -1243,6 +1253,49 @@ void draw()
         }
     }
 
+    // One click source for the panel's buttons. ImGui still draws and hit-tests
+    // the button, so hover, disabled state and the reason tooltip are unchanged;
+    // this only makes sure the activation is not lost when the press and the
+    // release land on frames whose hover/active state no longer agree (synthetic
+    // clicks, a strip that re-laid itself, a modal opened by the same press).
+    auto press_button = []( int key, const char *id, const char *trace_label, bool enabled,
+                            const ImVec2 &size ) -> bool {
+        ImGui::BeginDisabled( !enabled );
+        const bool imgui_pressed = ImGui::Button( id, size );
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        const ImVec2 mx = ImGui::GetItemRectMax();
+        const ImVec2 mp = ImGui::GetIO().MousePos;
+        const bool inside = mp.x >= mn.x && mp.y >= mn.y && mp.x <= mx.x && mp.y <= mx.y;
+        // A modal/popup owns the press while it is open: only the popup's own
+        // controls may arm, so a click on the dimmed panel can never fire an
+        // action underneath it.
+        const bool popup_open = ImGui::IsPopupOpen(
+            "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+        const bool own_window = !popup_open || ImGui::IsWindowFocused(
+            ImGuiFocusedFlags_ChildWindows );
+        if( enabled && inside && own_window && ImGui::IsMouseClicked( ImGuiMouseButton_Left ) ) {
+            g_armed_button = key;
+        }
+        const bool armed = g_armed_button == key;
+        const bool released = ImGui::IsMouseReleased( ImGuiMouseButton_Left );
+        const bool fire = aim_click_fallback( imgui_pressed, armed, released && inside, enabled );
+        if( released && armed ) {
+            g_armed_button = -1;
+        }
+        ImGui::EndDisabled();
+        if( fire ) {
+            char note[224];
+            std::snprintf( note, sizeof( note ),
+                           "aim_button label=%s key=%d imgui=%d fallback=%d mouse=(%.0f,%.0f) "
+                           "rect=(%.0f,%.0f,%.0f,%.0f)",
+                           trace_label, key, imgui_pressed ? 1 : 0,
+                           imgui_pressed ? 0 : 1, mp.x, mp.y, mn.x, mn.y, mx.x, mx.y );
+            cata_imgui::trace_note( note );
+            cata_imgui::trace_button_click();
+        }
+        return fire;
+    };
+
     // Everything that can be offered for one row, including the disabled state
     // and the reason shown in a tooltip / footer line.
     auto draw_action_strip = [&]( const aim_row &row, item &it, std::size_t idx ) {
@@ -1319,41 +1372,42 @@ void draw()
         auto busy_reason = [&]( bool enabled, const std::string &reason ) -> std::string {
             return enabled && busy ? "活动进行中，完成后再操作" : reason;
         };
-        auto action_button = [&]( const char *label, bool enabled, const std::string &reason,
-        auto &&on_click ) {
+        auto action_button = [&]( int slot, const char *label, bool enabled,
+        const std::string &reason, auto &&on_click ) {
             char id[96];
             std::snprintf( id, sizeof( id ), "%s##aimact%zu", label, idx );
-            ImGui::BeginDisabled( !enabled );
-            if( ImGui::Button( id ) ) {
-                cata_imgui::trace_note( ( std::string( "aim_button label=" ) + label ).c_str() );
+            if( press_button( static_cast<int>( idx ) * 16 + slot, id, label, enabled,
+                              ImVec2( 0.0f, 0.0f ) ) ) {
                 on_click();
             }
             if( !enabled && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
                 ImGui::SetTooltip( "%s", reason.c_str() );
             }
-            ImGui::EndDisabled();
             if( !enabled ) {
                 disabled.push_back( std::string( label ) + "：" + reason );
             }
             ImGui::SameLine();
         };
 
-        action_button( "使用", can_use && idle_ok, busy_reason( can_use, "没有可用动作" ), [&]() {
+        action_button( 0, "使用", can_use && idle_ok, busy_reason( can_use, "没有可用动作" ), [&]() {
             queue_row_action( row, row_action::use );
         } );
-        action_button( "吃", can_eat && idle_ok, busy_reason( can_eat, "不可食用或现在不能吃" ), [&]() {
+        action_button( 1, "吃", can_eat && idle_ok,
+                       busy_reason( can_eat, "不可食用或现在不能吃" ), [&]() {
             queue_row_action( row, row_action::eat );
         } );
-        action_button( "穿", can_wear && idle_ok, busy_reason( can_wear, wear_reason ), [&]() {
+        action_button( 2, "穿", can_wear && idle_ok, busy_reason( can_wear, wear_reason ),
+                       [&]() {
             queue_row_action( row, row_action::wear );
         } );
-        action_button( "脱", can_takeoff && idle_ok, busy_reason( can_takeoff, takeoff_reason ), [&]() {
+        action_button( 3, "脱", can_takeoff && idle_ok,
+                       busy_reason( can_takeoff, takeoff_reason ), [&]() {
             queue_row_action( row, row_action::takeoff );
         } );
-        action_button( "丢下", can_drop, drop_reason, [&]() {
+        action_button( 4, "丢下", can_drop, drop_reason, [&]() {
             request_drop( row, it, "button" );
         } );
-        action_button( "放入容器", can_container && idle_ok,
+        action_button( 5, "放入容器", can_container && idle_ok,
                        busy_reason( can_container, container_reason ), [&]() {
             g_open_container_popup = true;
         } );
@@ -1430,6 +1484,10 @@ void draw()
         ImGui::Separator();
         // Rows are hit-tested below; the trace after the list reports this.
         int hovered_row = -1;
+        // Rebuild the visual bands every frame: the trace compares the pointer's
+        // line against what was actually drawn, so "no row here" can be told
+        // apart from "the hit test is offset".
+        g_row_bands.clear();
         if( visible.empty() ) {
             ImGui::Dummy( ImVec2( 0.0f, 40.0f ) );
             ImGui::TextDisabled( snap.rows.empty() ? "（背包是空的）" : "（没有匹配的物品）" );
@@ -1445,6 +1503,7 @@ void draw()
                 const bool movable = row.source == aim_row_source::backpack;
                 const std::string key = row_key( row );
                 bool checked = is_checked( key );
+                const float band_top = ImGui::GetCursorScreenPos().y;
                 if( movable ) {
                     char chk_id[64];
                     std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
@@ -1564,6 +1623,10 @@ void draw()
                 ImGui::TextDisabled( "x%d ｜ %.2f kg ｜ %.2f L", row.count, to_kg( row.weight ),
                                      to_l( row.volume ) );
 
+                aim_row_band band;
+                band.row = static_cast<int>( idx );
+                band.row_top = band_top;
+                band.row_bottom = ImGui::GetItemRectMax().y;
                 if( g_selected == static_cast<int>( idx ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     ImGui::Indent( 30.0f );
@@ -1573,6 +1636,12 @@ void draw()
                         draw_blocked_action_strip( idx, resolve_refusal( resolution ) );
                     }
                     ImGui::Unindent( 30.0f );
+                    // The strip's buttons and the disabled-reason text below
+                    // them are a real, non-row zone. Recording it keeps the
+                    // aimhover trace honest: a pointer there is not a missed
+                    // row hit.
+                    band.strip_top = band.row_bottom;
+                    band.strip_bottom = ImGui::GetCursorScreenPos().y;
                     // The action strip is drawn below the row, so scroll after
                     // it: selecting the last row used to leave the strip under
                     // the list's bottom edge. Only scroll when the row is not
@@ -1595,6 +1664,7 @@ void draw()
                         g_scroll_to_selected = false;
                     }
                 }
+                g_row_bands.push_back( band );
             }
         }
         // One line per hover transition and per mouse press/release over the
@@ -1602,16 +1672,27 @@ void draw()
         // reached a row" from "it reached row N but something else took the
         // click": win=1 means the pointer is inside the aim_list child,
         // want=1 that the overlay owned the mouse this frame.
+        // `zone`/`band` come from the bands that were just drawn, so a row=-1
+        // sample can be classified instead of being read as an offset hit test:
+        // zone=row band=N with row=-1 is a real defect, zone=strip band=N is the
+        // selected row's button strip (where "no row" is correct).
         {
             const bool list_hovered = ImGui::IsWindowHovered();
             const bool mouse_down = ImGui::IsMouseDown( ImGuiMouseButton_Left );
+            const aim_zone_hit zone = aim_zone_at_y( ImGui::GetIO().MousePos.y, g_row_bands );
             if( list_hovered != g_traced_list_hovered || hovered_row != g_traced_hover_row ||
                 mouse_down != g_traced_mouse_down ) {
-                char note[160];
+                const char *zone_name = "blank";
+                if( zone.zone == aim_list_zone::row ) {
+                    zone_name = "row";
+                } else if( zone.zone == aim_list_zone::action_strip ) {
+                    zone_name = "strip";
+                }
+                char note[192];
                 std::snprintf( note, sizeof( note ),
-                               "aimhover win=%d row=%d down=%d want=%d mouse=(%.0f,%.0f)",
-                               list_hovered ? 1 : 0, hovered_row, mouse_down ? 1 : 0,
-                               ImGui::GetIO().WantCaptureMouse ? 1 : 0,
+                               "aimhover win=%d zone=%s band=%d row=%d down=%d want=%d mouse=(%.0f,%.0f)",
+                               list_hovered ? 1 : 0, zone_name, zone.row, hovered_row,
+                               mouse_down ? 1 : 0, ImGui::GetIO().WantCaptureMouse ? 1 : 0,
                                ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y );
                 cata_imgui::trace_note( note );
                 g_traced_list_hovered = list_hovered;
@@ -1836,7 +1917,7 @@ void draw()
                                               aim_row_resolution{};
         if( resolution.status != aim_row_resolve_status::ok ) {
             ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
-            if( ImGui::Button( "关闭" ) ) {
+            if( press_button( 100001, "关闭##aimdropclose", "关闭", true, ImVec2( 0.0f, 0.0f ) ) ) {
                 g_drop_confirm_key.clear();
                 ImGui::CloseCurrentPopup();
             }
@@ -1846,14 +1927,16 @@ void draw()
             ImGui::Text( "对象：%s", plain_name( *it ).c_str() );
             ImGui::TextWrapped( "后果：物品将从角色身上移开并落到脚下地面；取消不会改变任何东西。" );
             ImGui::Separator();
-            if( ImGui::Button( "确认丢下", ImVec2( 100.0f, 0.0f ) ) ) {
+            if( press_button( 100002, "确认丢下##aimdropok", "确认丢下", true,
+                              ImVec2( 100.0f, 0.0f ) ) ) {
                 queue_row_action( snap.rows[static_cast<std::size_t>( idx )],
                                   row_action::drop );
                 g_drop_confirm_key.clear();
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if( ImGui::Button( "取消", ImVec2( 80.0f, 0.0f ) ) ||
+            if( press_button( 100003, "取消##aimdropcancel", "取消", true,
+                              ImVec2( 80.0f, 0.0f ) ) ||
                 ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
                 g_drop_confirm_key.clear();
                 ImGui::CloseCurrentPopup();

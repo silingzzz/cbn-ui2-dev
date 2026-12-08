@@ -44,6 +44,11 @@ bool g_mouse_passthrough = false;
 // Set when the overlay stops showing so the host does one last repaint --
 // otherwise the last presented frame keeps the window on screen forever.
 bool g_redraw_pending = false;
+// Which side owned each mouse button at press time. The release must follow the
+// press: ImGui hit-tests the release against the item under the pointer, but a
+// press the overlay took and a release it dropped (or the other way round) is
+// what makes a click disappear. Indexed like SDL_BUTTON_*.
+bool g_mouse_press_owned[8] = {};
 // Set when the overlay closes while an ImGui widget still owns the keyboard.
 // Cleared at the next frame, because ClearActiveID() must run inside a frame.
 bool g_clear_text_focus = false;
@@ -100,6 +105,15 @@ struct trace_counters {
     unsigned long long presents = 0;
     unsigned long long btn_clicks = 0;
     unsigned long long btn_hover = 0;
+    // ImGui-side input transitions seen this window: a press that a widget took
+    // (ActiveId changed while the left button clicked), the click/release
+    // frames, and the hovered/active ids of the last drawn frame. Together they
+    // tell "no widget received the press" from "a widget was active but the
+    // release never completed it".
+    unsigned long long mouse_clicks = 0;
+    unsigned long long mouse_releases = 0;
+    unsigned int hovered_id = 0;
+    unsigned int active_id = 0;
     // Mouse inputs actually delivered to the game, by kind: 0 move, 1 click, 2 wheel, 3 key down.
     unsigned long long game_mouse[4] = {};
     // KEYDOWN events captured by the overlay in this window.
@@ -212,11 +226,13 @@ void trace_maybe_log()
     if( FILE *const f = std::fopen( path, "a" ) ) {
         std::fprintf( f,
                       "IMGUI_TRACE t=%llu ev=%llu mot=%llu down=%llu up=%llu wheel=%llu f10=%llu tog=%llu proc=%llu "
-                      "frames=%llu rend=%llu pres=%llu btn=%llu hover=%llu gapMax=%llu gapN=%llu lagMs=%.1f "
+                      "frames=%llu rend=%llu pres=%llu btn=%llu hover=%llu clk=%llu rel=%llu active=%08X hoverid=%08X "
+                      "gapMax=%llu gapN=%llu lagMs=%.1f "
                       "open=%d mouse=(%.0f,%.0f) wantMouse=%d wantKb=%d pxW=%d pxH=%d gmove=%llu gclick=%llu gwheel=%llu gkey=%llu kui=%llu\n",
                       static_cast<unsigned long long>( now ), g_trace.events, g_trace.motion, g_trace.mouse_down,
                       g_trace.mouse_up, g_trace.wheel, g_trace.f10_keydown, g_trace.toggles, g_trace.process_calls,
                       g_trace.frames, g_trace.renders, g_trace.presents, g_trace.btn_clicks, g_trace.btn_hover,
+                      g_trace.mouse_clicks, g_trace.mouse_releases, g_trace.active_id, g_trace.hovered_id,
                       static_cast<unsigned long long>( g_trace.frame_gap_max_ms ), g_trace.frame_gap_n, lag,
                       g_open ? 1 : 0, mx, my, want_mouse, want_kb, g_dpi_win_w, g_dpi_win_h,
                       g_trace.game_mouse[0], g_trace.game_mouse[1], g_trace.game_mouse[2],
@@ -230,6 +246,7 @@ void trace_maybe_log()
     g_trace.wheel = g_trace.f10_keydown = g_trace.toggles = g_trace.process_calls = 0;
     g_trace.frames = g_trace.renders = g_trace.presents = 0;
     g_trace.btn_clicks = g_trace.btn_hover = 0;
+    g_trace.mouse_clicks = g_trace.mouse_releases = 0;
     g_trace.frame_gap_max_ms = 0;
     g_trace.frame_gap_n = 0;
     g_trace.lag_sum_ms = 0;
@@ -465,6 +482,9 @@ void shutdown()
     g_mouse_passthrough = false;
     g_legacy_popup_depth = 0;
     g_legacy_restore_overlay = false;
+    for( bool &owned : g_mouse_press_owned ) {
+        owned = false;
+    }
 }
 
 auto process_event( const SDL_Event &event ) -> bool
@@ -679,20 +699,32 @@ auto process_event( const SDL_Event &event ) -> bool
 
     switch( event.type ) {
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        case SDL_EVENT_MOUSE_BUTTON_UP:
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
             if( g_mouse_passthrough ) {
                 return pointer_over_interactive_window( event_mouse );
             }
-            // The shell is modal while visible, so it owns every mouse button.
-            // Do not answer this from io.WantCaptureMouse: that flag is sampled
-            // at the previous ImGui frame, and synthetic clicks that arrive
-            // without a fresh motion event leave it stale (false). Returning
-            // false then skips the immediate overlay frame in sdltiles and lets
-            // the press sit in ImGui's input queue across a 30 Hz pump, where a
-            // list that re-laid itself under the pointer swallows the click.
-            // Buttons are owned synchronously; motion/wheel keep the hover test
-            // because the world panel is the only pass-through surface.
-            return true;
+            // The shell is modal while visible, so it owns mouse buttons that
+            // land on it. Do not answer this from io.WantCaptureMouse: that flag
+            // describes the previous ImGui frame, so a synthetic click with no
+            // fresh motion event leaves it stale-false. Ownership is decided
+            // here, synchronously, from the event position, and the release
+            // inherits the decision made for its press: a press on the panel and
+            // a release that drifted off it must stay on the same side, or the
+            // game would see a lone release.
+            //
+            // Only an owned press gets the immediate overlay frame in sdltiles;
+            // a press over the map is left to the 30 Hz pump so it cannot force
+            // an overlay repaint on every click outside the panel.
+            const size_t btn = event.button.button < 8 ? event.button.button : 0;
+            if( event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ) {
+                const bool owned = pointer_over_interactive_window( event_mouse );
+                g_mouse_press_owned[btn] = owned;
+                return owned;
+            }
+            const bool press_owned = g_mouse_press_owned[btn];
+            g_mouse_press_owned[btn] = false;
+            return press_owned || pointer_over_interactive_window( event_mouse );
+        }
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_WHEEL:
             if( g_mouse_passthrough ) {
@@ -715,6 +747,11 @@ void forget_key_ownership()
 {
     for( int8_t &owner : key_owner_table ) {
         owner = KEY_OWNER_NONE;
+    }
+    // A press whose release never arrives (focus loss) must not keep the next
+    // click latched to the old owner.
+    for( bool &owned : g_mouse_press_owned ) {
+        owned = false;
     }
 }
 
@@ -815,6 +852,29 @@ auto render( SDL_Renderer *renderer ) -> void
     } else if( g_open ) {
         ui2::draw();
     }
+    if( trace_on() ) {
+        // Live per-frame input facts. `btn`/`hover` used to be fields that
+        // nothing incremented, so "btn=0 all session" looked like proof that no
+        // button ever received a click. Sample the context instead: a widget
+        // that took the press owns ActiveId, and the frame it took it on is the
+        // only frame where active changes while the left button is clicked.
+        const ImGuiContext &g = *GImGui;
+        const bool clicked = ImGui::GetIO().MouseClicked[ImGuiMouseButton_Left];
+        if( clicked ) {
+            ++g_trace.mouse_clicks;
+        }
+        if( ImGui::GetIO().MouseReleased[ImGuiMouseButton_Left] ) {
+            ++g_trace.mouse_releases;
+        }
+        if( clicked && g.ActiveId != 0 && g.ActiveId != g.ActiveIdPreviousFrame ) {
+            ++g_trace.btn_clicks;
+        }
+        if( g.HoveredId != 0 ) {
+            ++g_trace.btn_hover;
+        }
+        g_trace.active_id = g.ActiveId;
+        g_trace.hovered_id = g.HoveredId;
+    }
     // The window can also be closed from inside the frame (title bar X or the
     // 关闭 button). Schedule one repaint so the pixels actually go away, and the
     // focus drop as well -- that repaint is the last frame the overlay runs.
@@ -897,6 +957,13 @@ void trace_game_mouse( int kind )
 {
     if( trace_on() && kind >= 0 && kind < 4 ) {
         ++g_trace.game_mouse[kind];
+    }
+}
+
+void trace_button_click()
+{
+    if( trace_on() ) {
+        ++g_trace.btn_clicks;
     }
 }
 

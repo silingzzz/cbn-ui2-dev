@@ -135,6 +135,45 @@ auto aim_row_fully_visible( float row_top, float row_bottom, float view_top,
 /// inside the list. Pure so the rule can be regression-tested.
 auto aim_row_scroll_anchor( int row, int last_row ) -> float;
 
+/// Which part of the list the pointer's Y line belongs to. The aimhover trace
+/// reports this so `row=-1` can never again be read as "the hit test is a few
+/// rows off": the selected row's inline action strip and the disabled-reason
+/// text under it are real, non-row zones.
+enum class aim_list_zone : std::uint8_t {
+    blank,        ///< no row and no strip on that line
+    row,          ///< the row band itself (checkbox + name + weight)
+    action_strip, ///< the selected row's inline action buttons
+};
+
+/// Pixel band one visible row occupies. `row_top .. row_bottom` is the whole
+/// visual row (from the checkbox's top to the weight text's bottom);
+/// `strip_top .. strip_bottom` is the inline action strip that follows the
+/// selected row (empty, top >= bottom, for unselected rows).
+struct aim_row_band {
+    int row = -1;
+    float row_top = 0.0f;
+    float row_bottom = 0.0f;
+    float strip_top = 0.0f;
+    float strip_bottom = 0.0f;
+};
+
+struct aim_zone_hit {
+    aim_list_zone zone = aim_list_zone::blank;
+    int row = -1;
+};
+
+/// Classify a pointer Y against the drawn row bands. Edges are inclusive. Row
+/// bands win over strips when a band overlaps (they should not).
+auto aim_zone_at_y( float y, const std::vector<aim_row_band> &bands ) -> aim_zone_hit;
+
+/// Decide whether a button activation has to be run from the press/release pair
+/// the panel saw itself, because ImGui's own press→release sequence was lost.
+/// `armed` means the press happened inside this button's rect; the fallback only
+/// fires on a release inside the same rect and never when ImGui already
+/// reported the press (so one click can never run an action twice).
+auto aim_click_fallback( bool imgui_pressed, bool armed, bool released_inside,
+                         bool enabled ) -> bool;
+
 /// Category ids present in the snapshot, in first-seen order.
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>;
 

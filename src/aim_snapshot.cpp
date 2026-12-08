@@ -363,6 +363,35 @@ auto aim_row_scroll_anchor( int row, int last_row ) -> float
     return row == last_row ? 1.0f : 0.5f;
 }
 
+auto aim_zone_at_y( float y, const std::vector<aim_row_band> &bands ) -> aim_zone_hit
+{
+    // Row bands first: a strip is drawn from the row's own cursor, so a stray
+    // overlap must still attribute to the row the user sees.
+    for( const aim_row_band &band : bands ) {
+        if( y >= band.row_top && y <= band.row_bottom ) {
+            return aim_zone_hit{ .zone = aim_list_zone::row, .row = band.row };
+        }
+    }
+    for( const aim_row_band &band : bands ) {
+        if( band.strip_bottom > band.strip_top && y >= band.strip_top && y <= band.strip_bottom ) {
+            return aim_zone_hit{ .zone = aim_list_zone::action_strip, .row = band.row };
+        }
+    }
+    return aim_zone_hit{};
+}
+
+auto aim_click_fallback( bool imgui_pressed, bool armed, bool released_inside,
+                         bool enabled ) -> bool
+{
+    if( !enabled ) {
+        return false;
+    }
+    if( imgui_pressed ) {
+        return true;
+    }
+    return armed && released_inside;
+}
+
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>
 {
     std::vector<std::string> out;
