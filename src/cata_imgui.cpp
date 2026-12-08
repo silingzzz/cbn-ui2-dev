@@ -678,9 +678,22 @@ auto process_event( const SDL_Event &event ) -> bool
     }
 
     switch( event.type ) {
-        case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
+            if( g_mouse_passthrough ) {
+                return pointer_over_interactive_window( event_mouse );
+            }
+            // The shell is modal while visible, so it owns every mouse button.
+            // Do not answer this from io.WantCaptureMouse: that flag is sampled
+            // at the previous ImGui frame, and synthetic clicks that arrive
+            // without a fresh motion event leave it stale (false). Returning
+            // false then skips the immediate overlay frame in sdltiles and lets
+            // the press sit in ImGui's input queue across a 30 Hz pump, where a
+            // list that re-laid itself under the pointer swallows the click.
+            // Buttons are owned synchronously; motion/wheel keep the hover test
+            // because the world panel is the only pass-through surface.
+            return true;
+        case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_WHEEL:
             if( g_mouse_passthrough ) {
                 return pointer_over_interactive_window( event_mouse );

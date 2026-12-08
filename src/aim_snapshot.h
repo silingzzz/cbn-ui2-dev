@@ -123,6 +123,18 @@ auto aim_visible_rows( const aim_snapshot &snap, const std::string &category_id,
 /// live ImGui frame.
 auto aim_clamp_cursor( int cursor, int delta, int count ) -> int;
 
+/// True when the whole row rect [row_top, row_bottom] lies inside the visible
+/// list viewport [view_top, view_bottom]. A mouse click on a row that is already
+/// on screen must not scroll the list, otherwise the rows move under the
+/// pointer and the next click lands on the freshly scrolled layout.
+auto aim_row_fully_visible( float row_top, float row_bottom, float view_top,
+                            float view_bottom ) -> bool;
+
+/// Scroll anchor for a row selected from the keyboard: 0.5 (center) for an
+/// ordinary row, 1.0 (bottom) for the last one so its inline action strip stays
+/// inside the list. Pure so the rule can be regression-tested.
+auto aim_row_scroll_anchor( int row, int last_row ) -> float;
+
 /// Category ids present in the snapshot, in first-seen order.
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>;
 
