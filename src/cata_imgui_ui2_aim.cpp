@@ -69,6 +69,11 @@ bool g_scroll_to_selected = false;
 // current filter. Keeping it out of ImGui's key state makes it independent of
 // window focus and of whether a press+release fits inside one overlay frame.
 ui2::aim::aim_nav_request g_nav_request;
+// Last hover/mouse state reported by the aim_list trace. Emitting only on
+// change keeps one line per pointer transition instead of 30 lines a second.
+int g_traced_hover_row = -1;
+bool g_traced_list_hovered = false;
+bool g_traced_mouse_down = false;
 
 enum class pending_kind {
     none,
@@ -957,6 +962,9 @@ void reset_session()
     g_scroll_to_selected = false;
     g_focus_pending = false;
     g_nav_request = {};
+    g_traced_hover_row = -1;
+    g_traced_list_hovered = false;
+    g_traced_mouse_down = false;
     if( g_activity_hold ) {
         g_activity_hold = false;
         cata_imgui::end_legacy_popup();
@@ -1420,6 +1428,8 @@ void draw()
             ImGui::EndDragDropTarget();
         }
         ImGui::Separator();
+        // Rows are hit-tested below; the trace after the list reports this.
+        int hovered_row = -1;
         if( visible.empty() ) {
             ImGui::Dummy( ImVec2( 0.0f, 40.0f ) );
             ImGui::TextDisabled( snap.rows.empty() ? "（背包是空的）" : "（没有匹配的物品）" );
@@ -1456,9 +1466,26 @@ void draw()
                 char label[256];
                 std::snprintf( label, sizeof( label ), "%s%s##%zu",
                                row_source_badge( row.source ), shown_name.c_str(), idx );
+                // Own the whole row width: a click right of the text (name,
+                // weight column) must select the row too, not fall through to
+                // the child window background.
                 if( ImGui::Selectable( label, g_selected == static_cast<int>( idx ),
-                                       ImGuiSelectableFlags_AllowDoubleClick ) ) {
+                                       ImGuiSelectableFlags_AllowDoubleClick,
+                                       ImVec2( ImGui::GetContentRegionAvail().x, 0.0f ) ) ) {
                     select_row( idx );
+                    char note[96];
+                    const bool double_clicked =
+                        ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left );
+                    std::snprintf( note, sizeof( note ), "aimclick row=%zu src=%s", idx,
+                                   double_clicked ? "mouse-double" : "mouse" );
+                    cata_imgui::trace_note( note );
+                }
+                // Row rect before the inline action strip grows the layout: the
+                // scroll decision below must compare the row, not the strip.
+                const ImVec2 row_min = ImGui::GetItemRectMin();
+                const ImVec2 row_max = ImGui::GetItemRectMax();
+                if( ImGui::IsItemHovered() ) {
+                    hovered_row = static_cast<int>( idx );
                 }
                 if( shown_name != display_name && ImGui::IsItemHovered() ) {
                     ImGui::SetTooltip( "%s", display_name.c_str() );
@@ -1548,12 +1575,48 @@ void draw()
                     ImGui::Unindent( 30.0f );
                     // The action strip is drawn below the row, so scroll after
                     // it: selecting the last row used to leave the strip under
-                    // the list's bottom edge. Align its bottom to the viewport.
+                    // the list's bottom edge. Only scroll when the row is not
+                    // fully visible: a mouse click on an on-screen row must not
+                    // move the list, or the next click lands on the shifted
+                    // layout (and on this action strip).
                     if( g_scroll_to_selected ) {
-                        ImGui::SetScrollHereY( idx == visible.back() ? 1.0f : 0.5f );
+                        const float view_top = ImGui::GetWindowPos().y;
+                        const float view_bottom = view_top + ImGui::GetWindowHeight();
+                        // Include the strip that was just drawn, otherwise a
+                        // selected last row would leave its buttons clipped.
+                        const float row_bottom =
+                            std::max( row_max.y, ImGui::GetCursorScreenPos().y );
+                        if( !aim_row_fully_visible( row_min.y, row_bottom, view_top,
+                                                    view_bottom ) ) {
+                            const int last = static_cast<int>( visible.back() );
+                            ImGui::SetScrollHereY(
+                                aim_row_scroll_anchor( static_cast<int>( idx ), last ) );
+                        }
                         g_scroll_to_selected = false;
                     }
                 }
+            }
+        }
+        // One line per hover transition and per mouse press/release over the
+        // list. The acceptance harness reads it to tell "the pointer never
+        // reached a row" from "it reached row N but something else took the
+        // click": win=1 means the pointer is inside the aim_list child,
+        // want=1 that the overlay owned the mouse this frame.
+        {
+            const bool list_hovered = ImGui::IsWindowHovered();
+            const bool mouse_down = ImGui::IsMouseDown( ImGuiMouseButton_Left );
+            if( list_hovered != g_traced_list_hovered || hovered_row != g_traced_hover_row ||
+                mouse_down != g_traced_mouse_down ) {
+                char note[160];
+                std::snprintf( note, sizeof( note ),
+                               "aimhover win=%d row=%d down=%d want=%d mouse=(%.0f,%.0f)",
+                               list_hovered ? 1 : 0, hovered_row, mouse_down ? 1 : 0,
+                               ImGui::GetIO().WantCaptureMouse ? 1 : 0,
+                               ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y );
+                cata_imgui::trace_note( note );
+                g_traced_list_hovered = list_hovered;
+                g_traced_hover_row = hovered_row;
+                g_traced_mouse_down = mouse_down;
             }
         }
     }

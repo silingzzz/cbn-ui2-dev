@@ -238,6 +238,29 @@ TEST_CASE( "aim selection recovers safely when the item disappears", "[aim][snap
     CHECK( after.rows.empty() );
 }
 
+TEST_CASE( "aim row visibility decides whether a click scrolls the list",
+           "[aim][snapshot][ui]" )
+{
+    // Fully inside: a mouse click on a visible row must not move the list,
+    // otherwise the next click lands on the shifted layout.
+    CHECK( aim_row_fully_visible( 300.0f, 320.0f, 210.0f, 660.0f ) );
+    // Partly or fully clipped: keyboard navigation still needs to scroll.
+    CHECK_FALSE( aim_row_fully_visible( 650.0f, 680.0f, 210.0f, 660.0f ) );
+    CHECK_FALSE( aim_row_fully_visible( 190.0f, 230.0f, 210.0f, 660.0f ) );
+    // Edges are inclusive.
+    CHECK( aim_row_fully_visible( 210.0f, 660.0f, 210.0f, 660.0f ) );
+}
+
+TEST_CASE( "aim row scroll anchor centres rows and pins the last one",
+           "[aim][snapshot][ui]" )
+{
+    CHECK( aim_row_scroll_anchor( 0, 11 ) == 0.5f );
+    CHECK( aim_row_scroll_anchor( 5, 11 ) == 0.5f );
+    CHECK( aim_row_scroll_anchor( 11, 11 ) == 1.0f );
+    // Degenerate single-row list still anchors to the bottom.
+    CHECK( aim_row_scroll_anchor( 0, 0 ) == 1.0f );
+}
+
 #if defined( TILES )
 
 #include <SDL3/SDL_keycode.h>

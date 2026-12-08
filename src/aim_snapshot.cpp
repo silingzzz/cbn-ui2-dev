@@ -352,6 +352,17 @@ auto aim_clamp_cursor( int cursor, int delta, int count ) -> int
     return std::clamp( cursor + delta, 0, count - 1 );
 }
 
+auto aim_row_fully_visible( float row_top, float row_bottom, float view_top,
+                            float view_bottom ) -> bool
+{
+    return row_top >= view_top && row_bottom <= view_bottom;
+}
+
+auto aim_row_scroll_anchor( int row, int last_row ) -> float
+{
+    return row == last_row ? 1.0f : 0.5f;
+}
+
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>
 {
     std::vector<std::string> out;
