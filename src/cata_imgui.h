@@ -89,6 +89,12 @@ void trace_present();
 /// game (0 = move, 1 = click/release, 2 = wheel). Used to prove routing.
 void trace_game_mouse( int kind );
 
+/// Diagnostic counter: record one button activation that the overlay panel
+/// itself decided to run. ImGui-only presses are counted separately per frame
+/// from the context, so `btn=` in IMGUI_TRACE is no longer a dead field and a
+/// click routed around ImGui still shows up.
+void trace_button_click();
+
 } // namespace cata_imgui
 
 #endif // TILES

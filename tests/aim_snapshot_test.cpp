@@ -261,6 +261,52 @@ TEST_CASE( "aim row scroll anchor centres rows and pins the last one",
     CHECK( aim_row_scroll_anchor( 0, 0 ) == 1.0f );
 }
 
+TEST_CASE( "aim hover zone names the action strip instead of a missing row",
+           "[aim][snapshot][ui]" )
+{
+    const std::vector<aim_row_band> bands = {
+        { .row = 0, .row_top = 100.0f, .row_bottom = 124.0f },
+        { .row = 1, .row_top = 128.0f, .row_bottom = 152.0f,
+          .strip_top = 152.0f, .strip_bottom = 214.0f },
+        { .row = 2, .row_top = 218.0f, .row_bottom = 242.0f },
+    };
+    // Pointer over a row: reported as that row, edges inclusive.
+    CHECK( aim_zone_at_y( 100.0f, bands ).zone == aim_list_zone::row );
+    CHECK( aim_zone_at_y( 100.0f, bands ).row == 0 );
+    CHECK( aim_zone_at_y( 140.0f, bands ).row == 1 );
+    CHECK( aim_zone_at_y( 242.0f, bands ).row == 2 );
+    // Over the selected row's inline action strip / disabled-reason text: a real
+    // zone, not a broken row hit test.
+    CHECK( aim_zone_at_y( 153.0f, bands ).zone == aim_list_zone::action_strip );
+    CHECK( aim_zone_at_y( 180.0f, bands ).zone == aim_list_zone::action_strip );
+    CHECK( aim_zone_at_y( 180.0f, bands ).row == 1 );
+    // The acceptance sample (row=-1 at mouse y=504): below every band, so the
+    // right answer is "blank", not "the hit test is a few rows off".
+    CHECK( aim_zone_at_y( 504.0f, bands ).zone == aim_list_zone::blank );
+    CHECK( aim_zone_at_y( 504.0f, bands ).row == -1 );
+    CHECK( aim_zone_at_y( 126.0f, bands ).zone == aim_list_zone::blank );
+    // Empty list: nothing claims the line.
+    CHECK( aim_zone_at_y( 120.0f, {} ).zone == aim_list_zone::blank );
+    CHECK( aim_zone_at_y( 120.0f, {} ).row == -1 );
+}
+
+TEST_CASE( "aim button fallback only completes a click ImGui dropped",
+           "[aim][snapshot][ui]" )
+{
+    // ImGui reported the press: exactly one activation, and a following release
+    // must not activate the same button again.
+    CHECK( aim_click_fallback( true, false, false, true ) );
+    CHECK( aim_click_fallback( true, true, true, true ) );
+    // ImGui lost the press/release pair, the panel saw both inside one rect.
+    CHECK( aim_click_fallback( false, true, true, true ) );
+    // Half a click never activates: no press inside the rect, or released outside.
+    CHECK_FALSE( aim_click_fallback( false, false, true, true ) );
+    CHECK_FALSE( aim_click_fallback( false, true, false, true ) );
+    // Disabled buttons stay inert on both paths.
+    CHECK_FALSE( aim_click_fallback( true, true, true, false ) );
+    CHECK_FALSE( aim_click_fallback( false, true, true, false ) );
+}
+
 #if defined( TILES )
 
 #include <SDL3/SDL_keycode.h>
