@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <vector>
@@ -244,6 +245,19 @@ auto count_member_rows( const aim_snapshot &snap, const aim_carried_selection &s
     } ) );
 }
 
+/// The collision criterion shared by the leftover branches of the action path:
+/// the same source and type must still have as many candidate rows as when the
+/// row was selected. A change means a colliding row appeared or vanished, so the
+/// recorded shape (and even the freed slot key) can no longer name one stack, and
+/// the selection clears instead of guessing which one the player meant. Eating or
+/// using the selected item up entirely is exactly that case: its row is gone, a
+/// colliding row keeps the shape, and only the count tells them apart.
+auto collision_count_stable( const aim_snapshot &snap,
+                             const aim_carried_selection &selection ) -> bool
+{
+    return count_member_rows( snap, selection ) == selection.member_rows;
+}
+
 /// The members the selected stack must still hold after an inline action, plus
 /// how many members the action changed in place (their identity no longer
 /// compares). `applied` says how many reported changes really belonged to this
@@ -309,25 +323,26 @@ auto holds_expected_members( Character &who, const aim_row &row,
 /// before acting. The stack keeps its selection while it still holds the
 /// members the action left behind; members that moved to another row source are
 /// followed there. Nothing is re-identified by slot, so a row that slid into
-/// the freed slot can never inherit the selection.
-struct aim_action_anchor {
-    std::string key;                        ///< `aim_row_key` at selection time
-    aim_row_source source = aim_row_source::backpack;
-    itype_id type;
-    std::vector<std::string> shape;         ///< reduced member multiset at selection
-    aim_expected_members expected;          ///< leftovers the stack must still hold
-    std::vector<aim_member_mutation> moved; ///< members that changed row source
-};
-
+/// the freed slot can never inherit the selection. `std::nullopt` means none of
+/// the reported changes belonged to this stack, so the caller falls back to the
+/// per-frame rules.
 auto anchor_after_action( Character &who, const aim_snapshot &snap,
-                          const aim_action_anchor &anchor ) -> aim_anchor_result
+                          const aim_carried_selection &selection,
+                          const std::vector<aim_member_mutation> &mutations )
+-> std::optional<aim_anchor_result>
 {
     aim_anchor_result result;
+    std::vector<aim_member_mutation> moved;
+    const aim_expected_members expected =
+        expected_members_after( selection, mutations, moved );
+    if( expected.applied == 0 ) {
+        return std::nullopt;
+    }
 
     // Wearing / taking off moves one instance between sources. It is the same
     // instance the player acted on, so it wins even when an identical member
     // stays behind in the old stack.
-    for( const aim_member_mutation &mutation : anchor.moved ) {
+    for( const aim_member_mutation &mutation : moved ) {
         int found = -1;
         int found_count = 0;
         for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
@@ -359,20 +374,30 @@ auto anchor_after_action( Character &who, const aim_snapshot &snap,
     }
 
     // The leftover stack. An in-place change keeps the reduced shape (charges,
-    // contents and rot are not part of it), so that shape carries the selection
-    // across a restack; a stack whose members left must still sit on the
-    // recorded key and hold exactly the leftover instances.
+    // contents and rot are not part of it), a removal keeps the key, but neither
+    // alone names the stack: a colliding row shares the shape, and the freed key
+    // can be taken by the row that slid into the slot. Both branches therefore
+    // use the same collision criterion first - the candidate count recorded at
+    // selection time must be unchanged - and then require the exact leftover
+    // instances. Eating or using the whole selected item leaves no leftover and
+    // drops one candidate, so it clears instead of adopting the colliding row.
+    if( !collision_count_stable( snap, selection ) ) {
+        result.status = aim_anchor_status::ambiguous;
+        return result;
+    }
+
     int match = -1;
     int matches = 0;
     for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
         const aim_row &row = snap.rows[i];
-        if( anchor.expected.changed > 0 ) {
-            if( row.source != anchor.source || row.type_id != anchor.type ||
-                collect_row_members( who, row ).reduced != anchor.shape ) {
+        if( expected.changed > 0 ) {
+            if( row.source != selection.source || row.type_id != selection.type ||
+                collect_row_members( who, row ).reduced != selection.members ||
+                !holds_expected_members( who, row, expected ) ) {
                 continue;
             }
-        } else if( aim_row_key( row ) != anchor.key ||
-                   !holds_expected_members( who, row, anchor.expected ) ) {
+        } else if( aim_row_key( row ) != selection.key ||
+                   !holds_expected_members( who, row, expected ) ) {
             continue;
         }
         match = static_cast<int>( i );
@@ -528,11 +553,6 @@ auto aim_row_key( const aim_row &row ) -> std::string
     return key;
 }
 
-auto aim_row_member_fingerprints( Character &who, const aim_row &row ) -> std::vector<std::string>
-{
-    return collect_row_members( who, row ).reduced;
-}
-
 auto aim_carried_selection_from( Character &who, const aim_snapshot &snap, const aim_row &row )
 -> aim_carried_selection
 {
@@ -563,13 +583,8 @@ auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
     // When at least one of them belongs to this stack the action path decides
     // from that evidence alone; no row is re-identified by fingerprint + slot.
     if( !request.mutations.empty() && !selection.member_identities.empty() ) {
-        aim_action_anchor anchor{ .key = selection.key,
-                                  .source = selection.source,
-                                  .type = selection.type,
-                                  .shape = selection.members };
-        anchor.expected = expected_members_after( selection, request.mutations, anchor.moved );
-        if( anchor.expected.applied > 0 ) {
-            return anchor_after_action( who, snap, anchor );
+        if( auto applied = anchor_after_action( who, snap, selection, request.mutations ) ) {
+            return std::move( *applied );
         }
         // The action touched another row; the per-frame rules still hold.
     }

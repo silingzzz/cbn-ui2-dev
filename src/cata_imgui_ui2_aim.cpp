@@ -335,15 +335,17 @@ void clear_selection()
 
 /// Adopt, migrate or drop the selection from one anchor decision. The per-frame
 /// re-validation and the post-action refresh both end here, so they can never
-/// disagree about which live row is the selected one.
-void apply_anchor_result( const aim_anchor_result &anchored )
+/// disagree about which live row is the selected one. Takes the decision by
+/// value: both call sites pass a temporary, so the record the anchor captured is
+/// moved into the panel instead of copied a second time.
+void apply_anchor_result( aim_anchor_result anchored )
 {
     switch( anchored.status ) {
         case aim_anchor_status::kept:
         case aim_anchor_status::migrated:
             g_selected = anchored.row;
             g_selected_key = anchored.selection.key;
-            g_selected_anchor = anchored.selection;
+            g_selected_anchor = std::move( anchored.selection );
             return;
         case aim_anchor_status::ambiguous:
             clear_selection();
@@ -1220,7 +1222,10 @@ void revalidate_selection( const aim_snapshot &snap )
     }
 
     // One identity rule for the whole panel: the same anchor decision the action
-    // path runs, here with no member changes reported.
+    // path runs, here with no member changes reported. The request borrows the
+    // panel's record (it lives in `g_selected_anchor` and is only replaced by the
+    // decision below), so this frame makes a single copy: the record the result
+    // carries, which `apply_anchor_result` moves back into the panel.
     apply_anchor_result(
         aim_anchor_selection( get_avatar(), snap, { .selection = g_selected_anchor } ) );
 }

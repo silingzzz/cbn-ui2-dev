@@ -2409,6 +2409,82 @@ TEST_CASE( "aim container action refuses a colliding row sliding into the slot",
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim whole-item consumption with a colliding row clears instead of reselecting",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // Two bread stacks that the anchor cannot tell apart: the reduced fingerprint
+    // drops the charge counts (1 vs 2), and `burnt` keeps the game from merging
+    // them even though the fingerprint does not carry it.
+    auto eaten_item = item::spawn( "bread" );
+    eaten_item->charges = 1;
+    item *eaten = &you.i_add( std::move( eaten_item ) );
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 2;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    REQUIRE( eaten != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const std::optional<aim_row> eaten_row = row_for_pointer( you, snap, eaten );
+    const std::optional<aim_row> collider_row = row_for_pointer( you, snap, collider );
+    REQUIRE( eaten_row );
+    REQUIRE( collider_row );
+    CHECK( eaten_row->selection_fingerprint == collider_row->selection_fingerprint );
+    CHECK( eaten_row->identity.fingerprint != collider_row->identity.fingerprint );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *eaten_row );
+    CHECK( selection.member_rows == 2 );
+    const std::string collider_identity = collider_row->identity.fingerprint;
+
+    int eaten_index = -1;
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        if( aim_row_item( you, snap.rows[i] ) == eaten ) {
+            eaten_index = static_cast<int>( i );
+        }
+    }
+    REQUIRE( eaten_index >= 0 );
+    ui2::aim::select_row( snap, eaten_index );
+    CHECK( ui2::aim::selected_index() == eaten_index );
+
+    // Eat the one-charge stack away: consuming the last charge drops the whole
+    // instance, so the row really disappears.
+    REQUIRE( ui2::aim::queue_row_action( snap.rows[static_cast<std::size_t>( eaten_index )],
+                                        ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 1 );
+    CHECK( after.rows.front().identity.fingerprint == collider_identity );
+
+    // The panel reports `use`/`eat` as an in-place change (it cannot know the
+    // whole instance vanished), so the anchor must fall back to the collision
+    // criterion of the removed path: the remaining row still carries the
+    // recorded shape, but the candidate count went from two to one, so it may be
+    // the collider and must not adopt the selection.
+    const aim_anchor_result anchored =
+        aim_anchor_selection( you, after,
+                              { .selection = selection,
+                                .mutations = { { .identity = selection.member_identities.front(),
+                                                 .change = aim_member_change::changed } } } );
+    CHECK( anchored.status == aim_anchor_status::ambiguous );
+    CHECK( anchored.row == -1 );
+
+    // The panel ran the same anchor while applying the action.
+    CHECK( ui2::aim::selected_index() == -1 );
+    CHECK( ui2::aim::selected_key().empty() );
+    CHECK( ui2::aim::status_text().find( "已清除" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim dropping the colliding row keeps the unchanged selection",
            "[aim][ui][gear]" )
 {
