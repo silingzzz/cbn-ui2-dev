@@ -155,17 +155,21 @@ enum class aim_list_zone : std::uint8_t {
 
 /// Pixel band one visible row occupies. `row_top .. row_bottom` is the whole
 /// visual row (from the checkbox's top to the weight text's bottom);
-/// `strip_top .. strip_bottom` is the inline action strip that follows the
-/// selected row (empty, top >= bottom, for unselected rows). `hit_top ..
-/// hit_bottom` is the rectangle ImGui actually click-tests for that row's
-/// Selectable: it is what the offset trace compares the pointer against, because
-/// only a pointer outside this band can be "the hit test is off".
+/// `strip_top .. strip_bottom` is the *button group* of the inline action strip
+/// that follows the selected row (empty, top >= bottom, for unselected rows);
+/// `reason_top .. reason_bottom` is the "不可用：…" line under that button group,
+/// a separate zone that the strip band never absorbs. `hit_top .. hit_bottom` is
+/// the rectangle ImGui actually click-tests for that row's Selectable: it is what
+/// the offset trace compares the pointer against, because only a pointer outside
+/// this band can be "the hit test is off".
 struct aim_row_band {
     int row = -1;
     float row_top = 0.0f;
     float row_bottom = 0.0f;
     float strip_top = 0.0f;
     float strip_bottom = 0.0f;
+    float reason_top = 0.0f;
+    float reason_bottom = 0.0f;
     float hit_top = 0.0f;
     float hit_bottom = 0.0f;
 };
@@ -193,6 +197,37 @@ struct aim_row_hit {
 /// checks this band against `GetItemRectMin/Max()` proves that the pointer space
 /// and the drawn space still agree.
 auto aim_row_hit_band( float draw_top, float draw_height, float item_spacing_y ) -> aim_row_hit;
+
+/// One row's inline block, split into the pieces a trace must be able to tell
+/// apart: the row itself, the button group of its action strip and the
+/// disabled-reason line below the buttons. The three bands never overlap, and a
+/// strip never grows by the reason line, so a 26 px button row can no longer be
+/// recorded (and reported) as 56 px tall.
+struct aim_row_block {
+    aim_row_hit row;
+    float strip_top = 0.0f;
+    float strip_bottom = 0.0f;
+    float reason_top = 0.0f;
+    float reason_bottom = 0.0f;
+};
+
+/// Lay out one row's block: the row band at `draw_top` / `row_height`, then an
+/// optional button strip of `strip_height` and an optional reason line of
+/// `reason_height`, each separated by `item_spacing_y`. A zone with a height of
+/// zero keeps top == bottom == 0. `row` depends only on the row arguments, so the
+/// row band and every row above it are independent of both strip heights.
+auto aim_row_block_bands( float draw_top, float row_height, float item_spacing_y,
+                          float strip_height, float reason_height ) -> aim_row_block;
+
+/// True when one recorded row block matches what was drawn. `hit_top` /
+/// `hit_bottom` are the Selectable rectangle ImGui submitted this frame and
+/// `button_height` the height of one action button. False means the row band
+/// drifted from the drawn rect, the strip band is not exactly one button row tall
+/// (a 56 px strip over a 26 px button row folded in the reason line) or the strip
+/// and reason bands overlap the row. The draw code asserts this every frame and
+/// prints `aimrect_check … ok=0` on failure.
+auto aim_row_block_ok( const aim_row_band &band, float hit_top, float hit_bottom,
+                       float row_height, float button_height ) -> bool;
 
 /// Closed rectangle in screen space; used for the action strip's buttons.
 struct aim_rect {
@@ -296,12 +331,15 @@ auto aim_hit_strip_button( float x, float y, const std::vector<aim_rect> &button
 
 /// One row as the list draws it. `header_height` is the extra cursor advance
 /// before the row (a category header plus the spacing after it), `height` the
-/// drawn row band and `strip_height` the inline action strip that follows the
-/// selected row.
+/// drawn row band, `strip_height` the button group of the inline action strip
+/// that follows the selected row and `reason_height` the disabled-reason line
+/// under those buttons. The two inline heights are laid out separately; neither
+/// is ever folded into `height`.
 struct aim_list_row_spec {
     float header_height = 0.0f;
     float height = 0.0f;
     float strip_height = 0.0f;
+    float reason_height = 0.0f;
 };
 
 /// One row's screen-space placement, derived from `aim_list_row_spec`.
@@ -313,15 +351,17 @@ struct aim_list_row_place {
     float hit_bottom = 0.0f;
     float strip_top = 0.0f;
     float strip_bottom = 0.0f;
+    float reason_top = 0.0f;
+    float reason_bottom = 0.0f;
 };
 
 /// Walk the list in draw order: header, row band, item spacing, then the action
-/// strip (when the row has one) and its spacing. `content_top` is the cursor Y
-/// the list starts at *after* the window scroll was applied, so a scrolled list
-/// is modelled by passing its shifted top and needs no separate offset maths.
-/// Every row's drawn band is `height` tall and its hit band comes from
-/// `aim_row_hit_band()`, so the returned places are the ruler the draw code
-/// checks itself against.
+/// strip's button group, its reason line (when the row has one) and the spacing
+/// after each. `content_top` is the cursor Y the list starts at *after* the
+/// window scroll was applied, so a scrolled list is modelled by passing its
+/// shifted top and needs no separate offset maths. Every row's drawn band is
+/// `height` tall and its hit band comes from `aim_row_hit_band()`, so the
+/// returned places are the ruler the draw code checks itself against.
 auto aim_list_layout( const std::vector<aim_list_row_spec> &rows, float content_top,
                       float item_spacing_y ) -> std::vector<aim_list_row_place>;
 
