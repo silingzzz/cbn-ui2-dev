@@ -921,10 +921,19 @@ auto render( SDL_Renderer *renderer ) -> void
     }
     const bool drawn_open = g_open;
     if( g_resume_guard_frames > 0 ) {
+        // A protection frame draws nothing. Left-button events that arrived since
+        // the previous frame would otherwise sit in the aim list's buffer and be
+        // replayed in a batch on the first drawn frame, possibly over a row the
+        // user never clicked.
         --g_resume_guard_frames;
         g_redraw_pending = true;
+        ui2::aim::discard_pending_clicks();
     } else if( g_open ) {
         ui2::draw();
+    } else {
+        // Overlay hidden (legacy popup in front): the aim panel may still be
+        // logically open, so its queue must be emptied here too.
+        ui2::aim::discard_pending_clicks();
     }
     if( trace_on() ) {
         // Live per-frame input facts. `btn`/`hover` used to be fields that

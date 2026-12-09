@@ -103,12 +103,19 @@ auto handle_key( int sdl_key, bool text_input ) -> bool;
 auto take_nav_request() -> aim_nav_request;
 
 /// Queue one left-button event captured at the SDL event layer, already in the
-/// draw space the list is laid out in. The table-driven mouse handling consumes
-/// the queue on the next draw and resolves every event against that frame's
-/// rectangles. This keeps a press and release that both arrive between two
-/// overlay frames from being lost: ImGui sees the button already up at the next
-/// NewFrame and would report neither `MouseClicked` nor `MouseReleased`.
+/// draw space the list is laid out in. Exactly one frame consumes the buffer:
+/// the draw takes it when the list was laid out, and every non-drawing frame
+/// calls `discard_pending_clicks()` instead, so a click never crosses a frame
+/// boundary. This keeps a press and release that both arrive between two overlay
+/// frames from being lost, while a click made over a collapsed or protected
+/// panel is dropped instead of replayed in a batch later.
 void queue_mouse_button( bool down, float x, float y );
+
+/// Drop the clicks captured for a frame that does not draw the list and forget
+/// any half-click remembered earlier. Called from the frame loop for resume /
+/// protection frames and for any frame where the overlay is not drawn; the
+/// aim draw calls it itself when its window is collapsed.
+void discard_pending_clicks();
 
 } // namespace aim
 } // namespace ui2
