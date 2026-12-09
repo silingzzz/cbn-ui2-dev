@@ -2392,7 +2392,12 @@ void draw()
                                               aim_row_resolution{};
         if( resolution.status != aim_row_resolve_status::ok ) {
             ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
-            if( press_button( 100001, "关闭##aimdropclose", "关闭", true, ImVec2( 0.0f, 0.0f ) ) ) {
+            // A modal popup is not auto-closed by ImGui on Escape, so the
+            // failure branch needs the same Esc exit as the confirm branch.
+            // The shell hands Escape to the popup while it is open, so without
+            // this the keyboard has no way out of a row that stopped resolving.
+            if( press_button( 100001, "关闭##aimdropclose", "关闭", true, ImVec2( 0.0f, 0.0f ) ) ||
+                ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
                 g_drop_confirm_key.clear();
                 ImGui::CloseCurrentPopup();
             }

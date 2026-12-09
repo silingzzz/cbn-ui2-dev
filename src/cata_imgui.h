@@ -72,13 +72,6 @@ void set_mouse_passthrough( bool enabled );
 /// handling is deliberately not changed by this prototype.
 auto want_capture_keyboard() -> bool;
 
-/// Whether any ImGui popup was open when the current frame started. ImGui's
-/// navigation layer closes non-modal popups (dropdowns, context menus) during
-/// NewFrame(), before the shell draws, so IsPopupOpen() alone cannot tell the
-/// shell that Escape belonged to the popup. Snapshotting here lets one Escape
-/// close just the innermost layer.
-auto popup_open_at_frame_start() -> bool;
-
 /// Append one diagnostic line to the CBN_IMGUI_TRACE file. No-op when tracing
 /// is off. UI code uses it for per-frame decisions that the aggregate counters
 /// cannot explain (which key arrived, which path consumed it).

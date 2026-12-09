@@ -195,32 +195,95 @@ auto any_open() -> bool
     return active() != panel::none;
 }
 
-auto handle_hotkey( int sdl_key, bool text_input ) -> bool
+auto shell_hotkey_action( const hotkey_event &event, bool popup_open,
+                          bool aim_open ) -> hotkey_action
 {
-    // A focused text field owns letters; never steal them from the search box.
-    if( text_input ) {
-        return false;
+    // A focused text field owns letters; an open popup owns every key next.
+    if( event.text_input || popup_open ) {
+        return hotkey_action::none;
     }
-    // A dropdown/menu owns the key next. An *active widget* must not block the
-    // hotkey: after a panel closes the shell may still have an active id, and
-    // that used to make `i` a silent no-op.
-    if( ImGui::GetCurrentContext() != nullptr &&
-        ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
-        return false;
+    // Auto-repeat would re-open (and re-focus) the panel on every repeat pulse,
+    // and Ctrl/Alt chords belong to other bindings. Shift stays accepted because
+    // SDL reports the shifted keysym 'I' for CapsLock/shift.
+    if( event.repeat || event.ctrl || event.alt ) {
+        return hotkey_action::none;
     }
-    switch( sdl_key ) {
+    switch( event.sdl_key ) {
         case 'i':
         case 'I':
+            return aim_open ? hotkey_action::close_aim : hotkey_action::open_aim;
+        default:
+            return hotkey_action::none;
+    }
+}
+
+auto handle_hotkey( const hotkey_event &event ) -> bool
+{
+    const bool popup_open = ImGui::GetCurrentContext() != nullptr &&
+                            ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                ImGuiPopupFlags_AnyPopupLevel );
+    switch( shell_hotkey_action( event, popup_open, ui2::aim::is_open() ) ) {
+        case hotkey_action::open_aim:
             // Same panel as the game's ACTION_INVENTORY binding. While the
             // overlay is open the game never receives that action, so the
-            // shell has to open the direct panel itself. Accept the shifted
-            // keysym too because SDL reports 'I' when CapsLock/shift is active.
+            // shell has to open the direct panel itself.
             cata_imgui::trace_note( "shell_hotkey i open_aim" );
             open( panel::aim );
             return true;
+        case hotkey_action::close_aim:
+            // Toggle: the second `i` closes the panel and leaves the overlay up,
+            // matching ACTION_INVENTORY instead of silently re-focusing it.
+            cata_imgui::trace_note( "shell_hotkey i close_aim" );
+            close_all();
+            return true;
+        case hotkey_action::none:
         default:
             return false;
     }
+}
+
+auto shell_escape_action( const escape_state &state ) -> escape_action
+{
+    // A focused text field, a popup or an active widget owns the key first.
+    if( state.text_input || state.popup_open || state.item_active ) {
+        return escape_action::none;
+    }
+    // Standalone mode has no shell bar to fall back to: one Escape leaves both.
+    if( state.standalone ) {
+        return escape_action::leave_overlay;
+    }
+    return state.panel_open ? escape_action::close_panel : escape_action::leave_overlay;
+}
+
+auto handle_escape( bool text_input ) -> bool
+{
+    const bool has_context = ImGui::GetCurrentContext() != nullptr;
+    const escape_action action = shell_escape_action( {
+        .text_input = text_input,
+        .popup_open = has_context && ImGui::IsPopupOpen(
+            "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ),
+        .item_active = has_context && ImGui::IsAnyItemActive(),
+        .standalone = !g_shell_bar_visible,
+        .panel_open = any_open(),
+    } );
+    if( action == escape_action::none ) {
+        return false;
+    }
+    // The world panel keeps its own inner layer (selection / last result) and
+    // must see the first Escape before the shell closes the panel.
+    if( ui2::world::is_open() && ui2::world::handle_escape() ) {
+        return true;
+    }
+    if( action == escape_action::close_panel ) {
+        close_all();
+        return true;
+    }
+    close_all();
+    g_shell_bar_visible = true;
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    return true;
 }
 
 void close_all()
@@ -288,31 +351,9 @@ void draw()
         return;
     }
 
-    // Escape is the single return path: close the active panel first, then
-    // close the overlay. In standalone mode, Escape closes both in one step.
-    // Use the pre-frame popup snapshot as well: ImGui's nav pass closes a
-    // dropdown inside NewFrame(), so IsPopupOpen() is already false by the time
-    // the shell draws and one Escape would otherwise close two layers.
-    const bool popup_open = cata_imgui::popup_open_at_frame_start() ||
-                            ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
-                                                ImGuiPopupFlags_AnyPopupLevel );
-    if( ImGui::IsKeyPressed( ImGuiKey_Escape ) && !popup_open && !ImGui::IsAnyItemActive() ) {
-        if( ui2::world::is_open() && ui2::world::handle_escape() ) {
-            // The world panel consumes the first Escape to clear selection or
-            // the last result; the next Escape closes the panel itself.
-        } else if( !g_shell_bar_visible ) {
-            close_all();
-            g_shell_bar_visible = true;
-            if( cata_imgui::is_open() ) {
-                cata_imgui::toggle();
-            }
-            return;
-        } else if( any_open() ) {
-            close_all();
-        } else if( cata_imgui::is_open() ) {
-            cata_imgui::toggle();
-        }
-    }
+    // Escape is handled at the SDL event layer (handle_escape): layered there,
+    // a press is ordered with the shell hotkeys and survives a tap that is
+    // released before this 30 Hz frame runs.
 
     if( !g_shell_bar_visible ) {
         return;

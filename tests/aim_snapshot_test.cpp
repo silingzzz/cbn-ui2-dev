@@ -1486,28 +1486,114 @@ TEST_CASE( "aim nav maps arrow and numpad keys to the same movement", "[aim][ui]
     ui2::aim::reset_session();
 }
 
-TEST_CASE( "ui2 shell hotkey opens the item panel and respects text input", "[aim][ui]" )
+TEST_CASE( "ui2 shell hotkey opens and toggles the item panel", "[aim][ui]" )
 {
+    using ui2::shell::hotkey_action;
+    using ui2::shell::hotkey_event;
+
+    // Pure decision: a focused text field or an open popup owns the key first.
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'i', .text_input = true },
+                                            false, false ) == hotkey_action::none );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'i' }, true, false ) ==
+           hotkey_action::none );
+
+    // Auto-repeat and Ctrl/Alt chords are not shell shortcuts. Shift stays
+    // accepted because SDL reports the shifted keysym 'I' in that case.
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'i', .repeat = true },
+                                            false, false ) == hotkey_action::none );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'i', .ctrl = true },
+                                            false, false ) == hotkey_action::none );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'i', .alt = true },
+                                            false, false ) == hotkey_action::none );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'I' }, false, false ) ==
+           hotkey_action::open_aim );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'i' }, false, true ) ==
+           hotkey_action::close_aim );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'd' }, false, false ) ==
+           hotkey_action::none );
+
     ui2::shell::close_all();
+    ui2::aim::reset_session();
     REQUIRE_FALSE( ui2::aim::is_open() );
 
     // A focused text field keeps the letter for the search box.
-    CHECK_FALSE( ui2::shell::handle_hotkey( 'i', true ) );
+    CHECK_FALSE( ui2::shell::handle_hotkey( { .sdl_key = 'i', .text_input = true } ) );
     CHECK_FALSE( ui2::aim::is_open() );
 
     // Otherwise `i` must reopen the panel even though the modal overlay
     // captured the key before game::handle_action saw it.
-    CHECK( ui2::shell::handle_hotkey( 'i', false ) );
+    CHECK( ui2::shell::handle_hotkey( { .sdl_key = 'i' } ) );
     CHECK( ui2::aim::is_open() );
+
+    // A second press toggles it closed instead of silently re-focusing it.
+    CHECK( ui2::shell::handle_hotkey( { .sdl_key = 'i' } ) );
+    CHECK_FALSE( ui2::aim::is_open() );
 
     // SDL reports the shifted keysym when CapsLock/shift is active; it still
     // means the inventory panel.
-    ui2::shell::close_all();
-    CHECK( ui2::shell::handle_hotkey( 'I', false ) );
+    CHECK( ui2::shell::handle_hotkey( { .sdl_key = 'I' } ) );
+    CHECK( ui2::aim::is_open() );
+
+    // A held key must not reopen/close the panel on every repeat pulse, and a
+    // modified chord belongs to another binding.
+    CHECK_FALSE( ui2::shell::handle_hotkey( { .sdl_key = 'i', .repeat = true } ) );
+    CHECK( ui2::aim::is_open() );
+    CHECK_FALSE( ui2::shell::handle_hotkey( { .sdl_key = 'i', .ctrl = true } ) );
+    CHECK( ui2::aim::is_open() );
+    CHECK_FALSE( ui2::shell::handle_hotkey( { .sdl_key = 'i', .alt = true } ) );
     CHECK( ui2::aim::is_open() );
 
     ui2::aim::reset_session();
     ui2::shell::close_all();
+}
+
+TEST_CASE( "ui2 shell escape closes exactly one layer per press", "[aim][ui]" )
+{
+    using ui2::shell::escape_action;
+    using ui2::shell::escape_state;
+
+    // Pure layering: the key goes to whoever owns it first.
+    CHECK( ui2::shell::shell_escape_action( { .text_input = true, .panel_open = true } ) ==
+           escape_action::none );
+    CHECK( ui2::shell::shell_escape_action( { .popup_open = true, .panel_open = true } ) ==
+           escape_action::none );
+    CHECK( ui2::shell::shell_escape_action( { .item_active = true, .panel_open = true } ) ==
+           escape_action::none );
+    // A visible panel loses one layer; the bare overlay leaves in one step.
+    CHECK( ui2::shell::shell_escape_action( { .panel_open = true } ) ==
+           escape_action::close_panel );
+    CHECK( ui2::shell::shell_escape_action( { .panel_open = false } ) ==
+           escape_action::leave_overlay );
+    // Standalone mode has no shell bar to fall back to.
+    CHECK( ui2::shell::shell_escape_action( { .standalone = true, .panel_open = true } ) ==
+           escape_action::leave_overlay );
+
+    ui2::shell::close_all();
+    ui2::aim::reset_session();
+    ui2::shell::reset_session();
+
+    // With the overlay open on a panel, Escape closes that panel and is
+    // consumed; it no longer depends on a draw-time key read.
+    ui2::shell::open( ui2::shell::panel::aim );
+    REQUIRE( ui2::aim::is_open() );
+    CHECK( ui2::shell::handle_escape( false ) );
+    CHECK_FALSE( ui2::aim::is_open() );
+
+    // Standalone aim: one Escape hides both the panel and the shell bar.
+    ui2::shell::open( ui2::shell::panel::aim );
+    ui2::shell::set_shell_bar_visible( false );
+    CHECK( ui2::shell::handle_escape( false ) );
+    CHECK_FALSE( ui2::aim::is_open() );
+    CHECK( ui2::shell::is_shell_bar_visible() );
+
+    // A focused text field keeps Escape; the panel stays open.
+    ui2::shell::open( ui2::shell::panel::aim );
+    CHECK_FALSE( ui2::shell::handle_escape( true ) );
+    CHECK( ui2::aim::is_open() );
+
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
 }
 
 #endif // TILES

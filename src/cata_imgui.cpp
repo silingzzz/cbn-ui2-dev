@@ -34,9 +34,6 @@ namespace
 
 bool g_initialized = false;
 bool g_open = false;
-// Snapshot of the popup stack taken before NewFrame(), because ImGui's nav
-// layer closes non-modal popups inside NewFrame() and the shell draws after it.
-bool g_popup_open_at_frame_start = false;
 // World inspect is the only non-modal surface: the map remains clickable while
 // the platform shell is visible. Every other panel keeps the old full-modal
 // mouse gate.
@@ -669,6 +666,20 @@ auto process_event( const SDL_Event &event ) -> bool
     switch( event.type ) {
         case SDL_EVENT_KEY_DOWN: {
             const size_t slot = key_slot( event.key.scancode );
+            // Escape is layered at the event layer, in arrival order with the
+            // shell hotkeys below. Drawing-time handling made `Esc` then `i`
+            // inside one 30 Hz frame a race: `i` opened the panel immediately
+            // and the queued Escape then closed it (or closed the overlay when
+            // no panel had existed). A popup or text field still keeps the key.
+            if( g_open && event.key.key == SDLK_ESCAPE &&
+                ui2::shell::handle_escape( io.WantTextInput ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, "shell_escape" );
+                return true;
+            }
             // World-panel shortcuts must be consumed at the event layer: the
             // game also polls SDL keyboard state, so ImGui alone cannot stop
             // E/G/O/C/W from falling through to the legacy bindings.
@@ -686,8 +697,13 @@ auto process_event( const SDL_Event &event ) -> bool
             // Offer the same key to the shell so `i` can return to the item
             // panel instead of being swallowed. Text fields keep their letters
             // because handle_hotkey() refuses while WantTextInput is set.
-            if( g_open && ui2::shell::handle_hotkey( static_cast<int>( event.key.key ),
-                                                     io.WantTextInput ) ) {
+            if( g_open && ui2::shell::handle_hotkey( {
+                .sdl_key = static_cast<int>( event.key.key ),
+                .text_input = io.WantTextInput,
+                .repeat = event.key.repeat,
+                .ctrl = ( event.key.mod & SDL_KMOD_CTRL ) != 0,
+                .alt = ( event.key.mod & SDL_KMOD_ALT ) != 0,
+            } ) ) {
                 key_owner_table[slot] = KEY_OWNER_IMGUI;
                 if( trace_on() ) {
                     ++g_trace.key_ui;
@@ -892,12 +908,6 @@ auto render( SDL_Renderer *renderer ) -> void
         io.DisplayFramebufferScale = ImVec2( 1.0f, 1.0f );
     }
 
-    // Snapshot before NewFrame's nav pass can auto-close a dropdown: the shell
-    // draws afterwards and needs to know this Escape belonged to that popup.
-    // IsPopupOpen with AnyPopupId+AnyPopupLevel only reads OpenPopupStack, so it
-    // is safe to call before NewFrame (no current-window dereference).
-    g_popup_open_at_frame_start = ImGui::IsPopupOpen(
-        "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
     ImGui::NewFrame();
     // Keep SDL text input in step with whoever currently owns the keyboard:
     // the game whenever the overlay is hidden, an ImGui text widget while one
@@ -995,11 +1005,6 @@ auto want_capture_keyboard() -> bool
     // trigger actions behind the overlay. While open, the platform owns the
     // keyboard; legacy popup scopes hide the overlay first.
     return g_open && g_initialized;
-}
-
-auto popup_open_at_frame_start() -> bool
-{
-    return g_popup_open_at_frame_start;
 }
 
 void trace_note( const char *note )
