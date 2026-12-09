@@ -111,14 +111,6 @@ auto aim_item_fingerprint( const item &it ) -> std::string;
 /// stores keys only (stage 2).
 auto aim_row_key( const aim_row &row ) -> std::string;
 
-/// Fingerprints of every live member of `row`'s stack, sorted, WITH duplicates
-/// so the list is a member multiset (a stack of two identical items has two
-/// entries). Built from `selection_fingerprint` fields (no charges, contents or
-/// rot), so eating, filling/emptying a container or food ageing keeps a member
-/// recognisable. Called when a row is selected and when the anchor has to be
-/// re-recorded after a migration, never once per frame.
-auto aim_row_member_fingerprints( Character &who, const aim_row &row ) -> std::vector<std::string>;
-
 /// Runtime record of one selected row's identity.
 struct aim_carried_selection {
     std::string key;   ///< `aim_row_key` at selection time
@@ -126,7 +118,10 @@ struct aim_carried_selection {
     itype_id type;
     /// Member multiset (sorted, duplicates kept) of the stack at selection time,
     /// built from the reduced selection fingerprint (charges/contents/rot
-    /// dropped) so in-place changes keep the stack recognisable.
+    /// dropped) so in-place changes keep the stack recognisable. A stack of two
+    /// identical items therefore holds two entries. Captured when a row is
+    /// selected and when the anchor re-records after a migration, never once per
+    /// frame.
     std::vector<std::string> members;
     /// Full `aim_item_fingerprint` multiset of the same members (sorted,
     /// duplicates kept). Two colliding rows share the reduced fingerprints but
@@ -171,7 +166,11 @@ struct aim_member_mutation {
 /// One anchor check. Empty `mutations` is the per-frame check; an inline action
 /// adds the member changes it made.
 struct aim_anchor_request {
-    aim_carried_selection selection;
+    /// Borrowed, not copied: the panel owns this record and only ever replaces
+    /// it with the record an `aim_anchor_result` carries, so it outlives the
+    /// call. The per-frame path therefore copies the member multisets once (into
+    /// the result the panel keeps) instead of twice more on the way in.
+    const aim_carried_selection &selection;
     std::vector<aim_member_mutation> mutations;
 };
 
@@ -211,7 +210,21 @@ struct aim_anchor_result {
 /// never has to re-identify a live row by fingerprint plus slot. With
 /// mutations the stack keeps its selection as long as it still holds the
 /// members the action left behind; a row whose members are gone never adopts it,
-/// even when another stack of the same type slid into the freed slot.
+/// even when another stack of the same type slid into the freed slot. Both the
+/// `removed` and the `changed` member branches additionally require the recorded
+/// collision count to be unchanged (`changed` keeps the reduced shape, so shape
+/// alone cannot name the stack), which is what stops eating or using the whole
+/// selected item from handing the selection to a colliding row.
+///
+/// Known limitation (stage 2+): a replacement that happens outside this panel
+/// within one frame — the selected instance disappears and another instance of
+/// the same type and reduced shape takes its place with the collision count
+/// unchanged (1 -> 1) — is indistinguishable from an in-place charge/contents
+/// change on the same instance, because the snapshot keeps no instance id. Rule
+/// ② then migrates onto that other row. Any external consumer of the same
+/// inventory can trigger it between two panel frames (legacy inventory menu,
+/// activity completion, crafting, item destruction); panel-run actions are
+/// covered by the mutation path above.
 auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
                            const aim_anchor_request &request ) -> aim_anchor_result;
 
