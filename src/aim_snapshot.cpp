@@ -392,6 +392,15 @@ auto aim_click_fallback( bool imgui_pressed, bool armed, bool released_inside,
     return armed && released_inside;
 }
 
+auto aim_row_key_fallback_allowed( bool strip_button_focused, bool row_nav_focused,
+                                   bool any_item_focused ) -> bool
+{
+    if( strip_button_focused ) {
+        return false;
+    }
+    return !any_item_focused || row_nav_focused;
+}
+
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>
 {
     std::vector<std::string> out;

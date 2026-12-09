@@ -174,6 +174,14 @@ auto aim_zone_at_y( float y, const std::vector<aim_row_band> &bands ) -> aim_zon
 auto aim_click_fallback( bool imgui_pressed, bool armed, bool released_inside,
                          bool enabled ) -> bool;
 
+/// Decide whether Return may run the row's default action. Focus belongs to the
+/// focused widget first: a navigation-focused action-strip button or any other
+/// panel widget (search box, toolbar) keeps Return for itself. With no widget
+/// focus at all (plain mouse use) the row default still works, and so does a
+/// navigation-focused row.
+auto aim_row_key_fallback_allowed( bool strip_button_focused, bool row_nav_focused,
+                                   bool any_item_focused ) -> bool;
+
 /// Category ids present in the snapshot, in first-seen order.
 auto aim_categories( const aim_snapshot &snap ) -> std::vector<std::string>;
 
