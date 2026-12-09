@@ -1,3 +1,4 @@
+#include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
@@ -998,6 +999,121 @@ TEST_CASE( "aim drop action drops a worn item to the ground", "[aim][ui][gear]" 
     // It left the character entirely (not carried/worn any more).
     CHECK( count_avatar_items( you, "wristwatch" ) == 0 );
     ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim pointer mapping keeps a click in the drawn space", "[aim][ui]" )
+{
+    using cata_imgui::pointer_pos;
+    // Same size: the mapping is the identity, so a 1:1 window cannot acquire an
+    // offset from this conversion.
+    const pointer_pos same = cata_imgui::pointer_to_draw_space( 330.0f, 348.0f, 1920.0f, 1080.0f,
+                               1920.0f, 1080.0f );
+    CHECK( same.x == 330.0f );
+    CHECK( same.y == 348.0f );
+
+    // Display scale 1.25: window coordinates are points, the frame is drawn in
+    // pixels, so both axes scale by exactly the same factor.
+    const pointer_pos dpi = cata_imgui::pointer_to_draw_space( 100.0f, 200.0f, 1536.0f, 864.0f,
+                             1920.0f, 1080.0f );
+    CHECK( dpi.x == 125.0f );
+    CHECK( dpi.y == 250.0f );
+
+    // SCALING_FACTOR logical presentation: the frame is drawn at half the window
+    // size, so the pointer follows the frame, not the window.
+    const pointer_pos half = cata_imgui::pointer_to_draw_space( 100.0f, 200.0f, 1920.0f, 1080.0f,
+                              960.0f, 540.0f );
+    CHECK( half.x == 50.0f );
+    CHECK( half.y == 100.0f );
+
+    // The top-left corner never moves: there is no additive term, which is what
+    // a constant "hit is N pixels lower than the drawn row" needs.
+    const pointer_pos origin = cata_imgui::pointer_to_draw_space( 0.0f, 0.0f, 1536.0f, 864.0f,
+                               1920.0f, 1080.0f );
+    CHECK( origin.x == 0.0f );
+    CHECK( origin.y == 0.0f );
+
+    // Two rows 24 px apart stay 24 px apart in draw space (scaled, not shifted).
+    const pointer_pos a = cata_imgui::pointer_to_draw_space( 10.0f, 300.0f, 1536.0f, 864.0f,
+                           1920.0f, 1080.0f );
+    const pointer_pos b = cata_imgui::pointer_to_draw_space( 10.0f, 324.0f, 1536.0f, 864.0f,
+                           1920.0f, 1080.0f );
+    CHECK( b.y - a.y == 30.0f );
+
+    // Round trip returns the window position for every case.
+    const pointer_pos back = cata_imgui::pointer_to_window_space( dpi.x, dpi.y, 1536.0f, 864.0f,
+                             1920.0f, 1080.0f );
+    CHECK( back.x == 100.0f );
+    CHECK( back.y == 200.0f );
+
+    // A degenerate size (window or draw size still zero before the first frame)
+    // is passed through unchanged instead of dividing by zero.
+    const pointer_pos degenerate = cata_imgui::pointer_to_draw_space( 7.0f, 9.0f, 0.0f, 0.0f,
+                                    1920.0f, 1080.0f );
+    CHECK( degenerate.x == 7.0f );
+    CHECK( degenerate.y == 9.0f );
+}
+
+TEST_CASE( "aim row hit band is centred on the drawn row", "[aim][snapshot][ui]" )
+{
+    // Real project metrics: 18 px font, FramePadding.y 4, ItemSpacing.y 6, so a
+    // row's frame (checkbox included) is 26 px tall. The Selectable covers the
+    // label line plus half an item spacing above and below.
+    const aim_row_hit row = aim_row_hit_from_layout( 336.0f, 26.0f, 18.0f, 4.0f, 6.0f );
+    CHECK( row.draw_top == 336.0f );
+    CHECK( row.draw_bottom == 362.0f );
+    CHECK( row.hit_top == 337.0f );
+    CHECK( row.hit_bottom == 361.0f );
+
+    // The invariant the trace checks at runtime: the clickable band is centred
+    // on the drawn row, so clicking the drawn centre cannot select a neighbour.
+    const float draw_y = aim_band_center( row.draw_top, row.draw_bottom );
+    const float hit_y = aim_band_center( row.hit_top, row.hit_bottom );
+    CHECK( draw_y == 349.0f );
+    CHECK( hit_y == 349.0f );
+    CHECK( hit_y - draw_y == 0.0f );
+    CHECK( std::abs( hit_y - draw_y ) <= 2.0f );
+    // And that drawn centre is inside the clickable band.
+    CHECK( hit_y >= row.hit_top );
+    CHECK( hit_y <= row.hit_bottom );
+
+    // Adjacent rows tile without a dead line: row 0's hit band ends exactly
+    // where row 1's (24 px lower) begins, so a click in the gap belongs to one
+    // of the two rows instead of falling through to the list background.
+    const aim_row_hit next = aim_row_hit_from_layout( 360.0f, 26.0f, 18.0f, 4.0f, 6.0f );
+    CHECK( next.hit_top == row.hit_bottom );
+
+    // Empty bands have no centre.
+    CHECK( aim_band_center( 10.0f, 10.0f ) < 0.0f );
+    CHECK( aim_band_center( 20.0f, 10.0f ) < 0.0f );
+}
+
+TEST_CASE( "aim container picker cursor only walks destinations it can use",
+           "[aim][snapshot][ui]" )
+{
+    // Empty picker: nothing to highlight.
+    CHECK( aim_pick_cursor( -1, 1, false, false, 0 ) == -1 );
+
+    // Opening preselects the first destination; the first Down must move off it
+    // (the round-8 defect: Down left the highlight on jeans and Return put the
+    // item into jeans).
+    CHECK( aim_pick_cursor( -1, 0, false, false, 3 ) == 0 );
+    CHECK( aim_pick_cursor( 0, 1, false, false, 3 ) == 1 );
+    CHECK( aim_pick_cursor( 1, 1, false, false, 3 ) == 2 );
+    CHECK( aim_pick_cursor( 2, 1, false, false, 3 ) == 2 );
+    CHECK( aim_pick_cursor( 0, -1, false, false, 3 ) == 0 );
+    CHECK( aim_pick_cursor( 2, -1, false, false, 3 ) == 1 );
+    // PageUp/PageDown pass their own step and clamp at the ends.
+    CHECK( aim_pick_cursor( 0, 10, false, false, 3 ) == 2 );
+    CHECK( aim_pick_cursor( 2, -10, false, false, 3 ) == 0 );
+    // Home/End.
+    CHECK( aim_pick_cursor( 2, 0, true, false, 4 ) == 0 );
+    CHECK( aim_pick_cursor( 0, 0, false, true, 4 ) == 3 );
+    // The list can shrink while the picker is open (a container filled up); the
+    // stale cursor clamps onto the last usable destination instead of vanishing.
+    CHECK( aim_pick_cursor( 5, 0, false, false, 2 ) == 1 );
+    // Disabled destinations are excluded from `count`, so a click/Down cannot
+    // park the highlight on a row Return would refuse.
+    CHECK( aim_pick_cursor( 1, 1, false, false, 2 ) == 1 );
 }
 
 TEST_CASE( "aim keyboard cursor clamps at the list edges", "[aim][ui]" )

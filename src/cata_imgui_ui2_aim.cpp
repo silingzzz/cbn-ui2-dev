@@ -113,6 +113,15 @@ bool g_activity_hold = false;
 std::string g_drop_confirm_key;
 bool g_open_drop_confirm = false;
 bool g_open_container_popup = false;
+// Highlighted destination in the container picker: an index into the rows that
+// can actually accept the item, so a disabled destination never receives the
+// highlight. Kept here (instead of relying on ImGui navigation) because the
+// picker opens from a button: ImGui's cursor starts outside a mouse-opened
+// popup, so Down was spent entering it and the highlight never moved.
+int g_container_cursor = -1;
+// Set from draw() once the picker is on screen; the SDL event layer reads it to
+// route Up/Down to the picker instead of the item list behind it.
+bool g_container_picker_visible = false;
 
 auto to_kg( units::mass m ) -> double
 {
@@ -843,6 +852,8 @@ void set_open( bool open )
     if( !open ) {
         g_pending = {};
         g_nav_request = {};
+        g_container_cursor = -1;
+        g_container_picker_visible = false;
     }
 }
 
@@ -851,14 +862,18 @@ auto handle_key( int sdl_key, bool text_input ) -> bool
     if( !g_open || text_input ) {
         return false;
     }
-    // A dropdown / modal owns the arrows while it is open (the container picker
-    // and the drop confirmation both need them), so only queue list movement
-    // when nothing above the list is active.
-    if( ImGui::GetCurrentContext() != nullptr &&
+    const aim_nav_action action = aim_nav_action_for_key( sdl_key );
+    if( action == aim_nav_action::none ) {
+        return false;
+    }
+    // The container picker owns the arrows while it is up: they move its cursor.
+    // Any other popup (drop confirmation) keeps them to itself, so the list
+    // behind a modal never moves.
+    if( !g_container_picker_visible && ImGui::GetCurrentContext() != nullptr &&
         ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
         return false;
     }
-    switch( aim_nav_action_for_key( sdl_key ) ) {
+    switch( action ) {
         case aim_nav_action::down:
             ++g_nav_request.delta;
             return true;
@@ -984,6 +999,8 @@ void reset_session()
     g_drop_confirm_key.clear();
     g_open_drop_confirm = false;
     g_open_container_popup = false;
+    g_container_cursor = -1;
+    g_container_picker_visible = false;
     g_scroll_to_selected = false;
     g_focus_pending = false;
     g_nav_request = {};
@@ -1201,7 +1218,14 @@ void draw()
     // next overlay frame runs: a synthetic key that is released between two
     // 30 Hz frames would otherwise be invisible to IsKeyPressed().
     const aim_nav_request nav = take_nav_request();
-    if( !nav.is_empty() ) {
+    // Where the arrows belong this frame: the container picker's own cursor when
+    // it is up, the item list otherwise, nowhere while another popup (the drop
+    // confirmation) owns them.
+    const bool container_picker_open = ImGui::IsPopupOpen( "放入容器##aim" );
+    const bool other_popup_open = !container_picker_open &&
+                                  ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                      ImGuiPopupFlags_AnyPopupLevel );
+    if( !nav.is_empty() && !container_picker_open && !other_popup_open ) {
         const int visible_count = static_cast<int>( visible.size() );
         int cursor = -1;
         for( int i = 0; i < visible_count; ++i ) {
@@ -1629,6 +1653,34 @@ void draw()
                 band.row = static_cast<int>( idx );
                 band.row_top = band_top;
                 band.row_bottom = ImGui::GetItemRectMax().y;
+                // The row's clickable rect as ImGui submitted it, so the offset
+                // trace can compare the pointer against the band that actually
+                // receives clicks instead of the band that merely gets drawn.
+                band.hit_top = row_min.y;
+                band.hit_bottom = row_max.y;
+                // Invariant: the clickable band must be centred on the drawn
+                // row. The arithmetic lives in aim_row_hit_from_layout() and is
+                // unit-tested; a layout/style change that breaks it shows up here
+                // (pointer-at-centre regressions used to be invisible because the
+                // trace compared the pointer against the same space it drew in).
+                // Movable rows lead with a checkbox (frame height, baseline
+                // FramePadding.y); worn/wielded rows lead with a flat dummy, so
+                // their label starts on the line top.
+                const float row_frame_height = movable ? ImGui::GetFrameHeight() : 20.0f;
+                const float row_base = movable ? ImGui::GetStyle().FramePadding.y : 0.0f;
+                const aim_row_hit expected_hit = aim_row_hit_from_layout(
+                                                     band_top, row_frame_height,
+                                                     ImGui::GetTextLineHeight(), row_base,
+                                                     ImGui::GetStyle().ItemSpacing.y );
+                if( std::abs( aim_band_center( expected_hit.hit_top, expected_hit.hit_bottom ) -
+                              aim_band_center( band.hit_top, band.hit_bottom ) ) > 2.0f ) {
+                    char note[192];
+                    std::snprintf( note, sizeof( note ),
+                                   "aimrow_geom row=%zu mismatch model=(%.1f,%.1f) hit=(%.1f,%.1f)",
+                                   idx, expected_hit.hit_top, expected_hit.hit_bottom,
+                                   band.hit_top, band.hit_bottom );
+                    cata_imgui::trace_note( note );
+                }
                 if( g_selected == static_cast<int>( idx ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     ImGui::Indent( 30.0f );
@@ -1690,11 +1742,31 @@ void draw()
                 } else if( zone.zone == aim_list_zone::action_strip ) {
                     zone_name = "strip";
                 }
-                char note[192];
+                // Real click rect of the row the pointer belongs to, and how far
+                // the pointer sits off that band's centre. A click meant for a
+                // row is correct when hit_dy is within a pixel or two of 0; the
+                // number is printed in the same space ImGui hit-tests in, so a
+                // run can tell "the app moved the hit" from "the injected click
+                // was somewhere else".
+                const aim_row_band *zone_band = nullptr;
+                for( const aim_row_band &band : g_row_bands ) {
+                    if( band.row == zone.row ) {
+                        zone_band = &band;
+                        break;
+                    }
+                }
+                const float hit_dy = zone_band != nullptr ?
+                                     ImGui::GetIO().MousePos.y -
+                                     aim_band_center( zone_band->hit_top,
+                                                      zone_band->hit_bottom ) : 0.0f;
+                char note[256];
                 std::snprintf( note, sizeof( note ),
-                               "aimhover win=%d zone=%s band=%d row=%d down=%d want=%d mouse=(%.0f,%.0f)",
+                               "aimhover win=%d zone=%s band=%d row=%d down=%d want=%d "
+                               "hit=(%.0f,%.0f) hit_dy=%.1f mouse=(%.0f,%.0f)",
                                list_hovered ? 1 : 0, zone_name, zone.row, hovered_row,
                                mouse_down ? 1 : 0, ImGui::GetIO().WantCaptureMouse ? 1 : 0,
+                               zone_band != nullptr ? zone_band->hit_top : 0.0f,
+                               zone_band != nullptr ? zone_band->hit_bottom : 0.0f, hit_dy,
                                ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y );
                 cata_imgui::trace_note( note );
                 g_traced_list_hovered = list_hovered;
@@ -1860,8 +1932,13 @@ void draw()
     if( g_open_container_popup ) {
         ImGui::OpenPopup( "放入容器##aim" );
         g_open_container_popup = false;
+        // Pre-highlight the first destination. The picker owns its cursor (see
+        // below), so this is the row Return activates before any Up/Down.
+        g_container_cursor = 0;
     }
+    g_container_picker_visible = false;
     if( ImGui::BeginPopup( "放入容器##aim" ) ) {
+        g_container_picker_visible = true;
         if( ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
             ImGui::CloseCurrentPopup();
         }
@@ -1875,30 +1952,72 @@ void draw()
             const item *child = resolution.live;
             ImGui::Text( "把 %s 放入：", plain_name( *child ).c_str() );
             ImGui::Separator();
-            int shown = 0;
+            // Snapshot the destinations first: the keyboard cursor, the mouse
+            // click and the drawn highlight must all see the same list, and the
+            // cursor only ever addresses rows the item can actually go into.
+            std::vector<ui2::gear::container_target> here;
+            std::vector<std::string> refusal;
+            int pick_count = 0;
             for( const ui2::gear::container_target &target : ui2::gear::container_targets( you ) ) {
                 if( target.ptr == nullptr ) {
                     continue;
                 }
-                const std::string reason = ui2::gear::container_rejection( *target.ptr, *child );
+                refusal.push_back( ui2::gear::container_rejection( *target.ptr, *child ) );
+                if( refusal.back().empty() ) {
+                    ++pick_count;
+                }
+                here.push_back( target );
+            }
+            // ImGui navigation is deliberately not used for these rows: the
+            // picker opens from a button, so ImGui's cursor starts outside the
+            // popup and the first Down is spent entering it (the highlight
+            // stayed on the first destination and Return confirmed it). The
+            // queued Up/Down/PageUp/PageDown/Home/End drive this cursor instead.
+            g_container_cursor = container_picker_open ?
+                                 aim_pick_cursor( g_container_cursor, nav.delta, nav.to_home,
+                                                  nav.to_end, pick_count ) :
+                                 aim_pick_cursor( g_container_cursor, 0, false, false, pick_count );
+            if( container_picker_open && !nav.is_empty() ) {
+                char note[128];
+                std::snprintf( note, sizeof( note ),
+                               "aim_container_nav delta=%d home=%d end=%d cursor=%d count=%d",
+                               nav.delta, nav.to_home ? 1 : 0, nav.to_end ? 1 : 0,
+                               g_container_cursor, pick_count );
+                cata_imgui::trace_note( note );
+            }
+            const bool confirm = ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
+                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter );
+            int pick_index = 0;
+            for( std::size_t i = 0; i < here.size(); ++i ) {
                 char label[640];
-                if( reason.empty() ) {
-                    std::snprintf( label, sizeof( label ), "%s##aimcont%zu", target.path.c_str(),
-                                   static_cast<std::size_t>( shown ) );
-                    if( ImGui::Selectable( label ) ) {
-                        queue_container_action( snap.rows[static_cast<std::size_t>( g_selected )],
-                                                target.key );
-                        ImGui::CloseCurrentPopup();
-                    }
+                const bool accepts = refusal[i].empty();
+                const bool highlighted = accepts && pick_index == g_container_cursor;
+                if( accepts ) {
+                    std::snprintf( label, sizeof( label ), "%s##aimcont%zu",
+                                   here[i].path.c_str(), i );
                 } else {
                     std::snprintf( label, sizeof( label ), "%s（%s）##aimcont%zu",
-                                   target.path.c_str(), reason.c_str(),
-                                   static_cast<std::size_t>( shown ) );
-                    ImGui::Selectable( label, false, ImGuiSelectableFlags_Disabled );
+                                   here[i].path.c_str(), refusal[i].c_str(), i );
                 }
-                ++shown;
+                // NoNav keeps ImGui from putting a second, independent highlight
+                // on these rows; the panel's cursor is the only one on screen.
+                ImGui::PushItemFlag( ImGuiItemFlags_NoNav, true );
+                const bool clicked = ImGui::Selectable(
+                                         label, highlighted,
+                                         accepts ? ImGuiSelectableFlags_None :
+                                         ImGuiSelectableFlags_Disabled );
+                ImGui::PopItemFlag();
+                if( accepts && ( clicked || ( highlighted && confirm ) ) ) {
+                    queue_container_action( snap.rows[static_cast<std::size_t>( g_selected )],
+                                            here[i].key );
+                    ImGui::CloseCurrentPopup();
+                    break;
+                }
+                if( accepts ) {
+                    ++pick_index;
+                }
             }
-            if( shown == 0 ) {
+            if( here.empty() ) {
                 ImGui::TextDisabled( "没有可用容器。" );
             }
         }
@@ -1959,7 +2078,8 @@ void draw()
     // strip is submitted: a merely navigation-focused button is not "active", so
     // IsAnyItemActive() alone let Return fire both.
     if( !ImGui::GetIO().WantTextInput &&
-        ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) ) {
+        ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) &&
+        !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
         const bool row_key_allowed =
             aim_row_key_fallback_allowed( strip_button_focused, row_nav_focused,
                                           ImGui::IsAnyItemFocused() );

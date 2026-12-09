@@ -11,6 +11,29 @@ union SDL_Event;
 namespace cata_imgui
 {
 
+/// One pointer position in the coordinate space ImGui draws in.
+struct pointer_pos {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+/// Map a pointer position from SDL window coordinates into the space the frame
+/// is drawn in. Hit-testing only works when it uses the same mapping as
+/// rendering, and io.DisplaySize is the renderer's draw size, so the pointer
+/// must be scaled by exactly draw_size / window_size. The mapping is purely
+/// proportional: no additive term, so the top-left of the window is the
+/// top-left of the frame and a drawn row and the row a click hits can never
+/// drift apart by a constant offset. (The previous path asked SDL to convert
+/// through its *current* render state -- viewport, render scale and logical
+/// rect, read while no frame was being drawn -- so leftover state there shifted
+/// every hit by the same number of pixels in Y.)
+auto pointer_to_draw_space( float window_x, float window_y, float window_w, float window_h,
+                            float draw_w, float draw_h ) -> pointer_pos;
+
+/// Inverse of pointer_to_draw_space(). Used by tests to prove the round trip.
+auto pointer_to_window_space( float draw_x, float draw_y, float window_w, float window_h,
+                              float draw_w, float draw_h ) -> pointer_pos;
+
 /// True when the ImGui context has been created and the feature flag is on.
 auto initialized() -> bool;
 
