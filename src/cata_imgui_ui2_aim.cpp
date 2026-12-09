@@ -357,19 +357,18 @@ void apply_anchor_result( const aim_anchor_result &anchored )
     g_status = "物品已变化：选择已清除";
 }
 
-/// Re-point the panel selection after a successful action. `mutations` is what
-/// the action did to the selected stack's members (the call site held the live
-/// instance, so it knows); the anchor turns that into "which row still holds the
-/// leftovers" without ever re-identifying a row by slot.
-void keep_selection_after_action( const std::vector<aim_member_mutation> &mutations )
+/// Re-point the panel selection after a successful action. `selection` is the
+/// acted row's anchor captured before the action and `mutations` is what the
+/// action did to its members (the call site held the live instance, so it
+/// knows); the same anchor function the frame uses turns that into "which row
+/// still holds the leftovers" without re-identifying a row by slot.
+void keep_selection_after_action( const aim_carried_selection &selection,
+                                  const std::vector<aim_member_mutation> &mutations )
 {
-    if( g_selected < 0 || g_selected_anchor.key.empty() ) {
-        return;
-    }
     const aim_snapshot snap = build_aim_snapshot( get_avatar() );
     apply_anchor_result( aim_anchor_selection(
                              get_avatar(), snap,
-                             { .selection = g_selected_anchor, .mutations = mutations } ) );
+                             { .selection = selection, .mutations = mutations } ) );
     if( g_selected >= 0 ) {
         g_scroll_to_selected = true;
     }
@@ -627,12 +626,10 @@ void apply_pending_action()
                 clear_selection();
                 g_status = "背包已变化：选择已清除，请重新选择";
             }
-            if( result == aim_move_result::started ) {
-                // The move runs as an activity: nothing left the stack yet, so
-                // no member change is reported. The next frame re-validates the
-                // unchanged row and the activity completion clears it if needed.
-                keep_selection_after_action( {} );
-            }
+            // A started move only assigns an activity; the stack is untouched
+            // for now, so there is no member change to report. The next frame
+            // re-validates the still-unchanged row and the activity completion
+            // clears it if the items really left.
             break;
         }
         case pending_kind::batch_move: {
@@ -694,6 +691,17 @@ void apply_pending_action()
             // container, the ground or the worn list, and the anchor must be
             // told which member left rather than re-identify a live row later.
             const std::string acted_identity = aim_item_fingerprint( *it );
+            // Anchor of the row the action really runs on, read while the stack
+            // is still intact. Its members cannot be recovered afterwards.
+            const aim_snapshot before = build_aim_snapshot( you );
+            aim_carried_selection acted_anchor;
+            for( const aim_row &row : before.rows ) {
+                if( row.identity.source == pending.row.identity.source &&
+                    row.identity.fingerprint == pending.row.identity.fingerprint ) {
+                    acted_anchor = aim_carried_selection_from( you, before, row );
+                    break;
+                }
+            }
             bool action_completed = false;
             switch( pending.kind ) {
                 case pending_kind::use:
@@ -787,9 +795,9 @@ void apply_pending_action()
                 default:
                     break;
             }
-            if( action_completed ) {
-                keep_selection_after_action( member_mutations_after( pending.kind,
-                                              acted_identity ) );
+            if( action_completed && !acted_anchor.key.empty() ) {
+                keep_selection_after_action(
+                    acted_anchor, member_mutations_after( pending.kind, acted_identity ) );
             }
             break;
         }
