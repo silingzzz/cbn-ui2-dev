@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -1958,6 +1959,293 @@ TEST_CASE( "ui2 shell escape closes exactly one layer per press", "[aim][ui]" )
     ui2::aim::reset_session();
     ui2::shell::close_all();
     ui2::shell::reset_session();
+}
+
+// ---------------------------------------------------------------------------
+// 0.3.2 stage 1: the selected row is anchored by the stack's member
+// fingerprints, so a partial move or a slot shift keeps the row, while a
+// different same-type stack sliding into the slot is never adopted.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+auto contains_fingerprint( const std::vector<std::string> &members,
+                           const std::string &fingerprint ) -> bool
+{
+    return std::ranges::find( members, fingerprint ) != members.end();
+}
+
+} // namespace
+
+TEST_CASE( "aim partial move keeps the row anchored when the front leaves",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // One backpack stack of two knives: the front has the older birthday, the
+    // second one becomes the front once the first is moved out.
+    item *first = &you.i_add( item::spawn( "pockknife" ) );
+    auto newer = item::spawn( "pockknife" );
+    newer->set_birthday( calendar::turn + 1_hours );
+    item *second = &you.i_add( std::move( newer ) );
+    REQUIRE( first != nullptr );
+    REQUIRE( second != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const aim_row *row = find_row( snap, "pockknife" );
+    REQUIRE( row != nullptr );
+    REQUIRE( row->count == 2 );
+    const aim_carried_selection selection = aim_carried_selection_from( you, *row );
+    REQUIRE( selection.members.size() == 2 );
+
+    REQUIRE( aim_move_items( you, row->stack_index, row->type_id, 1,
+                             tripoint_rel_ms::zero() ) == aim_move_result::started );
+    finish_activity( you );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    const aim_row *remaining = find_row( after, "pockknife" );
+    REQUIRE( remaining != nullptr );
+    CHECK( remaining->count == 1 );
+    // The moved-out front left; the remaining row now starts at the second item.
+    CHECK( remaining->identity.fingerprint == aim_item_fingerprint( *second ) );
+    // r16: the slot key itself must not change on a partial move.
+    CHECK( aim_row_key( *remaining ) == selection.key );
+
+    const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
+    CHECK( anchored.status == aim_anchor_status::kept );
+    REQUIRE( anchored.row >= 0 );
+    CHECK( &after.rows[static_cast<std::size_t>( anchored.row )] == remaining );
+    CHECK( contains_fingerprint( anchored.selection.members, remaining->selection_fingerprint ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim selection follows the stack when an earlier stack disappears",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Two independent stacks of the same type (different instance vars), so the
+    // target really moves from slot 1 to slot 0 when the earlier stack is gone.
+    item *earlier = add_tagged_item( you, "pockknife", "earlier" );
+    item *target = add_tagged_item( you, "pockknife", "target" );
+    REQUIRE( earlier != nullptr );
+    REQUIRE( target != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    CHECK( target_row->stack_index == 1 );
+    const aim_carried_selection selection = aim_carried_selection_from( you, *target_row );
+    const auto target_birthday = target->birthday();
+
+    CHECK( you.inv_remove_item( earlier ) );
+    const aim_snapshot after = build_aim_snapshot( you );
+
+    const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
+    CHECK( anchored.status == aim_anchor_status::migrated );
+    REQUIRE( anchored.row >= 0 );
+    const aim_row &moved = after.rows[static_cast<std::size_t>( anchored.row )];
+    // The slot key really changed: this is the migration case, not a key hit.
+    CHECK( aim_row_key( moved ) != selection.key );
+    CHECK( anchored.selection.key == aim_row_key( moved ) );
+    // The selection followed the target stack, not whatever took the slot.
+    item *live = aim_row_item( you, moved );
+    REQUIRE( live == target );
+    CHECK( live->birthday() == target_birthday );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim selection does not adopt a same-type stack sliding into the slot",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    item *selected = add_tagged_item( you, "pockknife", "selected" );
+    item *slider = add_tagged_item( you, "pockknife", "slider" );
+    REQUIRE( selected != nullptr );
+    REQUIRE( slider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> selected_row = row_for_pointer( you, snap, selected );
+    REQUIRE( selected_row );
+    CHECK( selected_row->stack_index == 0 );
+    const aim_carried_selection selection = aim_carried_selection_from( you, *selected_row );
+
+    CHECK( you.inv_remove_item( selected ) );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> slider_row = row_for_pointer( you, after, slider );
+    REQUIRE( slider_row );
+    // The old implementation re-validated on the key alone, which matches here.
+    CHECK( slider_row->stack_index == 0 );
+    CHECK( aim_row_key( *slider_row ) == selection.key );
+
+    // With members, the key hit is not enough: the front is not one of the
+    // selected stack's members, so the selection must clear instead of moving
+    // onto the other stack.
+    const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
+    CHECK( anchored.status == aim_anchor_status::gone );
+    CHECK( anchored.row == -1 );
+    CHECK( anchored.selection.key.empty() );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim charge consumption keeps the row anchored", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    // One bread stack only: a second same-type stack may be re-ordered by
+    // restack after the charge is consumed, which is a slot move (migration),
+    // not what this case is about.
+    item *target = add_tagged_item( you, "bread", "target" );
+    REQUIRE( target != nullptr );
+    const int target_charges = target->charges;
+    REQUIRE( target_charges > 0 );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
+    REQUIRE( target_row );
+    const aim_carried_selection selection = aim_carried_selection_from( you, *target_row );
+
+    REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    REQUIRE( target->charges == target_charges - 1 );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> remaining = row_for_pointer( you, after, target );
+    REQUIRE( remaining );
+    // Charges are outside the selection fingerprint, so the key and members hold.
+    CHECK( aim_row_key( *remaining ) == selection.key );
+    const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
+    CHECK( anchored.status == aim_anchor_status::kept );
+    CHECK( contains_fingerprint( selection.members, remaining->selection_fingerprint ) );
+    CHECK( remaining->count == target_charges - 1 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim container fill/empty keeps the row anchored", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    item *bottle = add_tagged_item( you, "bottle_plastic", "bottle" );
+    REQUIRE( bottle != nullptr );
+    REQUIRE( bottle->contents.empty() );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> empty_row = row_for_pointer( you, snap, bottle );
+    REQUIRE( empty_row );
+    const aim_carried_selection selection = aim_carried_selection_from( you, *empty_row );
+
+    // Fill it: the contents count changes, the stack identity must not.
+    bottle->put_in( item::spawn( "water", calendar::start_of_cataclysm, 2 ) );
+    REQUIRE_FALSE( bottle->contents.empty() );
+    const aim_snapshot filled = build_aim_snapshot( you );
+    const std::optional<aim_row> filled_row = row_for_pointer( you, filled, bottle );
+    REQUIRE( filled_row );
+    CHECK( aim_row_key( *filled_row ) == selection.key );
+    CHECK( filled_row->selection_fingerprint == empty_row->selection_fingerprint );
+    CHECK( aim_anchor_selection( you, filled, selection ).status == aim_anchor_status::kept );
+
+    // Empty it again: still the same row.
+    bottle->contents.clear_items();
+    REQUIRE( bottle->contents.empty() );
+    const aim_snapshot emptied = build_aim_snapshot( you );
+    const std::optional<aim_row> emptied_row = row_for_pointer( you, emptied, bottle );
+    REQUIRE( emptied_row );
+    CHECK( aim_row_key( *emptied_row ) == selection.key );
+    CHECK( aim_anchor_selection( you, emptied, selection ).status == aim_anchor_status::kept );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim identical members keep the row without ambiguity", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Two state-identical knives share one stack; the member list de-duplicates
+    // them instead of reporting a fingerprint collision.
+    item *first = &you.i_add( item::spawn( "pockknife" ) );
+    item *second = &you.i_add( item::spawn( "pockknife" ) );
+    REQUIRE( first != nullptr );
+    REQUIRE( second != nullptr );
+    REQUIRE( aim_item_fingerprint( *first ) == aim_item_fingerprint( *second ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const aim_row *row = find_row( snap, "pockknife" );
+    REQUIRE( row != nullptr );
+    REQUIRE( row->count == 2 );
+    const aim_carried_selection selection = aim_carried_selection_from( you, *row );
+    CHECK( selection.members.size() == 1 );
+
+    REQUIRE( aim_move_items( you, row->stack_index, row->type_id, 1,
+                             tripoint_rel_ms::zero() ) == aim_move_result::started );
+    finish_activity( you );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    const aim_row *remaining = find_row( after, "pockknife" );
+    REQUIRE( remaining != nullptr );
+    CHECK( remaining->count == 1 );
+    const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
+    CHECK( anchored.status == aim_anchor_status::kept );
+    CHECK( anchored.status != aim_anchor_status::ambiguous );
+    CHECK( contains_fingerprint( anchored.selection.members, remaining->selection_fingerprint ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim worn row keys stay instance based", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    auto first_piece = item::spawn( "jeans" );
+    first_piece->set_var( "aim_test_tag", "first" );
+    item *first = first_piece.get();
+    REQUIRE( first != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( first_piece ), false ) );
+    auto second_piece = item::spawn( "jeans" );
+    second_piece->set_var( "aim_test_tag", "second" );
+    item *second = second_piece.get();
+    REQUIRE( second != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( second_piece ), false ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> first_row = row_for_pointer( you, snap, first );
+    const std::optional<aim_row> second_row = row_for_pointer( you, snap, second );
+    REQUIRE( first_row );
+    REQUIRE( second_row );
+    REQUIRE( first_row->source == aim_row_source::worn );
+
+    // Worn rows are one instance per slot, so the key keeps the fingerprint and
+    // two same-type pieces never share it.
+    CHECK( first_row->identity.fingerprint != second_row->identity.fingerprint );
+    CHECK( aim_row_key( *first_row ).ends_with( first_row->identity.fingerprint ) );
+    CHECK( aim_row_key( *second_row ).ends_with( second_row->identity.fingerprint ) );
+    CHECK( aim_row_key( *first_row ) != aim_row_key( *second_row ) );
+
+    // Backpack rows stay slot based: the key must not end with a fingerprint.
+    item *carried = add_tagged_item( you, "jeans", "carried" );
+    REQUIRE( carried != nullptr );
+    const aim_snapshot with_backpack = build_aim_snapshot( you );
+    const std::optional<aim_row> carried_row = row_for_pointer( you, with_backpack, carried );
+    REQUIRE( carried_row );
+    CHECK( carried_row->source == aim_row_source::backpack );
+    CHECK( aim_row_key( *carried_row ).back() == '|' );
+    CHECK_FALSE( aim_row_key( *carried_row ).ends_with( carried_row->identity.fingerprint ) );
+    ui2::aim::reset_session();
 }
 
 #endif // TILES

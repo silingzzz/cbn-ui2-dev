@@ -52,6 +52,15 @@ void append_id_set( const IdSet &ids, std::string &out )
     }
 }
 
+/// Which mutable instance state a fingerprint keeps. Deferred actions need all
+/// of it; the UI's "same stack" anchor must not treat eating, filling or food
+/// rotting as the stack disappearing, so it drops those fields.
+struct fingerprint_options {
+    bool charges = true;
+    bool contents = true;
+    bool rot = true;
+};
+
 /// Append every field that distinguishes one instance from another same-type
 /// instance, then recurse into contents so two identical containers that hold
 /// different things do not share a fingerprint.
@@ -61,19 +70,21 @@ void append_id_set( const IdSet &ids, std::string &out )
 /// item vars, food carries rot, and faults/tags/techniques live on the instance
 /// rather than its type. Omitting them made distinct instances share a
 /// fingerprint and forced the resolver to refuse a perfectly identifiable row.
-void append_item_fingerprint( const item &it, std::string &out, bool include_charges = true,
-                             bool include_contents = true )
+void append_item_fingerprint( const item &it, std::string &out,
+                              const fingerprint_options &opts = {} )
 {
     char head[256];
     std::snprintf( head, sizeof( head ), "{%s|%d|%d|%d|%d|%d|",
                    it.typeId().str().c_str(), to_turn<int>( it.birthday() ), it.damage(),
-                   include_charges ? it.charges : 0, it.is_favorite ? 1 : 0,
-                   include_contents ? static_cast<int>( it.contents.all_items_top().size() ) : 0 );
+                   opts.charges ? it.charges : 0, it.is_favorite ? 1 : 0,
+                   opts.contents ? static_cast<int>( it.contents.all_items_top().size() ) : 0 );
     out += head;
 
     const mtype *corpse = it.get_corpse_mon();
     out += "rot=";
-    out += std::to_string( to_turns<int>( it.get_rot() ) );
+    if( opts.rot ) {
+        out += std::to_string( to_turns<int>( it.get_rot() ) );
+    }
     out += "|mon=";
     if( corpse != nullptr ) {
         out += corpse->id.str();
@@ -95,10 +106,10 @@ void append_item_fingerprint( const item &it, std::string &out, bool include_cha
         out += ',';
     }
     out += '|';
-    if( include_contents ) {
+    if( opts.contents ) {
         for( const item *kid : it.contents.all_items_top() ) {
             if( kid != nullptr ) {
-                append_item_fingerprint( *kid, out, include_charges, include_contents );
+                append_item_fingerprint( *kid, out, opts );
             }
             out += ';';
         }
@@ -146,8 +157,22 @@ auto make_row( const row_options &opts ) -> aim_row
     row.count = opts.count;
     row.weight = opts.weight;
     row.volume = opts.volume;
-    append_item_fingerprint( *opts.first, row.selection_fingerprint, false, false );
+    // Charge counts, contents and rot are deliberately left out: eating one
+    // charge, filling/emptying a container or food ageing must not look like the
+    // row disappearing while the stack is still the same row.
+    append_item_fingerprint( *opts.first, row.selection_fingerprint,
+                             { .charges = false, .contents = false, .rot = false } );
     return row;
+}
+
+/// One stack member's anchor fingerprint: the same fields as a row's
+/// `selection_fingerprint`, so "this row's front is still a member" compares
+/// like with like.
+auto member_fingerprint( const item &it ) -> std::string
+{
+    std::string out;
+    append_item_fingerprint( it, out, { .charges = false, .contents = false, .rot = false } );
+    return out;
 }
 
 /// Every live instance of `type` that a row of `source` could name.
@@ -287,6 +312,110 @@ auto aim_row_key( const aim_row &row ) -> std::string
         key += row.identity.fingerprint;
     }
     return key;
+}
+
+auto aim_row_member_fingerprints( Character &who, const aim_row &row ) -> std::vector<std::string>
+{
+    std::vector<std::string> members;
+    switch( row.source ) {
+        case aim_row_source::backpack: {
+            const location_inventory &inv = who.get_inv();
+            if( row.stack_index >= 0 && row.stack_index < static_cast<int>( inv.size() ) ) {
+                for( const item *member : inv.const_stack( row.stack_index ) ) {
+                    if( member != nullptr ) {
+                        members.push_back( member_fingerprint( *member ) );
+                    }
+                }
+            }
+            break;
+        }
+        case aim_row_source::worn: {
+            const std::vector<item *> &worn = who.worn.as_vector();
+            if( row.source_index >= 0 && row.source_index < static_cast<int>( worn.size() ) &&
+                worn[row.source_index] != nullptr ) {
+                members.push_back( member_fingerprint( *worn[row.source_index] ) );
+            }
+            break;
+        }
+        case aim_row_source::wielded: {
+            const std::vector<item *> wielded = who.wielded_items();
+            if( row.source_index >= 0 && row.source_index < static_cast<int>( wielded.size() ) &&
+                wielded[row.source_index] != nullptr ) {
+                members.push_back( member_fingerprint( *wielded[row.source_index] ) );
+            }
+            break;
+        }
+    }
+    std::ranges::sort( members );
+    const auto [first_duplicate, last] = std::ranges::unique( members );
+    members.erase( first_duplicate, last );
+    return members;
+}
+
+auto aim_carried_selection_from( Character &who, const aim_row &row ) -> aim_carried_selection
+{
+    return {
+        .key = aim_row_key( row ),
+        .source = row.source,
+        .type = row.type_id,
+        .members = aim_row_member_fingerprints( who, row ),
+    };
+}
+
+auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
+                           const aim_carried_selection &selection ) -> aim_anchor_result
+{
+    aim_anchor_result result;
+    if( selection.key.empty() || selection.members.empty() ) {
+        return result;
+    }
+    const auto holds_member = [&selection]( const aim_row &row ) {
+        return std::ranges::find( selection.members, row.selection_fingerprint ) !=
+               selection.members.end();
+    };
+
+    // ① Same key, and the row still starts with one of the recorded members.
+    // The stack itself stayed put; only its front (and so the detail item) may
+    // have changed when the previous front was moved out.
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        const aim_row &row = snap.rows[i];
+        if( aim_row_key( row ) == selection.key && holds_member( row ) ) {
+            result.status = aim_anchor_status::kept;
+            result.row = static_cast<int>( i );
+            result.selection = { .key = selection.key,
+                                 .source = row.source,
+                                 .type = row.type_id,
+                                 .members = aim_row_member_fingerprints( who, row ) };
+            return result;
+        }
+    }
+
+    // ② The key is stale: an earlier stack left, so this stack's slot moved.
+    // Exactly one same-source, same-type row may adopt the members. Zero means
+    // the stack is gone; more than one is a fingerprint collision and guessing
+    // would select the wrong stack.
+    int match = -1;
+    int matches = 0;
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        const aim_row &row = snap.rows[i];
+        if( row.source == selection.source && row.type_id == selection.type &&
+            holds_member( row ) ) {
+            match = static_cast<int>( i );
+            ++matches;
+        }
+    }
+    if( matches == 1 ) {
+        const aim_row &row = snap.rows[static_cast<std::size_t>( match )];
+        result.status = aim_anchor_status::migrated;
+        result.row = match;
+        result.selection = { .key = aim_row_key( row ),
+                             .source = row.source,
+                             .type = row.type_id,
+                             .members = aim_row_member_fingerprints( who, row ) };
+        return result;
+    }
+    result.status = matches > 1 ? aim_anchor_status::ambiguous : aim_anchor_status::gone;
+    return result;
 }
 
 auto resolve_aim_row( Character &who, const aim_row &row ) -> aim_row_resolution

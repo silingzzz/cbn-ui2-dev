@@ -54,6 +54,10 @@ char g_search[64] = "";
 std::string g_category;   // empty = all categories
 int g_selected = -1;      // index into the snapshot rows of the current frame
 std::string g_selected_key;   // stable row identity for re-validation
+// Members of the selected stack at the moment it was selected. The key alone
+// cannot tell "this stack moved" from "another same-type stack slid into the
+// slot"; the members close that gap and drop charges/contents/rot changes.
+aim_carried_selection g_selected_anchor;
 int g_dest_index = 0;
 int g_move_amount = 1;
 bool g_move_pending = false;
@@ -397,6 +401,15 @@ auto restored_row_index( const aim_snapshot &snap, const aim_row &previous,
     return matches.size() == 1 ? matches.front() : -1;
 }
 
+/// Drop the selection and its anchor together. They describe the same row and
+/// must never be cleared independently.
+void clear_selection()
+{
+    g_selected = -1;
+    g_selected_key.clear();
+    g_selected_anchor = {};
+}
+
 /// Re-point the panel selection at the same instance after a successful
 /// action, clear it when the instance really disappeared.
 void keep_selection_after_action( const aim_row &previous, pending_kind kind )
@@ -408,12 +421,13 @@ void keep_selection_after_action( const aim_row &previous, pending_kind kind )
                                     kind == pending_kind::takeoff;
     const int idx = restored_row_index( snap, previous, preferred, prefer_destination );
     if( idx < 0 ) {
-        g_selected = -1;
-        g_selected_key.clear();
+        clear_selection();
         return;
     }
+    const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
     g_selected = idx;
-    g_selected_key = row_key( snap.rows[static_cast<std::size_t>( idx )] );
+    g_selected_key = row_key( row );
+    g_selected_anchor = aim_carried_selection_from( get_avatar(), row );
     g_scroll_to_selected = true;
 }
 
@@ -633,8 +647,7 @@ void apply_pending_action()
                 g_status = "移动已提交。";
             } else {
                 cata_imgui::end_legacy_popup();
-                g_selected = -1;
-                g_selected_key.clear();
+                clear_selection();
                 g_status = "背包已变化：选择已清除，请重新选择";
             }
             if( result == aim_move_result::started ) {
@@ -657,8 +670,7 @@ void apply_pending_action()
                 g_status = "批量移动已提交。";
             } else {
                 cata_imgui::end_legacy_popup();
-                g_selected = -1;
-                g_selected_key.clear();
+                clear_selection();
                 g_checked_keys.clear();
                 g_status = "背包已变化：批量选择已清除，请重新选择";
             }
@@ -693,8 +705,7 @@ void apply_pending_action()
                 // action strip visible: the player can move one copy and retry.
                 // Only a stale row drops the selection.
                 if( resolution.status == aim_row_resolve_status::stale ) {
-                    g_selected = -1;
-                    g_selected_key.clear();
+                    clear_selection();
                 }
                 break;
             }
@@ -949,6 +960,9 @@ void toggle()
         clear_search();
     } else {
         trace_avatar_position( "aim_toggle_close" );
+        // A closed panel keeps no selection anchor: the stack it described may
+        // be gone or replaced by the time the panel is opened again.
+        clear_selection();
         // A press that never saw its release (panel closed mid-click) must not
         // survive into the next session and pair with an unrelated click.
         g_hit_press = aim_hit_press{};
@@ -973,6 +987,9 @@ void set_open( bool open )
     g_open = open;
     if( !open ) {
         g_pending = {};
+        // Same lifetime rule as toggle(): a closed panel holds no selection or
+        // anchor, so a reopened panel never re-validates against an old stack.
+        clear_selection();
         g_nav_request = {};
         g_container_cursor = -1;
         g_container_picker_visible = false;
@@ -1139,8 +1156,7 @@ void reset_session()
     g_open = false;
     clear_search();
     g_pending = {};
-    g_selected = -1;
-    g_selected_key.clear();
+    clear_selection();
     g_checked_keys.clear();
     g_move_pending = false;
     g_pickup_pending = false;
@@ -1182,6 +1198,9 @@ void draw()
     if( !g_open ) {
         // Closed: nothing will be laid out, so the clicks of this frame die here.
         discard_pending_clicks();
+        // The title-bar X also lands here on the next frame; a closed panel must
+        // not keep the selection or the anchor that described it.
+        clear_selection();
         return;
     }
 
@@ -1199,21 +1218,35 @@ void draw()
     const bool busy = g_pending.kind != pending_kind::none ||
                       static_cast<bool>( you.activity );
 
-    // Re-validate the selection against the freshly built snapshot. The row key
-    // carries source, type, slot and the instance fingerprint; the slot only
-    // keeps simultaneously visible rows apart, actions re-resolve by fingerprint.
+    // Re-validate the selection against the freshly built snapshot. The key
+    // locates the row; the recorded members decide whether that row is still the
+    // same stack. Without members (nothing recorded) fall back to key equality.
     if( g_selected >= 0 ) {
         bool still_valid = false;
-        for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
-            if( row_key( snap.rows[i] ) == g_selected_key ) {
-                g_selected = static_cast<int>( i );
+        if( !g_selected_anchor.members.empty() ) {
+            const aim_anchor_result anchored = aim_anchor_selection( you, snap, g_selected_anchor );
+            if( anchored.status == aim_anchor_status::kept ||
+                anchored.status == aim_anchor_status::migrated ) {
+                g_selected = anchored.row;
+                g_selected_key = anchored.selection.key;
+                g_selected_anchor = anchored.selection;
                 still_valid = true;
-                break;
+            } else if( anchored.status == aim_anchor_status::ambiguous ) {
+                clear_selection();
+                g_status = "同型物品指纹冲突：无法唯一确定选中行，已清除选择";
+                still_valid = true;   // handled, not a plain key miss
+            }
+        } else {
+            for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+                if( row_key( snap.rows[i] ) == g_selected_key ) {
+                    g_selected = static_cast<int>( i );
+                    still_valid = true;
+                    break;
+                }
             }
         }
         if( !still_valid ) {
-            g_selected = -1;
-            g_selected_key.clear();
+            clear_selection();
             g_status = "物品已变化：选择已清除";
         }
     }
@@ -1367,9 +1400,13 @@ void draw()
 
     ImGui::Separator();
 
-    auto select_row = [&snap]( std::size_t idx, aim_select_origin origin ) {
+    auto select_row = [&snap, &you]( std::size_t idx, aim_select_origin origin ) {
         g_selected = static_cast<int>( idx );
         g_selected_key = row_key( snap.rows[idx] );
+        // Capture this stack's members now, so the next frames can tell the same
+        // stack (even with a different front) from another same-type stack that
+        // slid into the slot.
+        g_selected_anchor = aim_carried_selection_from( you, snap.rows[idx] );
         g_move_amount = 1;
         // Only a keyboard move scrolls: a mouse click must not shift the rows (and
         // the strip buttons) under the pointer in the same frame. That shift is
