@@ -98,6 +98,16 @@ auto aim_item_fingerprint( const item &it ) -> std::string;
 /// key survives a stack count change (moving/eating one item out); worn and
 /// wielded rows add the instance fingerprint because each of them is one item.
 /// Actions themselves always re-resolve through `identity.fingerprint`.
+///
+/// KNOWN GAP (deferred, 0.3.2): a carried backpack key is (source, type, slot).
+/// If a stack disappears and a *different* stack of the same type shifts into
+/// that slot, a selection or checked-batch key kept from an earlier frame
+/// re-validates against the new stack, so a deferred action could name the
+/// wrong instance. Adding `identity.fingerprint` here would close it, but it
+/// would also drop the selection after a partial move out of one stack, which
+/// `aim row selection survives moving one item out of its stack` in
+/// tests/aim_snapshot_test.cpp requires. Closing both needs a carried identity
+/// that stores the fingerprint next to the key and prunes on mismatch.
 auto aim_row_key( const aim_row &row ) -> std::string;
 
 /// Resolve a row and report why it failed instead of collapsing "gone" and
@@ -241,15 +251,36 @@ struct aim_row_block {
 auto aim_row_block_bands( float draw_top, float row_height, float item_spacing_y,
                           float strip_height, float reason_height ) -> aim_row_block;
 
-/// True when one recorded row block matches what was drawn. `hit_top` /
-/// `hit_bottom` are the Selectable rectangle ImGui submitted this frame and
-/// `button_height` the height of one action button. False means the row band
-/// drifted from the drawn rect, the strip band is not exactly one button row tall
-/// (a 56 px strip over a 26 px button row folded in the reason line) or the strip
-/// and reason bands overlap the row. The draw code asserts this every frame and
-/// prints `aimrect_check … ok=0` on failure.
-auto aim_row_block_ok( const aim_row_band &band, float hit_top, float hit_bottom,
-                       float row_height, float button_height ) -> bool;
+/// Convert the rectangle ImGui submitted for a Selectable back into the row band
+/// the user sees. This is the inverse of `aim_row_hit_band`: a Selectable pads
+/// its item rectangle by `trunc(spacing/2)` above and the remainder below, so
+/// subtracting FramePadding (what the trace used to do) produced a band that was
+/// systematically short and never matched the model. `hit_top` / `hit_bottom`
+/// are the submitted rectangle itself.
+auto aim_row_draw_band( float item_min_y, float item_max_y, float item_spacing_y ) -> aim_row_hit;
+
+/// One row's inputs to the per-frame assertion. `band` is the row the layout
+/// meant to draw (built from the list cursor); `item_min_y` / `item_max_y` are
+/// the Selectable rectangle ImGui actually submitted this frame. Keeping both
+/// makes this a real "drawn rect vs table rect" comparison — passing the
+/// submitted rect as both arguments compared a value with itself and could
+/// never fail.
+struct aim_row_check {
+    aim_row_band band;
+    float item_min_y = 0.0f;     ///< ImGui::GetItemRectMin().y of the Selectable
+    float item_max_y = 0.0f;     ///< ImGui::GetItemRectMax().y of the Selectable
+    float item_spacing_y = 0.0f; ///< the pad Selectable adds on both sides
+    float row_height = 0.0f;
+    float button_height = 0.0f;  ///< height of one action button
+};
+
+/// True when one recorded row block matches what was drawn. False means the row
+/// band drifted from the Selectable ImGui submitted (the trace prints
+/// `aimrect_check … ok=0`), the submitted rectangle does not carry exactly the
+/// half-spacing pad, the strip band is not exactly one button row tall (a 56 px
+/// strip over a 26 px button row folded in the reason line) or the strip and
+/// reason bands overlap the row.
+auto aim_row_block_ok( const aim_row_check &check ) -> bool;
 
 /// Closed rectangle in screen space; used for the action strip's buttons.
 struct aim_rect {
@@ -337,6 +368,29 @@ auto aim_hit_target_activatable( const aim_hit_target &target ) -> bool;
 /// the release frame's table, so it lies inside the same identity's current
 /// rectangle. Pressing one button and releasing over another never fires.
 auto aim_hit_release_matches( const aim_hit_press &press, const aim_hit_target &release ) -> bool;
+
+/// One raw left-button event in draw-space coordinates, captured at the SDL
+/// layer. `down` is true for a press and false for a release.
+struct aim_mouse_click {
+    bool down = false;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+/// Append one event to the buffer for the frame that is about to be drawn,
+/// keeping at most `capacity` events (the oldest is dropped). The cap only
+/// bounds one frame's burst; nothing is meant to survive the frame.
+auto aim_click_push( std::vector<aim_mouse_click> &pending, bool down, float x, float y,
+                     std::size_t capacity = 32 ) -> void;
+
+/// Hand out the events that arrived since the previous frame, then always empty
+/// the buffer. `list_drawn` is whether this frame actually built a hit table:
+/// when the list was collapsed, hidden behind a resume/protection frame or
+/// closed, the clicks are dropped instead of being replayed in a batch on the
+/// next drawn frame. A click therefore never outlives its own frame, and the
+/// first frame after the list appears starts with an empty buffer.
+auto aim_click_take_frame( std::vector<aim_mouse_click> &pending, bool list_drawn )
+-> std::vector<aim_mouse_click>;
 
 /// Lay out one inline action strip left to right. `widths` is the measured width
 /// of every button, so the result is exactly the button row ImGui draws; each

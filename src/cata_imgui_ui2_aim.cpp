@@ -63,7 +63,6 @@ int g_selected_ground = -1;
 bool g_pickup_pending = false;
 std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
 std::vector<std::string> g_checked_keys;
-std::string g_last_filter;
 bool g_scroll_to_selected = false;
 // Navigation captured at the SDL event layer, applied by draw() against the
 // current filter. Keeping it out of ImGui's key state makes it independent of
@@ -140,14 +139,11 @@ std::vector<aim_action_binding> g_action_bindings;
 /// the same row/action to fire.
 aim_hit_press g_hit_press;
 /// Left-button events captured at the SDL layer, already converted into the
-/// draw space. draw() drains them against the frame's hit table, so a synthetic
-/// click whose down and up land between two overlay frames still produces a
-/// press and a release instead of being collapsed away by ImGui.
-struct aim_mouse_click {
-    bool down = false;
-    float x = 0.0f;
-    float y = 0.0f;
-};
+/// draw space. The list takes them once per frame against the frame's hit table,
+/// and every frame empties the buffer whether or not the list was drawn: a click
+/// whose down and up landed between two overlay frames is still one press and
+/// one release, but a click made while the panel was collapsed or hidden dies in
+/// its own frame instead of replaying over the next visible layout.
 std::vector<aim_mouse_click> g_mouse_clicks;
 
 /// Rect the last press happened in. A release only completes the click when it
@@ -1038,12 +1034,23 @@ void queue_mouse_button( bool down, float x, float y )
     if( !g_open ) {
         return;
     }
-    // A panel that is open but not drawn (collapsed) would otherwise grow this
-    // without bound. Keep only the tail a frame could meaningfully replay.
-    if( g_mouse_clicks.size() >= 32 ) {
-        g_mouse_clicks.erase( g_mouse_clicks.begin() );
+    aim_click_push( g_mouse_clicks, down, x, y );
+}
+
+void discard_pending_clicks()
+{
+    // Called by every frame that does not draw the list (collapsed window,
+    // resume/protection frame, overlay hidden): the buffer is emptied and a
+    // half-click remembered from an earlier frame is forgotten, so a click made
+    // while nothing was drawn can never fire on the first visible frame.
+    if( !g_mouse_clicks.empty() ) {
+        char note[96];
+        std::snprintf( note, sizeof( note ), "aimclick discard n=%zu",
+                       g_mouse_clicks.size() );
+        cata_imgui::trace_note( note );
     }
-    g_mouse_clicks.push_back( aim_mouse_click{ .down = down, .x = x, .y = y } );
+    aim_click_take_frame( g_mouse_clicks, false );
+    g_hit_press = aim_hit_press{};
 }
 
 auto queue_row_action( const aim_row &row, row_action action ) -> bool
@@ -1173,6 +1180,8 @@ void reset_session()
 void draw()
 {
     if( !g_open ) {
+        // Closed: nothing will be laid out, so the clicks of this frame die here.
+        discard_pending_clicks();
         return;
     }
 
@@ -1237,6 +1246,10 @@ void draw()
         g_focus_pending = false;
     }
     if( !ImGui::Begin( "新版 AIM（开发预览）· 背包/装备", &g_open ) ) {
+        // Collapsed window: the body is skipped, so no row was laid out. Clicks
+        // captured while it stays folded must not queue up for the frame that
+        // expands it again.
+        discard_pending_clicks();
         ImGui::End();
         return;
     }
@@ -1245,8 +1258,17 @@ void draw()
     ImGui::SetNextItemWidth( 200.0f );
     ImGui::InputTextWithHint( "##search", "搜索名称…", g_search, IM_ARRAYSIZE( g_search ) );
     ImGui::SameLine();
-    if( ImGui::Button( "✕##aim_clear_search" ) && clear_search() ) {
-        g_status = "已清空搜索：显示全部物品";
+    // Text label, not a glyph: "✕" is outside the default font's range and was
+    // drawn as a question mark.
+    if( ImGui::Button( "清空##aim_clear_search" ) && clear_search() ) {
+        if( g_checked_keys.empty() ) {
+            g_status = "已清空搜索：显示全部物品";
+        } else {
+            char msg[128];
+            std::snprintf( msg, sizeof( msg ), "已清空搜索：显示全部物品，保留 %d 项勾选",
+                           static_cast<int>( g_checked_keys.size() ) );
+            g_status = msg;
+        }
     }
     if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
         ImGui::SetTooltip( "清空搜索（Ctrl+A 再 Del 亦可）" );
@@ -1302,15 +1324,26 @@ void draw()
     // change: a keyword the user just cleared must widen the list on this
     // frame, not on the next one. An empty keyword is the whole snapshot, so a
     // cleared box can never sit on a remembered "no match" result.
-    const std::string filter_now = g_category + "|" + g_search;
-    if( filter_now != g_last_filter ) {
-        g_checked_keys.clear();
-        g_last_filter = filter_now;
-    }
+    // A filter change keeps the checked batch: the keys identify instances, and
+    // clearing the search used to look like it had also unchecked everything.
+    // Rows the filter hides stay checked, so the count line below names how many
+    // of them a batch action would move without being on screen.
     const auto view = aim_filter_rows( snap, g_category, g_search );
     const auto &visible = view.rows;
 
-    ImGui::TextDisabled( "批量：勾选 %d 行", static_cast<int>( g_checked_keys.size() ) );
+    int visible_checked = 0;
+    for( const std::size_t idx : visible ) {
+        if( is_checked( row_key( snap.rows[idx] ) ) ) {
+            ++visible_checked;
+        }
+    }
+    const int hidden_checked = static_cast<int>( g_checked_keys.size() ) - visible_checked;
+    if( hidden_checked > 0 ) {
+        ImGui::TextDisabled( "批量：勾选 %d 行（其中 %d 行被筛选隐藏，批量操作仍会包含）",
+                             static_cast<int>( g_checked_keys.size() ), hidden_checked );
+    } else {
+        ImGui::TextDisabled( "批量：勾选 %d 行", static_cast<int>( g_checked_keys.size() ) );
+    }
     ImGui::SameLine();
     if( ImGui::SmallButton( "全选当前筛选" ) ) {
         for( const std::size_t idx : visible ) {
@@ -1964,27 +1997,14 @@ void draw()
                 band.row = static_cast<int>( idx );
                 band.row_top = band_top;
                 band.row_bottom = band_top + row_height;
-                // The row's clickable rect as ImGui submitted it, so the trace can
-                // compare the pointer against the band that actually receives clicks
-                // instead of the band that merely gets drawn.
-                band.hit_top = row_min.y;
-                band.hit_bottom = row_max.y;
-                // Invariant: the clickable band is the drawn band plus the item
-                // spacing Selectable pads with, so both centres are identical. The
-                // arithmetic lives in aim_row_hit_band() and is unit-tested; a style
-                // change that breaks it is reported here instead of surfacing as a
-                // missed click several runs later.
-                const aim_row_hit expected_hit =
+                // The model's clickable band, derived from the row band exactly
+                // like Selectable pads its item rect. The assertion below proves
+                // this equals the rect ImGui actually submitted; the trace prints
+                // the same model band the hit table is checked against.
+                const aim_row_hit model_hit =
                     aim_row_hit_band( band_top, row_height, item_spacing_y );
-                if( std::abs( expected_hit.hit_top - band.hit_top ) > 0.5f ||
-                    std::abs( expected_hit.hit_bottom - band.hit_bottom ) > 0.5f ) {
-                    char note[224];
-                    std::snprintf( note, sizeof( note ),
-                                   "aimrow_geom row=%zu model=(%.1f,%.1f) hit=(%.1f,%.1f)",
-                                   idx, expected_hit.hit_top, expected_hit.hit_bottom,
-                                   band.hit_top, band.hit_bottom );
-                    cata_imgui::trace_note( note );
-                }
+                band.hit_top = model_hit.hit_top;
+                band.hit_bottom = model_hit.hit_bottom;
                 if( g_selected == static_cast<int>( idx ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     ImGui::Indent( 30.0f );
@@ -2027,26 +2047,33 @@ void draw()
                     }
                 }
                 g_row_bands.push_back( band );
-                // Per-frame assertion: the row band is what ImGui submitted for
-                // the Selectable, and the strip may only follow the row while the
-                // reason line may only follow the buttons. The row band is read
-                // from the cursor captured *before* the strip, so it can never
-                // include the strip's height.
+                // Per-frame assertion: the row band the layout meant to draw is
+                // compared against the Selectable rectangle ImGui really submitted
+                // (after removing Selectable's half-spacing pad), and the strip may
+                // only follow the row while the reason line may only follow the
+                // buttons. The row band is read from the cursor captured *before*
+                // the strip, so it can never include the strip's height.
                 {
-                    const float drawn_top = row_min.y + row_base;
-                    const float drawn_bottom = row_max.y - row_base;
-                    // One predicate, unit-tested: the row band matches the
-                    // Selectable ImGui submitted, the strip is exactly one button
-                    // row tall and the three bands follow each other.
-                    const bool ok = aim_row_block_ok( band, row_min.y, row_max.y, row_height,
-                                                      ImGui::GetFrameHeight() );
+                    const aim_row_hit drawn =
+                        aim_row_draw_band( row_min.y, row_max.y, item_spacing_y );
+                    // One predicate, unit-tested: a 1 px drift between the table
+                    // band and the drawn band, a strip that is not one button row
+                    // tall or a band that overlaps another all fail.
+                    const bool ok = aim_row_block_ok( {
+                        .band = band,
+                        .item_min_y = row_min.y,
+                        .item_max_y = row_max.y,
+                        .item_spacing_y = item_spacing_y,
+                        .row_height = row_height,
+                        .button_height = ImGui::GetFrameHeight() } );
                     char note[352];
                     std::snprintf( note, sizeof( note ),
                                    "aimrect_check row=%s drawn=%.1f..%.1f table=%.1f..%.1f "
-                                   "strip=%.1f..%.1f reason=%.1f..%.1f ok=%d",
-                                   key.c_str(), drawn_top, drawn_bottom, band.row_top,
-                                   band.row_bottom, band.strip_top, band.strip_bottom,
-                                   band.reason_top, band.reason_bottom, ok ? 1 : 0 );
+                                   "hit=%.1f..%.1f strip=%.1f..%.1f reason=%.1f..%.1f ok=%d",
+                                   key.c_str(), drawn.draw_top, drawn.draw_bottom, band.row_top,
+                                   band.row_bottom, band.hit_top, band.hit_bottom,
+                                   band.strip_top, band.strip_bottom, band.reason_top,
+                                   band.reason_bottom, ok ? 1 : 0 );
                     rect_checks.push_back( rect_check_line{ .text = note, .ok = ok } );
                 }
             }
@@ -2056,12 +2083,15 @@ void draw()
         // frame's rectangles: a press stores the row/action identity, a release
         // fires only when it names the same identity. A gap, a clipped-away row,
         // a disabled button or a press on one target released over another all
-        // resolve to "no hit", so nothing is guessed from a layout model. Draining
-        // a queue (instead of polling ImGui's MouseClicked) keeps a click whose
-        // down and up landed between two overlay frames from being lost.
+        // resolve to "no hit", so nothing is guessed from a layout model. Taking
+        // the frame's events (instead of polling ImGui's MouseClicked) keeps a
+        // click whose down and up landed between two overlay frames from being
+        // lost, and always empties the buffer so no click outlives this frame.
         {
             const bool popup_open = ImGui::IsPopupOpen(
                 "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+            const std::vector<aim_mouse_click> frame_clicks =
+                aim_click_take_frame( g_mouse_clicks, true );
             auto trace_hit = [&]( const char *phase, const aim_hit_target &t,
                                   const aim_mouse_click &click, bool inside ) {
                 const char *kind = t.kind == aim_hit_kind::row ? "row" :
@@ -2075,7 +2105,7 @@ void draw()
                                inside ? 1 : 0, click.x, click.y );
                 cata_imgui::trace_note( note );
             };
-            for( const aim_mouse_click &click : g_mouse_clicks ) {
+            for( const aim_mouse_click &click : frame_clicks ) {
                 if( popup_open ) {
                     // A modal/popup owns the click; its own controls handle it.
                     g_hit_press = aim_hit_press{};
@@ -2142,7 +2172,6 @@ void draw()
                 }
                 g_hit_press = aim_hit_press{};
             }
-            g_mouse_clicks.clear();
         }
         // The ruler. Every visible row and every strip button prints its drawn
         // band (`y0`..`y1`) so a click coordinate can be checked against the band

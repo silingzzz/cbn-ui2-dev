@@ -433,23 +433,52 @@ auto aim_row_block_bands( float draw_top, float row_height, float item_spacing_y
     return block;
 }
 
-auto aim_row_block_ok( const aim_row_band &band, float hit_top, float hit_bottom,
-                       float row_height, float button_height ) -> bool
+auto aim_row_draw_band( float item_min_y, float item_max_y, float item_spacing_y ) -> aim_row_hit
+{
+    // Selectable pads its item rect by IM_TRUNC(spacing * 0.5) above and the
+    // remainder below; removing exactly that gives back the drawn row band.
+    const float spacing_above = std::trunc( item_spacing_y * 0.5f );
+    const float spacing_below = item_spacing_y - spacing_above;
+    return {
+        .draw_top = item_min_y + spacing_above,
+        .draw_bottom = item_max_y - spacing_below,
+        .hit_top = item_min_y,
+        .hit_bottom = item_max_y,
+    };
+}
+
+auto aim_row_block_ok( const aim_row_check &check ) -> bool
 {
     constexpr float tolerance = 0.5f;
+    const aim_row_hit drawn =
+        aim_row_draw_band( check.item_min_y, check.item_max_y, check.item_spacing_y );
+    const aim_row_hit model_hit =
+        aim_row_hit_band( check.band.row_top, check.row_height, check.item_spacing_y );
+    // Drawn vs table. The row band the layout asked for must be the band ImGui
+    // actually submitted once the Selectable pad is removed, the submitted rect
+    // must carry exactly that pad, and the recorded hit band must be the model's
+    // (not a copy of the submitted rect, which would compare a value with
+    // itself). One pixel of drift in any of these fails.
     const bool row_ok =
-        std::abs( band.hit_top - hit_top ) <= tolerance &&
-        std::abs( band.hit_bottom - hit_bottom ) <= tolerance &&
-        std::abs( ( band.row_bottom - band.row_top ) - row_height ) <= tolerance;
+        std::abs( drawn.draw_top - check.band.row_top ) <= tolerance &&
+        std::abs( drawn.draw_bottom - check.band.row_bottom ) <= tolerance &&
+        std::abs( ( drawn.draw_bottom - drawn.draw_top ) - check.row_height ) <= tolerance &&
+        std::abs( drawn.hit_top - model_hit.hit_top ) <= tolerance &&
+        std::abs( drawn.hit_bottom - model_hit.hit_bottom ) <= tolerance &&
+        std::abs( check.band.hit_top - model_hit.hit_top ) <= tolerance &&
+        std::abs( check.band.hit_bottom - model_hit.hit_bottom ) <= tolerance;
     // A strip that is not exactly one button row tall has folded the disabled-
     // reason line into itself; that is the 56 px regression this guards.
     const bool strip_ok =
-        band.strip_bottom <= band.strip_top ||
-        std::abs( ( band.strip_bottom - band.strip_top ) - button_height ) <= tolerance;
+        check.band.strip_bottom <= check.band.strip_top ||
+        std::abs( ( check.band.strip_bottom - check.band.strip_top ) - check.button_height ) <=
+        tolerance;
     const bool strip_follows =
-        band.strip_bottom <= band.strip_top || band.row_bottom <= band.strip_top + tolerance;
+        check.band.strip_bottom <= check.band.strip_top ||
+        check.band.row_bottom <= check.band.strip_top + tolerance;
     const bool reason_follows =
-        band.reason_bottom <= band.reason_top || band.strip_bottom <= band.reason_top + tolerance;
+        check.band.reason_bottom <= check.band.reason_top ||
+        check.band.strip_bottom <= check.band.reason_top + tolerance;
     return row_ok && strip_ok && strip_follows && reason_follows;
 }
 
@@ -533,6 +562,28 @@ auto aim_hit_release_matches( const aim_hit_press &press, const aim_hit_target &
     }
     return release.kind == press.kind && release.row_key == press.row_key &&
            release.action_id == press.action_id;
+}
+
+auto aim_click_push( std::vector<aim_mouse_click> &pending, bool down, float x, float y,
+                     std::size_t capacity ) -> void
+{
+    if( pending.size() >= capacity ) {
+        pending.erase( pending.begin() );
+    }
+    pending.push_back( aim_mouse_click{ .down = down, .x = x, .y = y } );
+}
+
+auto aim_click_take_frame( std::vector<aim_mouse_click> &pending, bool list_drawn )
+-> std::vector<aim_mouse_click>
+{
+    std::vector<aim_mouse_click> taken;
+    if( list_drawn ) {
+        taken = std::move( pending );
+    }
+    // Always empty, drawn or not: an unconsumed click is dropped in the frame it
+    // arrived in and can never replay over a layout the user has not seen yet.
+    pending.clear();
+    return taken;
 }
 
 auto aim_strip_button_rects( float left, float top, float height,

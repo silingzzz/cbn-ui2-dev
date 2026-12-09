@@ -4,6 +4,8 @@
 #include <utility>
 #include <vector>
 
+#include <imgui.h>
+
 #include "aim_action.h"
 #include "aim_snapshot.h"
 #include "avatar.h"
@@ -1273,41 +1275,207 @@ TEST_CASE( "aim row band stays independent of the inline strip", "[aim][snapshot
 
     // The draw-time assertion used by the `aimrect_check` trace: a split block is
     // accepted, the historical merged one is rejected. These numbers are the r11
-    // frame: row 484..510, buttons 516..542, reason line 548..578.
-    aim_row_band good;
-    good.row_top = 484.0f;
-    good.row_bottom = 510.0f;
-    good.strip_top = 516.0f;
-    good.strip_bottom = 542.0f;
-    good.reason_top = 548.0f;
-    good.reason_bottom = 578.0f;
-    good.hit_top = 481.0f;
-    good.hit_bottom = 513.0f;
-    CHECK( aim_row_block_ok( good, 481.0f, 513.0f, 26.0f, 26.0f ) );
+    // frame: row 484..510, buttons 516..542, reason line 548..578. The Selectable
+    // submitted 481..513, i.e. the row padded by 3 px of its 6 px item spacing.
+    aim_row_check good;
+    good.band.row_top = 484.0f;
+    good.band.row_bottom = 510.0f;
+    good.band.strip_top = 516.0f;
+    good.band.strip_bottom = 542.0f;
+    good.band.reason_top = 548.0f;
+    good.band.reason_bottom = 578.0f;
+    good.band.hit_top = 481.0f;
+    good.band.hit_bottom = 513.0f;
+    good.item_min_y = 481.0f;
+    good.item_max_y = 513.0f;
+    good.item_spacing_y = 6.0f;
+    good.row_height = 26.0f;
+    good.button_height = 26.0f;
+    CHECK( aim_row_block_ok( good ) );
 
-    aim_row_band merged = good;
-    merged.strip_bottom = 572.0f; // the button row plus the "不可用：…" line
-    CHECK_FALSE( aim_row_block_ok( merged, 481.0f, 513.0f, 26.0f, 26.0f ) );
+    aim_row_check merged = good;
+    merged.band.strip_bottom = 572.0f; // the button row plus the "不可用：…" line
+    CHECK_FALSE( aim_row_block_ok( merged ) );
 
-    aim_row_band strip_inside_row = good;
-    strip_inside_row.strip_top = 500.0f;
-    CHECK_FALSE( aim_row_block_ok( strip_inside_row, 481.0f, 513.0f, 26.0f, 26.0f ) );
+    aim_row_check strip_inside_row = good;
+    strip_inside_row.band.strip_top = 500.0f;
+    CHECK_FALSE( aim_row_block_ok( strip_inside_row ) );
 
-    aim_row_band drifted = good;
-    drifted.row_top = 520.0f;
-    CHECK_FALSE( aim_row_block_ok( drifted, 481.0f, 513.0f, 26.0f, 26.0f ) );
+    // The table band drifts by one pixel: the check must fail. This is the
+    // regression the old call site could not see, because it passed the
+    // submitted rect as both the drawn band and the table band.
+    aim_row_check drifted = good;
+    drifted.band.row_top = 485.0f;
+    drifted.band.row_bottom = 511.0f;
+    CHECK_FALSE( aim_row_block_ok( drifted ) );
 
-    aim_row_band wrong_hit = good;
-    wrong_hit.hit_top = 470.0f;
-    CHECK_FALSE( aim_row_block_ok( wrong_hit, 481.0f, 513.0f, 26.0f, 26.0f ) );
+    // Same one-pixel drift, this time in the rect ImGui submitted.
+    aim_row_check drawn_off = good;
+    drawn_off.item_min_y = 482.0f;
+    drawn_off.item_max_y = 514.0f;
+    CHECK_FALSE( aim_row_block_ok( drawn_off ) );
+
+    // A row missing from the table: a drawn rect with no band.
+    aim_row_check missing_row = good;
+    missing_row.band = aim_row_band{};
+    CHECK_FALSE( aim_row_block_ok( missing_row ) );
+
+    // A row missing from the drawing: a band with no submitted rect.
+    aim_row_check extra_row = good;
+    extra_row.item_min_y = 0.0f;
+    extra_row.item_max_y = 0.0f;
+    CHECK_FALSE( aim_row_block_ok( extra_row ) );
 
     // A row without a strip is valid as long as its band matches the drawn one.
-    aim_row_band bare;
-    bare.row_top = 300.0f;
-    bare.row_bottom = 326.0f;
-    bare.hit_top = 297.0f;
-    bare.hit_bottom = 329.0f;
-    CHECK( aim_row_block_ok( bare, 297.0f, 329.0f, 26.0f, 26.0f ) );
+    aim_row_check bare;
+    bare.band.row_top = 300.0f;
+    bare.band.row_bottom = 326.0f;
+    bare.band.hit_top = 297.0f;
+    bare.band.hit_bottom = 329.0f;
+    bare.item_min_y = 297.0f;
+    bare.item_max_y = 329.0f;
+    bare.item_spacing_y = 6.0f;
+    bare.row_height = 26.0f;
+    bare.button_height = 26.0f;
+    CHECK( aim_row_block_ok( bare ) );
+}
+
+TEST_CASE( "aimrect check reads a real Selectable and rejects a one pixel drift",
+           "[aim][ui]" )
+{
+    // Draw one real Selectable in a throwaway ImGui context, using the same
+    // cursor dance the aim list uses, and feed the submitted rect into the
+    // assertion. This proves the padding arithmetic agrees with ImGui itself and
+    // that the check reports a 1 px table drift instead of comparing a value
+    // with itself.
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *ctx = ImGui::CreateContext();
+    REQUIRE( ctx != nullptr );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 800.0f, 600.0f );
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    // No renderer backend here: build the default font atlas by hand, otherwise
+    // NewFrame has no font and dereferences a null one.
+    unsigned char *pixels = nullptr;
+    int atlas_w = 0;
+    int atlas_h = 0;
+    io.Fonts->GetTexDataAsRGBA32( &pixels, &atlas_w, &atlas_h );
+    io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    REQUIRE( pixels != nullptr );
+
+    float row_height = 0.0f;
+    float row_base = 0.0f;
+    float spacing = 0.0f;
+    float band_top = 0.0f;
+    float item_min_y = 0.0f;
+    float item_max_y = 0.0f;
+    ImGui::NewFrame();
+    row_height = ImGui::GetFrameHeight();
+    row_base = ImGui::GetStyle().FramePadding.y;
+    spacing = ImGui::GetStyle().ItemSpacing.y;
+    ImGui::SetNextWindowPos( ImVec2( 0.0f, 0.0f ) );
+    ImGui::SetNextWindowSize( ImVec2( 400.0f, 300.0f ) );
+    ImGui::Begin( "aimrect", nullptr, ImGuiWindowFlags_NoSavedSettings );
+    const ImVec2 row_start = ImGui::GetCursorScreenPos();
+    band_top = row_start.y;
+    ImGui::AlignTextToFramePadding();
+    ImGui::Dummy( ImVec2( 20.0f, row_height ) );
+    ImGui::SameLine( 0.0f, 6.0f );
+    const ImVec2 text_start = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos( ImVec2( text_start.x, band_top - row_base ) );
+    ImGui::Selectable( "##row", false, 0, ImVec2( 200.0f, row_height ) );
+    item_min_y = ImGui::GetItemRectMin().y;
+    item_max_y = ImGui::GetItemRectMax().y;
+    ImGui::End();
+    ImGui::EndFrame();
+    ImGui::DestroyContext( ctx );
+    if( previous != nullptr ) {
+        ImGui::SetCurrentContext( previous );
+    }
+
+    aim_row_check check;
+    check.band.row = 0;
+    check.band.row_top = band_top;
+    check.band.row_bottom = band_top + row_height;
+    const aim_row_hit model = aim_row_hit_band( band_top, row_height, spacing );
+    check.band.hit_top = model.hit_top;
+    check.band.hit_bottom = model.hit_bottom;
+    check.item_min_y = item_min_y;
+    check.item_max_y = item_max_y;
+    check.item_spacing_y = spacing;
+    check.row_height = row_height;
+    check.button_height = row_height;
+    CHECK( aim_row_block_ok( check ) );
+
+    aim_row_check table_down = check;
+    table_down.band.row_top += 1.0f;
+    table_down.band.row_bottom += 1.0f;
+    CHECK_FALSE( aim_row_block_ok( table_down ) );
+
+    aim_row_check hit_down = check;
+    hit_down.band.hit_top += 1.0f;
+    hit_down.band.hit_bottom += 1.0f;
+    CHECK_FALSE( aim_row_block_ok( hit_down ) );
+}
+
+TEST_CASE( "aim click buffer is emptied in every frame", "[aim][ui]" )
+{
+    std::vector<aim_mouse_click> pending;
+    aim_click_push( pending, true, 10.0f, 20.0f );
+    aim_click_push( pending, false, 10.0f, 20.0f );
+    REQUIRE( pending.size() == 2 );
+
+    // A frame that did not draw the list (collapsed window, resume/protection
+    // frame, hidden overlay) drops both events and leaves nothing behind, so the
+    // first drawn frame starts with an empty buffer and the pair cannot replay.
+    CHECK( aim_click_take_frame( pending, false ).empty() );
+    CHECK( pending.empty() );
+    CHECK( aim_click_take_frame( pending, true ).empty() );
+
+    // A burst inside one drawn frame is still handed over in arrival order.
+    aim_click_push( pending, true, 5.0f, 6.0f );
+    aim_click_push( pending, false, 7.0f, 8.0f );
+    const std::vector<aim_mouse_click> clicks = aim_click_take_frame( pending, true );
+    REQUIRE( clicks.size() == 2 );
+    CHECK( clicks[0].down );
+    CHECK( clicks[0].x == 5.0f );
+    CHECK_FALSE( clicks[1].down );
+    CHECK( clicks[1].y == 8.0f );
+    CHECK( pending.empty() );
+
+    // The cap bounds one frame's burst and keeps the newest events.
+    for( int i = 0; i < 40; ++i ) {
+        aim_click_push( pending, true, static_cast<float>( i ), 0.0f );
+    }
+    CHECK( pending.size() == 32 );
+    CHECK( pending.front().x == 8.0f );
+    CHECK( pending.back().x == 39.0f );
+}
+
+TEST_CASE( "aim clicks do not survive empty frames between two clicks", "[aim][ui]" )
+{
+    std::vector<aim_mouse_click> pending;
+    aim_click_push( pending, true, 100.0f, 200.0f );
+    aim_click_push( pending, false, 100.0f, 200.0f );
+    // The click arrives while the panel is not drawn: every empty frame takes and
+    // discards the buffer, so nothing is left to replay.
+    for( int frame = 0; frame < 8; ++frame ) {
+        CHECK( aim_click_take_frame( pending, false ).empty() );
+    }
+    // The first drawn frame gets no events, so no row is selected and no action
+    // button can fire from the old pair.
+    CHECK( aim_click_take_frame( pending, true ).empty() );
+
+    // A genuinely new press/release pair in a drawn frame still works.
+    aim_click_push( pending, true, 30.0f, 40.0f );
+    aim_click_push( pending, false, 30.0f, 40.0f );
+    const std::vector<aim_mouse_click> clicks = aim_click_take_frame( pending, true );
+    REQUIRE( clicks.size() == 2 );
+    CHECK( clicks.front().down );
+    CHECK( clicks.front().x == 30.0f );
+    CHECK_FALSE( clicks.back().down );
 }
 
 TEST_CASE( "aim list rows keep their own y after a row with an action strip",
