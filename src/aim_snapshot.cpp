@@ -392,6 +392,78 @@ auto aim_rect_center_y( const aim_rect &rect ) -> float
     return rect.y1 > rect.y0 ? ( rect.y0 + rect.y1 ) * 0.5f : -1.0f;
 }
 
+auto aim_rect_clip( const aim_rect &rect, const aim_rect &viewport ) -> aim_rect
+{
+    const float x0 = std::max( rect.x0, viewport.x0 );
+    const float y0 = std::max( rect.y0, viewport.y0 );
+    const float x1 = std::min( rect.x1, viewport.x1 );
+    const float y1 = std::min( rect.y1, viewport.y1 );
+    if( x1 <= x0 || y1 <= y0 ) {
+        return aim_rect{ .x0 = 0.0f, .y0 = 0.0f, .x1 = 0.0f, .y1 = 0.0f };
+    }
+    return aim_rect{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 };
+}
+
+auto aim_rect_is_empty( const aim_rect &rect ) -> bool
+{
+    return rect.x1 <= rect.x0 || rect.y1 <= rect.y0;
+}
+
+auto aim_hit_test( const aim_hit_table &table, float x, float y ) -> aim_hit_target
+{
+    // Buttons are submitted after their row, so they are drawn on top and win
+    // any overlap. The search runs last-to-first to match that paint order.
+    for( auto it = table.actions.rbegin(); it != table.actions.rend(); ++it ) {
+        if( aim_rect_is_empty( it->rect ) || !aim_rect_contains( it->rect, x, y ) ) {
+            continue;
+        }
+        return aim_hit_target{ .kind = aim_hit_kind::action,
+                               .row_key = it->row_key,
+                               .action_id = it->action_id,
+                               .rect = it->rect,
+                               .enabled = it->enabled,
+                               .dy = y - aim_rect_center_y( it->rect ) };
+    }
+    for( auto it = table.rows.rbegin(); it != table.rows.rend(); ++it ) {
+        if( !it->visible || aim_rect_is_empty( it->rect ) ||
+            !aim_rect_contains( it->rect, x, y ) ) {
+            continue;
+        }
+        return aim_hit_target{ .kind = aim_hit_kind::row,
+                               .row_key = it->row_key,
+                               .rect = it->rect,
+                               .enabled = !it->disabled,
+                               .dy = y - aim_rect_center_y( it->rect ) };
+    }
+    return aim_hit_target{};
+}
+
+auto aim_hit_target_activatable( const aim_hit_target &target ) -> bool
+{
+    return target.kind != aim_hit_kind::none && target.enabled &&
+           !aim_rect_is_empty( target.rect );
+}
+
+auto aim_hit_press_from( const aim_hit_target &target ) -> aim_hit_press
+{
+    if( !aim_hit_target_activatable( target ) ) {
+        return aim_hit_press{};
+    }
+    return aim_hit_press{ .valid = true,
+                          .kind = target.kind,
+                          .row_key = target.row_key,
+                          .action_id = target.action_id };
+}
+
+auto aim_hit_release_matches( const aim_hit_press &press, const aim_hit_target &release ) -> bool
+{
+    if( !press.valid || !aim_hit_target_activatable( release ) ) {
+        return false;
+    }
+    return release.kind == press.kind && release.row_key == press.row_key &&
+           release.action_id == press.action_id;
+}
+
 auto aim_strip_button_rects( float left, float top, float height,
                              const std::vector<float> &widths, float spacing_x )
 -> std::vector<aim_rect>
