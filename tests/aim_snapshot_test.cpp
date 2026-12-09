@@ -1039,6 +1039,44 @@ TEST_CASE( "aim nav keys are queued only while the panel is open", "[aim][ui]" )
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim row Return yields to focused widgets", "[aim][ui]" )
+{
+    // A focused action-strip button owns Return: it must not also run the row's
+    // default "use" (the round-7 regression).
+    CHECK_FALSE( aim_row_key_fallback_allowed( true, false, true ) );
+    CHECK_FALSE( aim_row_key_fallback_allowed( true, false, false ) );
+    // Another widget with navigation focus (search box, toolbar) also owns it.
+    CHECK_FALSE( aim_row_key_fallback_allowed( false, false, true ) );
+    // A focused row still gets the documented Return=use default.
+    CHECK( aim_row_key_fallback_allowed( false, true, true ) );
+    // Plain mouse usage has no navigation focus at all and keeps the default.
+    CHECK( aim_row_key_fallback_allowed( false, false, false ) );
+}
+
+TEST_CASE( "aim release of the panel returns arrow keys to the game", "[aim][ui]" )
+{
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    CHECK( ui2::aim::handle_key( SDLK_DOWN, false ) );
+    CHECK_FALSE( ui2::aim::take_nav_request().is_empty() );
+
+    // Closing through the shell (Esc) or the panel flag must immediately stop
+    // claiming arrows, so the next key drives the avatar again.
+    ui2::aim::set_open( false );
+    for( const int key : { SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT, SDLK_KP_8, SDLK_KP_2 } ) {
+        CHECK_FALSE( ui2::aim::handle_key( key, false ) );
+    }
+    CHECK( ui2::aim::take_nav_request().is_empty() );
+
+    ui2::aim::set_open( true );
+    ui2::aim::toggle();
+    CHECK_FALSE( ui2::aim::is_open() );
+    CHECK_FALSE( ui2::aim::handle_key( SDLK_DOWN, false ) );
+    CHECK( ui2::aim::take_nav_request().is_empty() );
+
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim nav maps arrow and numpad keys to the same movement", "[aim][ui]" )
 {
     using ui2::aim::aim_nav_action;

@@ -752,6 +752,18 @@ auto action_has_key( int input_key, const char *action_id ) -> bool
     } );
 }
 
+/// Record the avatar's *map* position when the panel closes. The sidebar's
+/// X,Y,Z line is the overmap tile (24x24 map tiles), so it cannot prove a
+/// one-tile step after the panel closes; this trace can.
+auto trace_avatar_position( const char *event ) -> void
+{
+    const auto pos = get_avatar().bub_pos();
+    char note[128];
+    std::snprintf( note, sizeof( note ), "%s avatar_map=(%d,%d,%d)", event, pos.x(), pos.y(),
+                   pos.z() );
+    cata_imgui::trace_note( note );
+}
+
 } // namespace
 
 auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action
@@ -810,6 +822,8 @@ void toggle()
     g_open = !g_open;
     if( g_open ) {
         g_focus_pending = true;
+    } else {
+        trace_avatar_position( "aim_toggle_close" );
     }
     cata_imgui::trace_note( g_open ? "aim_toggle open=1" : "aim_toggle open=0" );
 }
@@ -821,6 +835,9 @@ void set_open( bool open )
     }
     if( open != g_open ) {
         cata_imgui::trace_note( open ? "aim_set_open open=1" : "aim_set_open open=0" );
+        if( !open ) {
+            trace_avatar_position( "aim_set_open_close" );
+        }
     }
     g_open = open;
     if( !open ) {
@@ -1213,52 +1230,19 @@ void draw()
         }
     }
 
-    if( !ImGui::GetIO().WantTextInput &&
-        ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) ) {
-        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
-            ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
-              ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
-            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
-                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
-                const aim_row_resolution resolution = resolve_aim_row( you, row );
-                if( resolution.status == aim_row_resolve_status::ambiguous ) {
-                    g_status = resolve_refusal( resolution );
-                } else if( resolution.live != nullptr &&
-                           examine_item_menu::rate_action_use( you, *resolution.live ) !=
-                           examine_item_menu::hint_rating::cant ) {
-                    queue_row_action( row, row_action::use );
-                } else {
-                    g_status = "该物品没有可用动作；请用行内按钮";
-                }
-            }
-        }
-        if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
-            select_all_visible();
-            g_status = "已全选当前筛选中的背包行";
-        }
-        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
-            ImGui::IsKeyPressed( ImGuiKey_D ) ) {
-            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
-                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
-                const aim_row_resolution resolution = resolve_aim_row( you, row );
-                if( resolution.status != aim_row_resolve_status::ok ) {
-                    g_status = resolve_refusal( resolution );
-                } else if( resolution.live != nullptr ) {
-                    request_drop( row, *resolution.live, "key_d" );
-                }
-            }
-        }
-        if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_Enter ) && !g_move_pending ) {
-            commit_current();
-        }
-    }
+    // Keyboard state collected while the rows are drawn. The row-level Return
+    // handler runs only after the action strip exists for this frame: it used to
+    // run first and turned Return on a focused strip button into the row's
+    // default "use".
+    bool strip_button_focused = false;
+    bool row_nav_focused = false;
 
     // One click source for the panel's buttons. ImGui still draws and hit-tests
     // the button, so hover, disabled state and the reason tooltip are unchanged;
     // this only makes sure the activation is not lost when the press and the
     // release land on frames whose hover/active state no longer agree (synthetic
     // clicks, a strip that re-laid itself, a modal opened by the same press).
-    auto press_button = []( int key, const char *id, const char *trace_label, bool enabled,
+    auto press_button = [&]( int key, const char *id, const char *trace_label, bool enabled,
                             const ImVec2 &size ) -> bool {
         ImGui::BeginDisabled( !enabled );
         const bool imgui_pressed = ImGui::Button( id, size );
@@ -1278,7 +1262,22 @@ void draw()
         }
         const bool armed = g_armed_button == key;
         const bool released = ImGui::IsMouseReleased( ImGuiMouseButton_Left );
-        const bool fire = aim_click_fallback( imgui_pressed, armed, released && inside, enabled );
+        // Keyboard activation. ImGui only routes Enter/Space to the navigation
+        // item while its navigation cursor is visible, and it hides that cursor
+        // after mouse use; a keyboard user must still be able to activate the
+        // focused button. Keep the focus frame visible and accept the keys
+        // directly so the strip never depends on that hidden cursor.
+        const bool nav_focused = ImGui::IsItemFocused();
+        if( nav_focused ) {
+            ImGui::SetNavCursorVisible( true );
+            strip_button_focused = true;
+        }
+        const bool nav_fire = enabled && nav_focused &&
+                              ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                                ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
+                                ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
+        const bool fire = aim_click_fallback( imgui_pressed, armed, released && inside, enabled ) ||
+                          nav_fire;
         if( released && armed ) {
             g_armed_button = -1;
         }
@@ -1543,6 +1542,9 @@ void draw()
                 // scroll decision below must compare the row, not the strip.
                 const ImVec2 row_min = ImGui::GetItemRectMin();
                 const ImVec2 row_max = ImGui::GetItemRectMax();
+                if( ImGui::IsItemFocused() ) {
+                    row_nav_focused = true;
+                }
                 if( ImGui::IsItemHovered() ) {
                     hovered_row = static_cast<int>( idx );
                 }
@@ -1949,6 +1951,55 @@ void draw()
     ImGui::TextDisabled( "%s", g_status.c_str() );
     ImGui::SameLine();
     ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品仍走旧 AIM）" );
+
+    // Row-level keyboard defaults run after every row and action strip for this
+    // frame. Return on a focused strip button belongs to that button (handled by
+    // press_button); only a focused row (or no widget focus at all) falls back to
+    // the row's default "use". This is why the handler cannot run before the
+    // strip is submitted: a merely navigation-focused button is not "active", so
+    // IsAnyItemActive() alone let Return fire both.
+    if( !ImGui::GetIO().WantTextInput &&
+        ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) ) {
+        const bool row_key_allowed =
+            aim_row_key_fallback_allowed( strip_button_focused, row_nav_focused,
+                                          ImGui::IsAnyItemFocused() );
+        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() && row_key_allowed &&
+            ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
+              ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
+            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
+                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+                const aim_row_resolution resolution = resolve_aim_row( you, row );
+                if( resolution.status == aim_row_resolve_status::ambiguous ) {
+                    g_status = resolve_refusal( resolution );
+                } else if( resolution.live != nullptr &&
+                           examine_item_menu::rate_action_use( you, *resolution.live ) !=
+                           examine_item_menu::hint_rating::cant ) {
+                    queue_row_action( row, row_action::use );
+                } else {
+                    g_status = "该物品没有可用动作；请用行内按钮";
+                }
+            }
+        }
+        if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
+            select_all_visible();
+            g_status = "已全选当前筛选中的背包行";
+        }
+        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
+            ImGui::IsKeyPressed( ImGuiKey_D ) ) {
+            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
+                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+                const aim_row_resolution resolution = resolve_aim_row( you, row );
+                if( resolution.status != aim_row_resolve_status::ok ) {
+                    g_status = resolve_refusal( resolution );
+                } else if( resolution.live != nullptr ) {
+                    request_drop( row, *resolution.live, "key_d" );
+                }
+            }
+        }
+        if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_Enter ) && !g_move_pending ) {
+            commit_current();
+        }
+    }
 
     ImGui::End();
 
