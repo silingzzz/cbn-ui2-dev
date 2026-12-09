@@ -102,6 +102,14 @@ auto handle_key( int sdl_key, bool text_input ) -> bool;
 /// frame; tests use it to assert what the event layer captured.
 auto take_nav_request() -> aim_nav_request;
 
+/// Queue one left-button event captured at the SDL event layer, already in the
+/// draw space the list is laid out in. The table-driven mouse handling consumes
+/// the queue on the next draw and resolves every event against that frame's
+/// rectangles. This keeps a press and release that both arrive between two
+/// overlay frames from being lost: ImGui sees the button already up at the next
+/// NewFrame and would report neither `MouseClicked` nor `MouseReleased`.
+void queue_mouse_button( bool down, float x, float y );
+
 } // namespace aim
 } // namespace ui2
 

@@ -631,6 +631,14 @@ auto process_event( const SDL_Event &event ) -> bool
         // Queue the position before the button so the backend sees both in order.
         ImGui::GetIO().AddMousePosEvent( event_mouse.x, event_mouse.y );
         ImGui::GetIO().MousePos = event_mouse;
+        // Hand the left button to the AIM list as raw draw-space events. The
+        // list resolves them against its per-frame hit table, so a down+up that
+        // both land between two overlay frames still produces a press and a
+        // release even though ImGui's MouseClicked/Released would both be false.
+        if( event.button.button == SDL_BUTTON_LEFT && ui2::aim::is_open() ) {
+            ui2::aim::queue_mouse_button( event.type == SDL_EVENT_MOUSE_BUTTON_DOWN,
+                                          event_mouse.x, event_mouse.y );
+        }
     }
     ImGui_ImplSDL3_ProcessEvent( to_feed );
     if( trace_on() ) {

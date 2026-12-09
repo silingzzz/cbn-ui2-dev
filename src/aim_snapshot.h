@@ -205,6 +205,82 @@ struct aim_rect {
 auto aim_rect_contains( const aim_rect &rect, float x, float y ) -> bool;
 auto aim_rect_center_y( const aim_rect &rect ) -> float;
 
+/// Clip `rect` to `viewport`. A rect that lies completely outside collapses to
+/// a zero-area rectangle. The hit table stores clipped rectangles, so a row or
+/// button that is half scrolled out of the list is only clickable in the part
+/// the user can actually see.
+auto aim_rect_clip( const aim_rect &rect, const aim_rect &viewport ) -> aim_rect;
+auto aim_rect_is_empty( const aim_rect &rect ) -> bool;
+
+/// One visible row as it was really drawn this frame. `rect` is the row's
+/// clickable rectangle clipped to the list viewport; `row_key` is the stable
+/// snapshot identity (`aim_row_key`), never a slot index or pointer.
+struct aim_hit_row_rect {
+    std::string row_key;
+    aim_rect rect;
+    bool visible = true;
+    bool disabled = false;
+};
+
+/// One inline action button as it was really drawn this frame. `action_id` is a
+/// stable ASCII id ("use", "eat", ...), not the localised label.
+struct aim_hit_action_rect {
+    std::string row_key;
+    std::string action_id;
+    aim_rect rect;
+    bool enabled = true;
+};
+
+/// Every row and button rectangle that was drawn this frame. It is rebuilt on
+/// each draw, so the scroll offset and the clip are already baked into `rect`;
+/// nothing here replays a layout model.
+struct aim_hit_table {
+    std::vector<aim_hit_row_rect> rows;
+    std::vector<aim_hit_action_rect> actions;
+};
+
+enum class aim_hit_kind : std::uint8_t {
+    none,
+    row,
+    action,
+};
+
+/// Result of a table lookup. A disabled entry is still returned (so a trace can
+/// name the target the pointer is over) but `aim_hit_target_activatable` is
+/// false for it. `dy` is the pointer's Y minus this rectangle's centre.
+struct aim_hit_target {
+    aim_hit_kind kind = aim_hit_kind::none;
+    std::string row_key;
+    std::string action_id;
+    aim_rect rect;
+    bool enabled = true;
+    float dy = 0.0f;
+};
+
+/// Resolve a pointer against the frame's recorded rectangles. Buttons are drawn
+/// over their row, so an action wins an overlap; otherwise the result is the one
+/// entry whose clipped rect contains the point. A gap, the blank area below the
+/// list or a row that was clipped away returns `kind == none`.
+auto aim_hit_test( const aim_hit_table &table, float x, float y ) -> aim_hit_target;
+
+/// A press remembered for press/release pairing. It carries the identity, not
+/// the rectangle: the release is looked up again in the release frame's table.
+struct aim_hit_press {
+    bool valid = false;
+    aim_hit_kind kind = aim_hit_kind::none;
+    std::string row_key;
+    std::string action_id;
+};
+
+auto aim_hit_press_from( const aim_hit_target &target ) -> aim_hit_press;
+auto aim_hit_target_activatable( const aim_hit_target &target ) -> bool;
+
+/// True only when the release hits the same row/action identity as the press
+/// and that entry is enabled. The release point was already resolved against
+/// the release frame's table, so it lies inside the same identity's current
+/// rectangle. Pressing one button and releasing over another never fires.
+auto aim_hit_release_matches( const aim_hit_press &press, const aim_hit_target &release ) -> bool;
+
 /// Lay out one inline action strip left to right. `widths` is the measured width
 /// of every button, so the result is exactly the button row ImGui draws; each
 /// rect starts at `left + sum(widths + spacing_x)`. Pure so "the button centre

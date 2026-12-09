@@ -1212,6 +1212,144 @@ TEST_CASE( "aim strip buttons are hit by their centre, never by a neighbour",
     CHECK( aim_rect_center_y( aim_rect{ .y0 = 10.0f, .y1 = 10.0f } ) < 0.0f );
 }
 
+TEST_CASE( "aim hit table resolves the rectangle under the pointer", "[aim][snapshot][ui]" )
+{
+    aim_hit_table table;
+    table.rows.push_back( aim_hit_row_rect{ .row_key = "r0",
+                                            .rect = { .x0 = 100.0f, .y0 = 10.0f,
+                                                      .x1 = 300.0f, .y1 = 30.0f } } );
+    table.rows.push_back( aim_hit_row_rect{ .row_key = "r1",
+                                            .rect = { .x0 = 100.0f, .y0 = 40.0f,
+                                                      .x1 = 300.0f, .y1 = 60.0f } } );
+    table.rows.push_back( aim_hit_row_rect{ .row_key = "hidden",
+                                            .rect = { .x0 = 100.0f, .y0 = 70.0f,
+                                                      .x1 = 300.0f, .y1 = 90.0f },
+                                            .visible = false } );
+
+    // A point inside the row resolves to that row and its centre offset is 0.
+    const aim_hit_target row0 = aim_hit_test( table, 200.0f, 20.0f );
+    CHECK( row0.kind == aim_hit_kind::row );
+    CHECK( row0.row_key == "r0" );
+    CHECK( row0.dy == 0.0f );
+    CHECK( aim_hit_target_activatable( row0 ) );
+
+    // Off-centre inside the same rect keeps the signed offset.
+    const aim_hit_target off = aim_hit_test( table, 200.0f, 12.0f );
+    CHECK( off.kind == aim_hit_kind::row );
+    CHECK( off.dy == -8.0f );
+
+    // The gap between rows, the area below the list and off-row columns miss.
+    CHECK( aim_hit_test( table, 200.0f, 35.0f ).kind == aim_hit_kind::none );
+    CHECK( aim_hit_test( table, 200.0f, 30.0f ).row_key == "r0" );
+    CHECK( aim_hit_test( table, 200.0f, 40.0f ).row_key == "r1" );
+    CHECK( aim_hit_test( table, 200.0f, 61.0f ).kind == aim_hit_kind::none );
+    CHECK( aim_hit_test( table, 50.0f, 20.0f ).kind == aim_hit_kind::none );
+    // A row the frame marked invisible never hits.
+    CHECK( aim_hit_test( table, 200.0f, 80.0f ).kind == aim_hit_kind::none );
+
+    // An empty table resolves to no target.
+    CHECK( aim_hit_test( aim_hit_table{}, 200.0f, 20.0f ).kind == aim_hit_kind::none );
+
+    // A disabled row is named for the trace but can never be pressed.
+    table.rows.push_back( aim_hit_row_rect{ .row_key = "off",
+                                            .rect = { .x0 = 100.0f, .y0 = 100.0f,
+                                                      .x1 = 300.0f, .y1 = 120.0f },
+                                            .disabled = true } );
+    const aim_hit_target disabled = aim_hit_test( table, 200.0f, 110.0f );
+    CHECK( disabled.kind == aim_hit_kind::row );
+    CHECK( disabled.row_key == "off" );
+    CHECK_FALSE( aim_hit_target_activatable( disabled ) );
+    CHECK_FALSE( aim_hit_press_from( disabled ).valid );
+
+    // A row clipped by the list body keeps only its visible part clickable.
+    const aim_rect clipped = aim_rect_clip( aim_rect{ .x0 = 100.0f, .y0 = 10.0f,
+                                                      .x1 = 300.0f, .y1 = 30.0f },
+                                            aim_rect{ .x0 = 150.0f, .y0 = 15.0f,
+                                                      .x1 = 250.0f, .y1 = 25.0f } );
+    CHECK( clipped.x0 == 150.0f );
+    CHECK( clipped.y1 == 25.0f );
+    CHECK_FALSE( aim_rect_is_empty( clipped ) );
+    aim_hit_table clipped_table;
+    clipped_table.rows.push_back( aim_hit_row_rect{ .row_key = "c", .rect = clipped } );
+    CHECK( aim_hit_test( clipped_table, 200.0f, 20.0f ).row_key == "c" );
+    CHECK( aim_hit_test( clipped_table, 200.0f, 28.0f ).kind == aim_hit_kind::none );
+    CHECK( aim_hit_test( clipped_table, 120.0f, 20.0f ).kind == aim_hit_kind::none );
+    const aim_rect gone = aim_rect_clip( aim_rect{ .x0 = 0.0f, .y0 = 0.0f,
+                                                   .x1 = 10.0f, .y1 = 10.0f },
+                                         aim_rect{ .x0 = 20.0f, .y0 = 20.0f,
+                                                   .x1 = 30.0f, .y1 = 30.0f } );
+    CHECK( aim_rect_is_empty( gone ) );
+}
+
+TEST_CASE( "aim hit table pairs a press with the same row and action", "[aim][snapshot][ui]" )
+{
+    aim_hit_table table;
+    table.actions.push_back( aim_hit_action_rect{ .row_key = "r0", .action_id = "use",
+                                                 .rect = { .x0 = 100.0f, .y0 = 10.0f,
+                                                           .x1 = 150.0f, .y1 = 30.0f } } );
+    table.actions.push_back( aim_hit_action_rect{ .row_key = "r0", .action_id = "eat",
+                                                 .rect = { .x0 = 154.0f, .y0 = 10.0f,
+                                                           .x1 = 204.0f, .y1 = 30.0f } } );
+    table.rows.push_back( aim_hit_row_rect{ .row_key = "r0",
+                                            .rect = { .x0 = 100.0f, .y0 = 40.0f,
+                                                      .x1 = 300.0f, .y1 = 60.0f } } );
+    table.rows.push_back( aim_hit_row_rect{ .row_key = "r1",
+                                            .rect = { .x0 = 100.0f, .y0 = 60.0f,
+                                                      .x1 = 300.0f, .y1 = 80.0f } } );
+
+    const aim_hit_target use = aim_hit_test( table, 125.0f, 20.0f );
+    CHECK( use.kind == aim_hit_kind::action );
+    CHECK( use.action_id == "use" );
+    CHECK( use.dy == 0.0f );
+    // Adjacent buttons: the shared edge belongs to the button that owns it, the
+    // spacing between them belongs to neither.
+    CHECK( aim_hit_test( table, 150.0f, 20.0f ).action_id == "use" );
+    CHECK( aim_hit_test( table, 151.0f, 20.0f ).kind == aim_hit_kind::none );
+    CHECK( aim_hit_test( table, 154.0f, 20.0f ).action_id == "eat" );
+
+    const aim_hit_target eat = aim_hit_test( table, 180.0f, 20.0f );
+    const aim_hit_target row0 = aim_hit_test( table, 200.0f, 50.0f );
+
+    const aim_hit_press pressed = aim_hit_press_from( use );
+    CHECK( pressed.valid );
+    CHECK( pressed.kind == aim_hit_kind::action );
+    CHECK( pressed.row_key == "r0" );
+    CHECK( pressed.action_id == "use" );
+    CHECK( aim_hit_release_matches( pressed, use ) );
+    CHECK_FALSE( aim_hit_release_matches( pressed, eat ) );
+    CHECK_FALSE( aim_hit_release_matches( pressed, row0 ) );
+    CHECK_FALSE( aim_hit_release_matches( pressed, aim_hit_test( table, 200.0f, 35.0f ) ) );
+
+    const aim_hit_press row_press = aim_hit_press_from( row0 );
+    CHECK( row_press.valid );
+    const aim_hit_target row1 = aim_hit_test( table, 200.0f, 70.0f );
+    CHECK( aim_hit_release_matches( row_press, row0 ) );
+    CHECK_FALSE( aim_hit_release_matches( row_press, row1 ) );
+
+    // A disabled action is named but never arms a press or fires on release.
+    aim_hit_table disabled_actions;
+    disabled_actions.actions.push_back( aim_hit_action_rect{
+        .row_key = "r0", .action_id = "drop",
+        .rect = { .x0 = 100.0f, .y0 = 10.0f, .x1 = 150.0f, .y1 = 30.0f }, .enabled = false } );
+    const aim_hit_target disabled = aim_hit_test( disabled_actions, 125.0f, 20.0f );
+    CHECK( disabled.kind == aim_hit_kind::action );
+    CHECK_FALSE( aim_hit_target_activatable( disabled ) );
+    const aim_hit_press no_press = aim_hit_press_from( disabled );
+    CHECK_FALSE( no_press.valid );
+    CHECK_FALSE( aim_hit_release_matches( no_press, disabled ) );
+
+    // A button drawn over its row wins the overlap.
+    aim_hit_table overlap;
+    overlap.rows.push_back( aim_hit_row_rect{ .row_key = "r0",
+                                              .rect = { .x0 = 100.0f, .y0 = 40.0f,
+                                                        .x1 = 300.0f, .y1 = 80.0f } } );
+    overlap.actions.push_back( aim_hit_action_rect{ .row_key = "r0", .action_id = "use",
+                                                   .rect = { .x0 = 100.0f, .y0 = 40.0f,
+                                                             .x1 = 150.0f, .y1 = 60.0f } } );
+    CHECK( aim_hit_test( overlap, 125.0f, 50.0f ).kind == aim_hit_kind::action );
+    CHECK( aim_hit_test( overlap, 125.0f, 50.0f ).action_id == "use" );
+}
+
 TEST_CASE( "aim container picker cursor only walks destinations it can use",
            "[aim][snapshot][ui]" )
 {
