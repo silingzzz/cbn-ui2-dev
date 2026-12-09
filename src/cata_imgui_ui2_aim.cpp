@@ -54,6 +54,10 @@ char g_search[64] = "";
 std::string g_category;   // empty = all categories
 int g_selected = -1;      // index into the snapshot rows of the current frame
 std::string g_selected_key;   // stable row identity for re-validation
+// Members of the selected stack at the moment it was selected. The key alone
+// cannot tell "this stack moved" from "another same-type stack slid into the
+// slot"; the members close that gap and drop charges/contents/rot changes.
+aim_carried_selection g_selected_anchor;
 int g_dest_index = 0;
 int g_move_amount = 1;
 bool g_move_pending = false;
@@ -280,11 +284,6 @@ auto row_key( const aim_row &row ) -> std::string
     return aim_row_key( row );
 }
 
-auto row_slot( const aim_row &row ) -> int
-{
-    return row.source == aim_row_source::backpack ? row.stack_index : row.source_index;
-}
-
 /// The screen-space rectangle the current window really clips to. Inside the
 /// item-list child this is the visible list body, so clipping a row or button to
 /// it makes the hit table agree with what the player can see: a row that is half
@@ -325,96 +324,87 @@ auto request_drop( const aim_row &row, item &it, const char *source ) -> bool
     return true;
 }
 
-auto preferred_selection_source( pending_kind kind, aim_row_source fallback ) -> aim_row_source
+/// Drop the selection and its anchor together. They describe the same row and
+/// must never be cleared independently.
+void clear_selection()
+{
+    g_selected = -1;
+    g_selected_key.clear();
+    g_selected_anchor = {};
+}
+
+/// Adopt, migrate or drop the selection from one anchor decision. The per-frame
+/// re-validation and the post-action refresh both end here, so they can never
+/// disagree about which live row is the selected one.
+void apply_anchor_result( const aim_anchor_result &anchored )
+{
+    switch( anchored.status ) {
+        case aim_anchor_status::kept:
+        case aim_anchor_status::migrated:
+            g_selected = anchored.row;
+            g_selected_key = anchored.selection.key;
+            g_selected_anchor = anchored.selection;
+            return;
+        case aim_anchor_status::ambiguous:
+            clear_selection();
+            g_status = "同型物品指纹冲突：无法唯一确定选中行，已清除选择";
+            return;
+        case aim_anchor_status::gone:
+        case aim_anchor_status::none:
+            break;
+    }
+    clear_selection();
+    g_status = "物品已变化：选择已清除";
+}
+
+/// Re-point the panel selection after a successful action. `selection` is the
+/// acted row's anchor captured before the action and `mutations` is what the
+/// action did to its members (the call site held the live instance, so it
+/// knows); the same anchor function the frame uses turns that into "which row
+/// still holds the leftovers" without re-identifying a row by slot.
+void keep_selection_after_action( const aim_carried_selection &selection,
+                                  const std::vector<aim_member_mutation> &mutations )
+{
+    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
+    apply_anchor_result( aim_anchor_selection(
+                             get_avatar(), snap,
+                             { .selection = selection, .mutations = mutations } ) );
+    if( g_selected >= 0 ) {
+        g_scroll_to_selected = true;
+    }
+}
+
+/// What a finished inline action did to the acted instance. The action path
+/// held the live item, so it reports the exact member change instead of letting
+/// the anchor infer it from fingerprints and slots afterwards.
+auto member_mutations_after( pending_kind kind, const std::string &identity )
+-> std::vector<aim_member_mutation>
 {
     switch( kind ) {
         case pending_kind::wear:
-            return aim_row_source::worn;
+            return { { .identity = identity, .change = aim_member_change::moved,
+                       .destination = aim_row_source::worn } };
         case pending_kind::takeoff:
-            return aim_row_source::backpack;
-        default:
-            return fallback;
+            return { { .identity = identity, .change = aim_member_change::moved,
+                       .destination = aim_row_source::backpack } };
+        case pending_kind::use:
+        case pending_kind::eat:
+            // The instance stays in its stack while a charge/contents change
+            // rewrites its full identity; an eaten-away instance leaves no row
+            // behind, so nothing may adopt the selection.
+            return { { .identity = identity, .change = aim_member_change::changed } };
+        case pending_kind::to_container:
+            // `move_child` detaches synchronously: the member is out of the stack.
+            return { { .identity = identity } };
+        case pending_kind::drop:
+        case pending_kind::move:
+        case pending_kind::batch_move:
+        case pending_kind::pickup:
+        case pending_kind::legacy_inventory:
+        case pending_kind::none:
+            break;
     }
-}
-
-/// Find the row that still represents `previous` after an inline action.
-///
-/// The selection fingerprint drops consumable state (charges and contents):
-/// eating, drinking or filling/emptying can change those in place, so the
-/// action fingerprint no longer matches. Source and slot are only tie-breakers
-/// between instances the engine itself cannot tell apart, never a standalone
-/// guess by old index. Returns -1 when the instance is gone; the caller may
-/// then clear selection.
-auto restored_row_index( const aim_snapshot &snap, const aim_row &previous,
-                         aim_row_source preferred, bool prefer_destination ) -> int
-{
-    std::vector<int> matches;
-    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
-        const aim_row &row = snap.rows[i];
-        if( row.identity.type_id == previous.identity.type_id &&
-            row.selection_fingerprint == previous.selection_fingerprint ) {
-            matches.push_back( static_cast<int>( i ) );
-        }
-    }
-    if( matches.empty() ) {
-        return -1;
-    }
-
-    // Wearing/taking off moves the instance between backpack and equipment.
-    // That destination wins even when an identical copy remains at the old
-    // slot, because the action itself proves which copy moved.
-    if( prefer_destination ) {
-        int last_preferred = -1;
-        for( const int idx : matches ) {
-            if( snap.rows[static_cast<std::size_t>( idx )].source == preferred ) {
-                last_preferred = idx;
-            }
-        }
-        if( last_preferred >= 0 ) {
-            return last_preferred;
-        }
-    }
-
-    // In-place actions (eat/drink/use) and moving one item out of a stack keep
-    // the instance on the same inventory path.
-    for( const int idx : matches ) {
-        const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
-        if( row.identity.source == previous.identity.source &&
-            row_slot( row ) == row_slot( previous ) ) {
-            return idx;
-        }
-    }
-
-    int last_preferred = -1;
-    for( const int idx : matches ) {
-        if( snap.rows[static_cast<std::size_t>( idx )].source == preferred ) {
-            last_preferred = idx;
-        }
-    }
-    if( last_preferred >= 0 ) {
-        return last_preferred;
-    }
-    return matches.size() == 1 ? matches.front() : -1;
-}
-
-/// Re-point the panel selection at the same instance after a successful
-/// action, clear it when the instance really disappeared.
-void keep_selection_after_action( const aim_row &previous, pending_kind kind )
-{
-    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
-    const aim_row_source preferred =
-        preferred_selection_source( kind, previous.identity.source );
-    const bool prefer_destination = kind == pending_kind::wear ||
-                                    kind == pending_kind::takeoff;
-    const int idx = restored_row_index( snap, previous, preferred, prefer_destination );
-    if( idx < 0 ) {
-        g_selected = -1;
-        g_selected_key.clear();
-        return;
-    }
-    g_selected = idx;
-    g_selected_key = row_key( snap.rows[static_cast<std::size_t>( idx )] );
-    g_scroll_to_selected = true;
+    return {};
 }
 
 /// Player-facing reason for a failed re-resolution. "Gone" and "cannot tell
@@ -633,13 +623,13 @@ void apply_pending_action()
                 g_status = "移动已提交。";
             } else {
                 cata_imgui::end_legacy_popup();
-                g_selected = -1;
-                g_selected_key.clear();
+                clear_selection();
                 g_status = "背包已变化：选择已清除，请重新选择";
             }
-            if( result == aim_move_result::started ) {
-                keep_selection_after_action( pending.row, pending.kind );
-            }
+            // A started move only assigns an activity; the stack is untouched
+            // for now, so there is no member change to report. The next frame
+            // re-validates the still-unchanged row and the activity completion
+            // clears it if the items really left.
             break;
         }
         case pending_kind::batch_move: {
@@ -657,8 +647,7 @@ void apply_pending_action()
                 g_status = "批量移动已提交。";
             } else {
                 cata_imgui::end_legacy_popup();
-                g_selected = -1;
-                g_selected_key.clear();
+                clear_selection();
                 g_checked_keys.clear();
                 g_status = "背包已变化：批量选择已清除，请重新选择";
             }
@@ -693,12 +682,26 @@ void apply_pending_action()
                 // action strip visible: the player can move one copy and retry.
                 // Only a stale row drops the selection.
                 if( resolution.status == aim_row_resolve_status::stale ) {
-                    g_selected = -1;
-                    g_selected_key.clear();
+                    clear_selection();
                 }
                 break;
             }
             item *it = resolution.live;
+            // Captured before acting: the action may hand the instance to a
+            // container, the ground or the worn list, and the anchor must be
+            // told which member left rather than re-identify a live row later.
+            const std::string acted_identity = aim_item_fingerprint( *it );
+            // Anchor of the row the action really runs on, read while the stack
+            // is still intact. Its members cannot be recovered afterwards.
+            const aim_snapshot before = build_aim_snapshot( you );
+            aim_carried_selection acted_anchor;
+            for( const aim_row &row : before.rows ) {
+                if( row.identity.source == pending.row.identity.source &&
+                    row.identity.fingerprint == pending.row.identity.fingerprint ) {
+                    acted_anchor = aim_carried_selection_from( you, before, row );
+                    break;
+                }
+            }
             bool action_completed = false;
             switch( pending.kind ) {
                 case pending_kind::use:
@@ -792,8 +795,9 @@ void apply_pending_action()
                 default:
                     break;
             }
-            if( action_completed ) {
-                keep_selection_after_action( pending.row, pending.kind );
+            if( action_completed && !acted_anchor.key.empty() ) {
+                keep_selection_after_action(
+                    acted_anchor, member_mutations_after( pending.kind, acted_identity ) );
             }
             break;
         }
@@ -949,6 +953,9 @@ void toggle()
         clear_search();
     } else {
         trace_avatar_position( "aim_toggle_close" );
+        // A closed panel keeps no selection anchor: the stack it described may
+        // be gone or replaced by the time the panel is opened again.
+        clear_selection();
         // A press that never saw its release (panel closed mid-click) must not
         // survive into the next session and pair with an unrelated click.
         g_hit_press = aim_hit_press{};
@@ -973,6 +980,9 @@ void set_open( bool open )
     g_open = open;
     if( !open ) {
         g_pending = {};
+        // Same lifetime rule as toggle(): a closed panel holds no selection or
+        // anchor, so a reopened panel never re-validates against an old stack.
+        clear_selection();
         g_nav_request = {};
         g_container_cursor = -1;
         g_container_picker_visible = false;
@@ -1139,8 +1149,7 @@ void reset_session()
     g_open = false;
     clear_search();
     g_pending = {};
-    g_selected = -1;
-    g_selected_key.clear();
+    clear_selection();
     g_checked_keys.clear();
     g_move_pending = false;
     g_pickup_pending = false;
@@ -1177,11 +1186,58 @@ void reset_session()
     g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
 }
 
+void select_row( const aim_snapshot &snap, int index )
+{
+    if( index < 0 || index >= static_cast<int>( snap.rows.size() ) ) {
+        clear_selection();
+        return;
+    }
+    const aim_row &row = snap.rows[static_cast<std::size_t>( index )];
+    g_selected = index;
+    g_selected_key = row_key( row );
+    // Capture this stack's members and structure now, so later frames can tell
+    // the same stack with a different front from a different stack of the same
+    // type sliding into the slot.
+    g_selected_anchor = aim_carried_selection_from( get_avatar(), snap, row );
+}
+
+void revalidate_selection( const aim_snapshot &snap )
+{
+    if( g_selected < 0 ) {
+        return;
+    }
+    // No recorded members (legacy state): fall back to key equality.
+    if( g_selected_anchor.members.empty() ) {
+        for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+            if( row_key( snap.rows[i] ) == g_selected_key ) {
+                g_selected = static_cast<int>( i );
+                return;
+            }
+        }
+        clear_selection();
+        g_status = "物品已变化：选择已清除";
+        return;
+    }
+
+    // One identity rule for the whole panel: the same anchor decision the action
+    // path runs, here with no member changes reported.
+    apply_anchor_result(
+        aim_anchor_selection( get_avatar(), snap, { .selection = g_selected_anchor } ) );
+}
+
+auto selected_index() -> int
+{
+    return g_selected;
+}
+
 void draw()
 {
     if( !g_open ) {
         // Closed: nothing will be laid out, so the clicks of this frame die here.
         discard_pending_clicks();
+        // The title-bar X also lands here on the next frame; a closed panel must
+        // not keep the selection or the anchor that described it.
+        clear_selection();
         return;
     }
 
@@ -1199,24 +1255,10 @@ void draw()
     const bool busy = g_pending.kind != pending_kind::none ||
                       static_cast<bool>( you.activity );
 
-    // Re-validate the selection against the freshly built snapshot. The row key
-    // carries source, type, slot and the instance fingerprint; the slot only
-    // keeps simultaneously visible rows apart, actions re-resolve by fingerprint.
-    if( g_selected >= 0 ) {
-        bool still_valid = false;
-        for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
-            if( row_key( snap.rows[i] ) == g_selected_key ) {
-                g_selected = static_cast<int>( i );
-                still_valid = true;
-                break;
-            }
-        }
-        if( !still_valid ) {
-            g_selected = -1;
-            g_selected_key.clear();
-            g_status = "物品已变化：选择已清除";
-        }
-    }
+    // Re-validate the selection against the freshly built snapshot. The key
+    // locates the row; the recorded members and structure decide whether that
+    // row is still the same stack.
+    revalidate_selection( snap );
     if( !g_drop_confirm_key.empty() &&
         ( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ||
           row_key( snap.rows[static_cast<std::size_t>( g_selected )] ) != g_drop_confirm_key ) ) {
@@ -1367,9 +1409,8 @@ void draw()
 
     ImGui::Separator();
 
-    auto select_row = [&snap]( std::size_t idx, aim_select_origin origin ) {
-        g_selected = static_cast<int>( idx );
-        g_selected_key = row_key( snap.rows[idx] );
+    auto select_row_at = [&snap]( std::size_t idx, aim_select_origin origin ) {
+        select_row( snap, static_cast<int>( idx ) );
         g_move_amount = 1;
         // Only a keyboard move scrolls: a mouse click must not shift the rows (and
         // the strip buttons) under the pointer in the same frame. That shift is
@@ -1447,7 +1488,7 @@ void draw()
             next = aim_clamp_cursor( cursor, nav.delta, visible_count );
         }
         if( next >= 0 ) {
-            select_row( visible[static_cast<std::size_t>( next )], aim_select_origin::keyboard );
+            select_row_at( visible[static_cast<std::size_t>( next )], aim_select_origin::keyboard );
             g_scroll_to_selected = true;
             char note[160];
             std::snprintf( note, sizeof( note ),
@@ -1854,7 +1895,7 @@ void draw()
                     if( ImGui::Checkbox( chk_id, &checked ) ) {
                         toggle_checked( key );
                         if( checked ) {
-                            select_row( idx, aim_select_origin::mouse );
+                            select_row_at( idx, aim_select_origin::mouse );
                         }
                     }
                 } else {
@@ -1910,7 +1951,7 @@ void draw()
                 }
                 const bool row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
                 if( row_right_clicked ) {
-                    select_row( idx, aim_select_origin::mouse );
+                    select_row_at( idx, aim_select_origin::mouse );
                 }
                 if( row_hovered && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
@@ -2123,8 +2164,8 @@ void draw()
                     if( t.kind == aim_hit_kind::row ) {
                         const int idx = find_row_index( snap, t.row_key );
                         if( idx >= 0 ) {
-                            select_row( static_cast<std::size_t>( idx ),
-                                        aim_select_origin::mouse );
+                            select_row_at( static_cast<std::size_t>( idx ),
+                                           aim_select_origin::mouse );
                             char note[96];
                             std::snprintf( note, sizeof( note ),
                                            "aimclick row=%d src=mouse-table", idx );
@@ -2378,8 +2419,8 @@ void draw()
                                     const int amount = g_selected == idx ?
                                                        std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
                                     if( g_selected != idx ) {
-                                        select_row( static_cast<std::size_t>( idx ),
-                                                    aim_select_origin::mouse );
+                                        select_row_at( static_cast<std::size_t>( idx ),
+                                                       aim_select_origin::mouse );
                                     }
                                     queue_move( dropped, amount, targets[ti] );
                                 }

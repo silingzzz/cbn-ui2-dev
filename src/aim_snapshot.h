@@ -69,10 +69,10 @@ struct aim_row {
     bool by_charges = false;
     units::mass weight = 0_gram;   ///< summed over the whole stack
     units::volume volume = 0_ml;   ///< summed over the whole stack
-    /// Instance fingerprint with consumable state removed (charge counts and
-    /// contents). Only the UI uses it, to keep the same row selected after
-    /// eating/drinking or filling/emptying; deferred actions still resolve
-    /// through `identity.fingerprint`.
+    /// Instance fingerprint with consumable state removed: charge counts,
+    /// contents and rot. Only the UI uses it, to keep the same row selected
+    /// after eating/drinking, filling/emptying or food ageing; deferred actions
+    /// still resolve through `identity.fingerprint`.
     std::string selection_fingerprint;
 };
 
@@ -99,16 +99,121 @@ auto aim_item_fingerprint( const item &it ) -> std::string;
 /// wielded rows add the instance fingerprint because each of them is one item.
 /// Actions themselves always re-resolve through `identity.fingerprint`.
 ///
-/// KNOWN GAP (deferred, 0.3.2): a carried backpack key is (source, type, slot).
-/// If a stack disappears and a *different* stack of the same type shifts into
-/// that slot, a selection or checked-batch key kept from an earlier frame
-/// re-validates against the new stack, so a deferred action could name the
-/// wrong instance. Adding `identity.fingerprint` here would close it, but it
-/// would also drop the selection after a partial move out of one stack, which
-/// `aim row selection survives moving one item out of its stack` in
-/// tests/aim_snapshot_test.cpp requires. Closing both needs a carried identity
-/// that stores the fingerprint next to the key and prunes on mismatch.
+/// A carried backpack key is (source, type, slot), so on its own it cannot tell
+/// "the same stack moved" from "a different stack of the same type slid into
+/// that slot". The panel narrows that gap to fingerprint collisions with an
+/// `aim_carried_selection` recorded when the row is selected: it keeps the
+/// stack's member fingerprints plus the front's full identity and the stack
+/// size, and `aim_anchor_selection` keeps, migrates or clears the selection
+/// against them. Rows whose anchor fingerprints are identical (same birthday
+/// empty/filled container, same-charge battery) cannot be told apart once their
+/// structure changes, so they clear instead of guessing. The checked batch still
+/// stores keys only (stage 2).
 auto aim_row_key( const aim_row &row ) -> std::string;
+
+/// Fingerprints of every live member of `row`'s stack, sorted, WITH duplicates
+/// so the list is a member multiset (a stack of two identical items has two
+/// entries). Built from `selection_fingerprint` fields (no charges, contents or
+/// rot), so eating, filling/emptying a container or food ageing keeps a member
+/// recognisable. Called when a row is selected and when the anchor has to be
+/// re-recorded after a migration, never once per frame.
+auto aim_row_member_fingerprints( Character &who, const aim_row &row ) -> std::vector<std::string>;
+
+/// Runtime record of one selected row's identity.
+struct aim_carried_selection {
+    std::string key;   ///< `aim_row_key` at selection time
+    aim_row_source source = aim_row_source::backpack;
+    itype_id type;
+    /// Member multiset (sorted, duplicates kept) of the stack at selection time,
+    /// built from the reduced selection fingerprint (charges/contents/rot
+    /// dropped) so in-place changes keep the stack recognisable.
+    std::vector<std::string> members;
+    /// Full `aim_item_fingerprint` multiset of the same members (sorted,
+    /// duplicates kept). Two colliding rows share the reduced fingerprints but
+    /// not these, so an inline action can name the exact member it took out of
+    /// the stack instead of letting the anchor re-identify a live row by slot.
+    std::vector<std::string> member_identities;
+    /// Full `identity.fingerprint` of the stack front at selection time. Unlike
+    /// the member fingerprints this keeps charges/contents/rot, so a container
+    /// that stays empty and one holding water do not look structurally equal.
+    std::string front_identity;
+    /// Stack size / charge count at selection time (the row's `count`).
+    int count = 0;
+    /// How many same-source, same-type rows had their front in `members` at
+    /// selection time (always at least one: the selected row itself). A change
+    /// here means a colliding row appeared or vanished, so the stack cannot be
+    /// told apart any more. Kept records carry the live count, so it never goes
+    /// stale while the row itself is unchanged.
+    int member_rows = 0;
+};
+
+/// Capture a complete anchor record for `row` of `snap`.
+auto aim_carried_selection_from( Character &who, const aim_snapshot &snap, const aim_row &row )
+-> aim_carried_selection;
+
+/// What an inline action did to one member of the selected stack. The call site
+/// knows it because it held the live instance; the anchor turns it into "what
+/// the stack must still hold" instead of guessing afterwards.
+enum class aim_member_change : std::uint8_t {
+    removed, ///< the instance left this stack (dropped, moved into a container)
+    changed, ///< stayed, but its full identity changed (charge/contents/rot)
+    moved,   ///< the instance left this stack for another row source (wear/take-off)
+};
+
+struct aim_member_mutation {
+    /// Full `aim_item_fingerprint` taken before the action.
+    std::string identity;
+    aim_member_change change = aim_member_change::removed;
+    /// Row source the instance moved to; only read for `moved`.
+    aim_row_source destination = aim_row_source::backpack;
+};
+
+/// One anchor check. Empty `mutations` is the per-frame check; an inline action
+/// adds the member changes it made.
+struct aim_anchor_request {
+    aim_carried_selection selection;
+    std::vector<aim_member_mutation> mutations;
+};
+
+enum class aim_anchor_status : std::uint8_t {
+    none,      ///< no anchor recorded; nothing to validate
+    kept,      ///< the same row, unchanged structure: stored record is reused
+    migrated,  ///< the stack moved or changed; exactly one row holds a member
+    gone,      ///< no live row holds a recorded member any more
+    ambiguous, ///< several rows hold members, or a colliding row appeared/vanished
+};
+
+/// Result of re-validating a carried selection against a fresh snapshot.
+struct aim_anchor_result {
+    aim_anchor_status status = aim_anchor_status::none;
+    int row = -1; ///< snapshot index to keep selected; -1 when cleared
+    /// Record to keep. `kept` returns the input record with its collision count
+    /// refreshed; `migrated` carries a freshly computed one. Empty when cleared.
+    aim_carried_selection selection;
+};
+
+/// Decide where a selected row went.
+///
+/// ① The key still names a row and the row's own structure is unchanged (the
+/// recorded front identity and count): keep it and return the stored record
+/// with the live collision count. Only when the structure drifted does the
+/// collision count decide — a change there means a colliding row appeared or
+/// vanished, and the drifted row could be that other stack, so the selection
+/// clears instead of guessing.
+/// ② Otherwise the key is stale or the structure drifted with a stable
+/// collision count. Exactly one same-source, same-type row whose front is a
+/// recorded member adopts the selection and a fresh record is captured. Zero
+/// rows means gone; more than one is a fingerprint collision and guessing would
+/// select the wrong stack.
+///
+/// `mutations` is what an inline action did to the stack's members. It is
+/// known at the call site, which held the live instance, so the action path
+/// never has to re-identify a live row by fingerprint plus slot. With
+/// mutations the stack keeps its selection as long as it still holds the
+/// members the action left behind; a row whose members are gone never adopts it,
+/// even when another stack of the same type slid into the freed slot.
+auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
+                           const aim_anchor_request &request ) -> aim_anchor_result;
 
 /// Resolve a row and report why it failed instead of collapsing "gone" and
 /// "cannot tell apart" into one null pointer.
