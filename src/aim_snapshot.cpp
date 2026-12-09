@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,16 @@ auto lower_ascii( const std::string &text ) -> std::string
         }
     }
     return out;
+}
+
+/// Strip leading and trailing ASCII whitespace. A search box holding only
+/// spaces is the same state as an empty box: no keyword, no filter.
+auto trim_ascii( const std::string &text ) -> std::string
+{
+    const auto is_space = []( unsigned char c ) { return std::isspace( c ) != 0; };
+    const auto first = std::ranges::find_if_not( text, is_space );
+    const auto last = std::ranges::find_if_not( text.rbegin(), text.rend(), is_space ).base();
+    return first < last ? std::string( first, last ) : std::string();
 }
 
 template<typename IdSet>
@@ -340,6 +351,29 @@ auto aim_visible_rows( const aim_snapshot &snap, const std::string &category_id,
         return ra.name < rb.name;
     } );
     return out;
+}
+
+auto aim_filter_rows( const aim_snapshot &snap, const std::string &category_id,
+                      const std::string &needle ) -> aim_filter_view
+{
+    // Only the keyword decides `filtering`; the category combo is a separate,
+    // visible control, so a blank keyword is always the "no filter" state no
+    // matter which category is picked.
+    const auto keyword = trim_ascii( needle );
+    aim_filter_view view;
+    view.filtering = !keyword.empty();
+    view.rows = aim_visible_rows( snap, category_id, keyword );
+    return view;
+}
+
+auto aim_search_clear( char *buffer, std::size_t capacity ) -> bool
+{
+    if( buffer == nullptr || capacity == 0 ) {
+        return false;
+    }
+    const bool had_text = buffer[0] != '\0';
+    std::fill_n( buffer, capacity, '\0' );
+    return had_text;
 }
 
 auto aim_clamp_cursor( int cursor, int delta, int count ) -> int

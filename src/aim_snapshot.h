@@ -117,6 +117,28 @@ auto aim_row_matches( const aim_row &row, const std::string &needle ) -> bool;
 auto aim_visible_rows( const aim_snapshot &snap, const std::string &category_id,
                        const std::string &needle ) -> std::vector<std::size_t>;
 
+/// Rows the panel may draw, plus whether a search keyword narrowed them.
+///
+/// `filtering` is false whenever the keyword is blank, so the caller can tell
+/// "the search excludes everything" apart from "this category is empty" and,
+/// above all, never render an empty list for an empty keyword: an empty keyword
+/// always yields the full snapshot, never a remembered match set.
+struct aim_filter_view {
+    std::vector<std::size_t> rows;
+    bool filtering = false;
+};
+
+/// Apply the search box keyword to the snapshot. The keyword is trimmed, so a
+/// box that only holds spaces is the same as an empty box (the full list).
+auto aim_filter_rows( const aim_snapshot &snap, const std::string &category_id,
+                      const std::string &needle ) -> aim_filter_view;
+
+/// Clear the search box buffer in place. Returns true only when it still held
+/// text, so calling it twice reports the second call as a no-op and leaves the
+/// buffer empty either way. `capacity` is the full buffer size, INCLUDING the
+/// terminator; the whole buffer is zeroed so no stale byte survives.
+auto aim_search_clear( char *buffer, std::size_t capacity ) -> bool;
+
 /// Move a keyboard list cursor by `delta` and clamp it into [0, count - 1].
 /// An unset cursor (-1) lands on the first row. Returns -1 for an empty list.
 /// Pure so the keyboard navigation rules can be regression-tested without a

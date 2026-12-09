@@ -170,6 +170,58 @@ TEST_CASE( "aim search and category filters", "[aim][snapshot]" )
     }
 }
 
+TEST_CASE( "aim search clear returns the full list", "[aim][snapshot]" )
+{
+    clear_avatar();
+    avatar &dummy = get_avatar();
+    add_items( dummy, "bandages", 1 );
+    add_items( dummy, "hammer", 1 );
+    add_items( dummy, "jeans", 1 );
+
+    const aim_snapshot snap = build_aim_snapshot( dummy );
+    REQUIRE( snap.rows.size() == 3 );
+
+    // An empty keyword is "no filter", so it must show every row instead of an
+    // empty remembered match set.
+    const auto unfiltered = aim_filter_rows( snap, "", "" );
+    CHECK_FALSE( unfiltered.filtering );
+    CHECK( unfiltered.rows.size() == snap.rows.size() );
+    // A box that only holds whitespace is the same state as an empty box.
+    const auto blank = aim_filter_rows( snap, "", "   " );
+    CHECK_FALSE( blank.filtering );
+    CHECK( blank.rows.size() == snap.rows.size() );
+
+    // A keyword narrows to the row whose name contains it.
+    char box[32] = "hammer";
+    const auto matched = aim_filter_rows( snap, "", box );
+    REQUIRE( matched.filtering );
+    REQUIRE( matched.rows.size() == 1 );
+    CHECK( snap.rows[matched.rows.front()].type_id.str() == "hammer" );
+
+    // Clearing a non-empty box puts every row back.
+    CHECK( aim_search_clear( box, sizeof( box ) ) );
+    CHECK( std::string( box ).empty() );
+    const auto restored = aim_filter_rows( snap, "", box );
+    CHECK_FALSE( restored.filtering );
+    CHECK( restored.rows.size() == snap.rows.size() );
+
+    // Clearing again changes nothing and reports itself as a no-op.
+    CHECK_FALSE( aim_search_clear( box, sizeof( box ) ) );
+    CHECK( std::string( box ).empty() );
+    CHECK( aim_filter_rows( snap, "", box ).rows.size() == snap.rows.size() );
+
+    // The view is display-only: filtering never touches the snapshot or the
+    // inventory behind it.
+    CHECK( snap.rows.size() == 3 );
+    CHECK( static_cast<int>( dummy.get_inv().size() ) == 3 );
+
+    // A keyword that matches nothing is still reported as "filtering", so the
+    // panel can name the reason instead of blaming an empty category.
+    const auto none = aim_filter_rows( snap, "", "zzz-no-such-item" );
+    CHECK( none.filtering );
+    CHECK( none.rows.empty() );
+}
+
 TEST_CASE( "aim snapshot rebuild notices inventory changes", "[aim][snapshot]" )
 {
     clear_avatar();

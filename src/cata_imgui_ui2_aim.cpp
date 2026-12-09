@@ -929,11 +929,28 @@ auto is_open() -> bool
     return g_open;
 }
 
+namespace
+{
+
+/// Clears the search box. Returns true when it still held a keyword, so a
+/// second clear is reported as a no-op. This is a view reset only: the
+/// selection, the checked batch and the inventory are left alone.
+auto clear_search() -> bool
+{
+    return aim_search_clear( g_search, IM_ARRAYSIZE( g_search ) );
+}
+
+} // namespace
+
 void toggle()
 {
     g_open = !g_open;
     if( g_open ) {
         g_focus_pending = true;
+        // Reopening starts from the full list. The search box is the one filter
+        // whose text can be invisible (one stray keypress), so a keyword that
+        // survived a close would look exactly like a stuck empty list.
+        clear_search();
     } else {
         trace_avatar_position( "aim_toggle_close" );
         // A press that never saw its release (panel closed mid-click) must not
@@ -948,6 +965,8 @@ void set_open( bool open )
 {
     if( open && !g_open ) {
         g_focus_pending = true;
+        // Same reset as toggle(): a reopened panel always shows every row.
+        clear_search();
     }
     if( open != g_open ) {
         cata_imgui::trace_note( open ? "aim_set_open open=1" : "aim_set_open open=0" );
@@ -1111,6 +1130,7 @@ auto poll_activity_hold() -> bool
 void reset_session()
 {
     g_open = false;
+    clear_search();
     g_pending = {};
     g_selected = -1;
     g_selected_key.clear();
@@ -1204,13 +1224,7 @@ void draw()
             ++it;
         }
     }
-    const std::string filter_now = g_category + "|" + g_search;
-    if( filter_now != g_last_filter ) {
-        g_checked_keys.clear();
-        g_last_filter = filter_now;
-    }
 
-    const std::vector<std::size_t> visible = aim_visible_rows( snap, g_category, g_search );
     const auto &targets = aim_move_targets();
 
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
@@ -1230,6 +1244,13 @@ void draw()
     // ---- toolbar
     ImGui::SetNextItemWidth( 200.0f );
     ImGui::InputTextWithHint( "##search", "搜索名称…", g_search, IM_ARRAYSIZE( g_search ) );
+    ImGui::SameLine();
+    if( ImGui::Button( "✕##aim_clear_search" ) && clear_search() ) {
+        g_status = "已清空搜索：显示全部物品";
+    }
+    if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+        ImGui::SetTooltip( "清空搜索（Ctrl+A 再 Del 亦可）" );
+    }
 
     ImGui::SameLine();
     ImGui::SetNextItemWidth( 160.0f );
@@ -1276,6 +1297,18 @@ void draw()
     ImGui::TextDisabled( "共 %d 项 ｜ 背包总重 %.2f kg ｜ 背包总体积 %.2f L ｜ 刷新 #%llu",
                          static_cast<int>( snap.rows.size() ), to_kg( snap.total_weight ),
                          to_l( snap.total_volume ), static_cast<unsigned long long>( snap.build_id ) );
+
+    // Apply the filter after the widgets that own it, in the same frame they
+    // change: a keyword the user just cleared must widen the list on this
+    // frame, not on the next one. An empty keyword is the whole snapshot, so a
+    // cleared box can never sit on a remembered "no match" result.
+    const std::string filter_now = g_category + "|" + g_search;
+    if( filter_now != g_last_filter ) {
+        g_checked_keys.clear();
+        g_last_filter = filter_now;
+    }
+    const auto view = aim_filter_rows( snap, g_category, g_search );
+    const auto &visible = view.rows;
 
     ImGui::TextDisabled( "批量：勾选 %d 行", static_cast<int>( g_checked_keys.size() ) );
     ImGui::SameLine();
@@ -1749,7 +1782,17 @@ void draw()
         const float item_spacing_y = ImGui::GetStyle().ItemSpacing.y;
         if( visible.empty() ) {
             ImGui::Dummy( ImVec2( 0.0f, 40.0f ) );
-            ImGui::TextDisabled( snap.rows.empty() ? "（背包是空的）" : "（没有匹配的物品）" );
+            // Only a search keyword may claim "no match". With no keyword the
+            // empty view is a category with nothing in it, and saying "no match"
+            // next to an empty search box is what made a stray keypress look
+            // like a stuck list.
+            const char *empty_text = "（此分类没有物品）";
+            if( snap.rows.empty() ) {
+                empty_text = "（背包是空的）";
+            } else if( view.filtering ) {
+                empty_text = "（没有匹配的物品）";
+            }
+            ImGui::TextDisabled( "%s", empty_text );
         } else {
             // One height for every row, movable or worn. Different heights used to
             // make the row pitch depend on the row kind, so a pointer derived from
