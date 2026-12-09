@@ -382,6 +382,43 @@ auto aim_row_hit_band( float draw_top, float draw_height, float item_spacing_y )
     };
 }
 
+auto aim_row_block_bands( float draw_top, float row_height, float item_spacing_y,
+                          float strip_height, float reason_height ) -> aim_row_block
+{
+    aim_row_block block;
+    block.row = aim_row_hit_band( draw_top, row_height, item_spacing_y );
+    if( strip_height <= 0.0f ) {
+        return block;
+    }
+    block.strip_top = block.row.draw_bottom + item_spacing_y;
+    block.strip_bottom = block.strip_top + strip_height;
+    if( reason_height > 0.0f ) {
+        block.reason_top = block.strip_bottom + item_spacing_y;
+        block.reason_bottom = block.reason_top + reason_height;
+    }
+    return block;
+}
+
+auto aim_row_block_ok( const aim_row_band &band, float hit_top, float hit_bottom,
+                       float row_height, float button_height ) -> bool
+{
+    constexpr float tolerance = 0.5f;
+    const bool row_ok =
+        std::abs( band.hit_top - hit_top ) <= tolerance &&
+        std::abs( band.hit_bottom - hit_bottom ) <= tolerance &&
+        std::abs( ( band.row_bottom - band.row_top ) - row_height ) <= tolerance;
+    // A strip that is not exactly one button row tall has folded the disabled-
+    // reason line into itself; that is the 56 px regression this guards.
+    const bool strip_ok =
+        band.strip_bottom <= band.strip_top ||
+        std::abs( ( band.strip_bottom - band.strip_top ) - button_height ) <= tolerance;
+    const bool strip_follows =
+        band.strip_bottom <= band.strip_top || band.row_bottom <= band.strip_top + tolerance;
+    const bool reason_follows =
+        band.reason_bottom <= band.reason_top || band.strip_bottom <= band.reason_top + tolerance;
+    return row_ok && strip_ok && strip_follows && reason_follows;
+}
+
 auto aim_rect_contains( const aim_rect &rect, float x, float y ) -> bool
 {
     return x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1;
@@ -498,19 +535,26 @@ auto aim_list_layout( const std::vector<aim_list_row_spec> &rows, float content_
     for( std::size_t i = 0; i < rows.size(); ++i ) {
         const aim_list_row_spec &spec = rows[i];
         cursor += spec.header_height;
-        const aim_row_hit band = aim_row_hit_band( cursor, spec.height, item_spacing_y );
+        const aim_row_block block =
+            aim_row_block_bands( cursor, spec.height, item_spacing_y,
+                                 spec.strip_height, spec.reason_height );
         aim_list_row_place place{
             .row = static_cast<int>( i ),
-            .draw_top = band.draw_top,
-            .draw_bottom = band.draw_bottom,
-            .hit_top = band.hit_top,
-            .hit_bottom = band.hit_bottom,
+            .draw_top = block.row.draw_top,
+            .draw_bottom = block.row.draw_bottom,
+            .hit_top = block.row.hit_top,
+            .hit_bottom = block.row.hit_bottom,
+            .strip_top = block.strip_top,
+            .strip_bottom = block.strip_bottom,
+            .reason_top = block.reason_top,
+            .reason_bottom = block.reason_bottom,
         };
-        cursor = band.draw_bottom + item_spacing_y;
+        cursor = block.row.draw_bottom + item_spacing_y;
         if( spec.strip_height > 0.0f ) {
-            place.strip_top = cursor;
-            place.strip_bottom = cursor + spec.strip_height;
-            cursor = place.strip_bottom + item_spacing_y;
+            cursor = block.strip_bottom + item_spacing_y;
+            if( spec.reason_height > 0.0f ) {
+                cursor = block.reason_bottom + item_spacing_y;
+            }
         }
         places.push_back( place );
     }

@@ -1166,6 +1166,150 @@ TEST_CASE( "aim list layout follows scroll and the inline action strip",
     CHECK( aim_hit_row( 200.0f, empty ) == -1 );
 }
 
+TEST_CASE( "aim row band stays independent of the inline strip", "[aim][snapshot][ui]" )
+{
+    // Real project metrics: 18 px font, FramePadding.y 4, ItemSpacing.y 6, so a
+    // row's Selectable frame is 26 px tall.
+    const float spacing = 6.0f;
+    const float row_height = 26.0f;
+
+    // A row without a strip: the block is the row band only, and neither inline
+    // band is invented. Every row above the selected one has this shape.
+    const aim_row_block plain = aim_row_block_bands( 300.0f, row_height, spacing, 0.0f, 0.0f );
+    CHECK( plain.row.draw_top == 300.0f );
+    CHECK( plain.row.draw_bottom == 326.0f );
+    CHECK( plain.row.hit_top == 297.0f );
+    CHECK( plain.row.hit_bottom == 329.0f );
+    CHECK( plain.strip_bottom <= plain.strip_top );
+    CHECK( plain.reason_bottom <= plain.reason_top );
+
+    // A row with a strip: the strip starts one spacing below the row and is
+    // exactly the button group. The disabled-reason line is a separate band
+    // below it and is never folded into the strip, which used to make a 26 px
+    // button row look 56 px tall.
+    const aim_row_block with_strip =
+        aim_row_block_bands( 300.0f, row_height, spacing, 26.0f, 30.0f );
+    CHECK( with_strip.row.draw_top == plain.row.draw_top );
+    CHECK( with_strip.row.draw_bottom == plain.row.draw_bottom );
+    CHECK( with_strip.strip_top == 332.0f );
+    CHECK( with_strip.strip_bottom == 358.0f );
+    CHECK( with_strip.strip_bottom - with_strip.strip_top == 26.0f );
+    CHECK( with_strip.reason_top == 364.0f );
+    CHECK( with_strip.reason_bottom == 394.0f );
+    CHECK( with_strip.reason_top >= with_strip.strip_bottom );
+
+    // Only the reason line, with no strip above it, still reports no strip.
+    const aim_row_block reason_only =
+        aim_row_block_bands( 300.0f, row_height, spacing, 0.0f, 30.0f );
+    CHECK( reason_only.strip_bottom <= reason_only.strip_top );
+    CHECK( reason_only.reason_bottom <= reason_only.reason_top );
+
+    // A taller button group moves the strip and the reason line only; the row
+    // band keeps its own height for every strip height.
+    const aim_row_block tall = aim_row_block_bands( 300.0f, row_height, spacing, 56.0f, 30.0f );
+    CHECK( tall.row.draw_bottom - tall.row.draw_top == row_height );
+    CHECK( tall.strip_top == with_strip.strip_top );
+    CHECK( tall.strip_bottom - tall.strip_top == 56.0f );
+    CHECK( tall.reason_top - with_strip.reason_top == 30.0f );
+
+    // No reason line: the button group is the last zone even when every button
+    // is enabled.
+    const aim_row_block no_reason =
+        aim_row_block_bands( 300.0f, row_height, spacing, 26.0f, 0.0f );
+    CHECK( no_reason.strip_bottom == 358.0f );
+    CHECK( no_reason.reason_bottom <= no_reason.reason_top );
+
+    // The draw-time assertion used by the `aimrect_check` trace: a split block is
+    // accepted, the historical merged one is rejected. These numbers are the r11
+    // frame: row 484..510, buttons 516..542, reason line 548..578.
+    aim_row_band good;
+    good.row_top = 484.0f;
+    good.row_bottom = 510.0f;
+    good.strip_top = 516.0f;
+    good.strip_bottom = 542.0f;
+    good.reason_top = 548.0f;
+    good.reason_bottom = 578.0f;
+    good.hit_top = 481.0f;
+    good.hit_bottom = 513.0f;
+    CHECK( aim_row_block_ok( good, 481.0f, 513.0f, 26.0f, 26.0f ) );
+
+    aim_row_band merged = good;
+    merged.strip_bottom = 572.0f; // the button row plus the "不可用：…" line
+    CHECK_FALSE( aim_row_block_ok( merged, 481.0f, 513.0f, 26.0f, 26.0f ) );
+
+    aim_row_band strip_inside_row = good;
+    strip_inside_row.strip_top = 500.0f;
+    CHECK_FALSE( aim_row_block_ok( strip_inside_row, 481.0f, 513.0f, 26.0f, 26.0f ) );
+
+    aim_row_band drifted = good;
+    drifted.row_top = 520.0f;
+    CHECK_FALSE( aim_row_block_ok( drifted, 481.0f, 513.0f, 26.0f, 26.0f ) );
+
+    aim_row_band wrong_hit = good;
+    wrong_hit.hit_top = 470.0f;
+    CHECK_FALSE( aim_row_block_ok( wrong_hit, 481.0f, 513.0f, 26.0f, 26.0f ) );
+
+    // A row without a strip is valid as long as its band matches the drawn one.
+    aim_row_band bare;
+    bare.row_top = 300.0f;
+    bare.row_bottom = 326.0f;
+    bare.hit_top = 297.0f;
+    bare.hit_bottom = 329.0f;
+    CHECK( aim_row_block_ok( bare, 297.0f, 329.0f, 26.0f, 26.0f ) );
+}
+
+TEST_CASE( "aim list rows keep their own y after a row with an action strip",
+           "[aim][snapshot][ui]" )
+{
+    const std::vector<aim_list_row_spec> plain = {
+        { .height = 26.0f },
+        { .height = 26.0f },
+        { .height = 26.0f },
+        { .height = 26.0f },
+        { .height = 26.0f },
+        { .height = 26.0f },
+    };
+    // Three rows without a strip, then one with buttons *and* a reason line, then
+    // plain rows again: the exact shape of a selected row in the middle of the
+    // list.
+    std::vector<aim_list_row_spec> mixed = plain;
+    mixed[3].strip_height = 26.0f;
+    mixed[3].reason_height = 30.0f;
+    const std::vector<aim_list_row_place> flat = aim_list_layout( plain, 200.0f, 6.0f );
+    const std::vector<aim_list_row_place> placed = aim_list_layout( mixed, 200.0f, 6.0f );
+    REQUIRE( placed.size() == plain.size() );
+
+    // Rows at or above the striped one are untouched, and the striped row's own
+    // band is still one row tall, never row + strip.
+    for( std::size_t i = 0; i < 4; ++i ) {
+        CHECK( placed[i].draw_top == flat[i].draw_top );
+        CHECK( placed[i].hit_top == flat[i].hit_top );
+        CHECK( placed[i].draw_bottom - placed[i].draw_top == 26.0f );
+    }
+    // The strip is the button group and the reason line is its own band.
+    CHECK( placed[3].strip_bottom - placed[3].strip_top == 26.0f );
+    CHECK( placed[3].reason_bottom - placed[3].reason_top == 30.0f );
+    CHECK( placed[3].reason_top >= placed[3].strip_bottom );
+
+    // Rows below move by exactly the two inline bands plus their spacings, not by
+    // a second row height and not by a merged row+strip band.
+    const float expected_shift = 26.0f + 6.0f + 30.0f + 6.0f;
+    for( std::size_t i = 4; i < placed.size(); ++i ) {
+        CHECK( placed[i].draw_top - flat[i].draw_top == expected_shift );
+        CHECK( placed[i].draw_bottom - placed[i].draw_top == 26.0f );
+    }
+    // A later row is still hit by its own centre after the shift.
+    CHECK( aim_hit_row( placed[5].draw_top + 13.0f, placed ) == 5 );
+
+    // Removing the reason line shrinks the pushed amount by the reason line and
+    // its spacing only, so the button group is what the row below follows.
+    std::vector<aim_list_row_spec> buttons_only = mixed;
+    buttons_only[3].reason_height = 0.0f;
+    const std::vector<aim_list_row_place> tight =
+        aim_list_layout( buttons_only, 200.0f, 6.0f );
+    CHECK( tight[4].draw_top - placed[4].draw_top == -( 30.0f + 6.0f ) );
+}
+
 TEST_CASE( "aim strip buttons are hit by their centre, never by a neighbour",
            "[aim][snapshot][ui]" )
 {

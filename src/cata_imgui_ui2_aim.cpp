@@ -100,6 +100,16 @@ struct aim_button_rect {
 };
 std::vector<aim_button_rect> g_strip_rects;
 
+/// Where the drawn pieces of one row's inline strip ended this frame. They are
+/// reported separately so the row band, the button group and the
+/// "不可用：…" line can never be conflated: the strip band used to span both and
+/// made a 26 px button row look 56 px tall. The button group's own bottom comes
+/// from the button rects, so only the reason line needs to be carried here.
+struct aim_strip_extent {
+    float reason_top = 0.0f;
+    float reason_bottom = 0.0f;
+};
+
 /// Stable, localisation-independent ids for the inline action buttons. They
 /// travel in the hit table and in the `aimhit` trace, so a log line can be
 /// compared to a test without depending on the Chinese label.
@@ -1497,9 +1507,26 @@ void draw()
         return nav_fire;
     };
 
+    // Bottom of one row's button group this frame, read back from the rects the
+    // buttons themselves reported. The layout cursor cannot answer this: after
+    // the last button it still sits on the button line, and after the line break
+    // it already includes the disabled-reason text below it.
+    auto strip_buttons_bottom = [&]( std::size_t idx ) {
+        float bottom = 0.0f;
+        for( const aim_button_rect &rect : g_strip_rects ) {
+            if( rect.row == static_cast<int>( idx ) ) {
+                bottom = std::max( bottom, rect.y1 );
+            }
+        }
+        return bottom;
+    };
+
     // Everything that can be offered for one row, including the disabled state
-    // and the reason shown in a tooltip / footer line.
-    auto draw_action_strip = [&]( const aim_row &row, item &it, std::size_t idx ) {
+    // and the reason shown in a tooltip / footer line. `extent` receives the band
+    // of the disabled-reason line under the buttons; the button group's own bottom
+    // is read back from the button rects, so the two pieces stay separate.
+    auto draw_action_strip = [&]( const aim_row &row, item &it, std::size_t idx,
+    aim_strip_extent &extent ) {
         const std::string action_row_key = row_key( row );
         const auto use_rating = examine_item_menu::rate_action_use( you, it );
         const auto eat_rating = examine_item_menu::rate_action_eat( you, it );
@@ -1627,16 +1654,21 @@ void draw()
                 }
                 reasons += reason;
             }
+            // The reason line is its own zone: it starts below the button group
+            // and is never part of the strip band the trace records.
+            extent.reason_top = ImGui::GetCursorScreenPos().y;
             ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 0.62f, 0.62f, 0.62f, 1.0f ) );
             ImGui::TextWrapped( "不可用：%s", reasons.c_str() );
             ImGui::PopStyleColor();
+            extent.reason_bottom = ImGui::GetCursorScreenPos().y;
         }
     };
 
     // Keep the whole action strip on screen when the row cannot be resolved,
     // but disable every button and spell out why. Hiding the strip made the
     // ambiguous case look like a successful move/merge.
-    auto draw_blocked_action_strip = [&]( std::size_t idx, const std::string &reason ) {
+    auto draw_blocked_action_strip = [&]( std::size_t idx, const std::string &reason,
+    aim_strip_extent &extent ) {
         ImGui::BeginDisabled();
         for( const char *label : { "使用", "吃", "穿", "脱", "丢下", "放入容器" } ) {
             char id[96];
@@ -1652,9 +1684,11 @@ void draw()
         }
         ImGui::EndDisabled();
         ImGui::NewLine();
+        extent.reason_top = ImGui::GetCursorScreenPos().y;
         ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 0.95f, 0.45f, 0.35f, 1.0f ) );
         ImGui::TextWrapped( "%s", reason.c_str() );
         ImGui::PopStyleColor();
+        extent.reason_bottom = ImGui::GetCursorScreenPos().y;
     };
 
     const float list_width = 520.0f;
@@ -1704,6 +1738,14 @@ void draw()
         g_strip_rects.clear();
         g_hit_table = aim_hit_table{};
         g_action_bindings.clear();
+        // Per-row assertion lines for this frame, emitted by the trace below.
+        // A pass is printed once per layout; a mismatch is always printed so the
+        // frame that drifted is named instead of a later click landing 30 px off.
+        struct rect_check_line {
+            std::string text;
+            bool ok = true;
+        };
+        std::vector<rect_check_line> rect_checks;
         const float item_spacing_y = ImGui::GetStyle().ItemSpacing.y;
         if( visible.empty() ) {
             ImGui::Dummy( ImVec2( 0.0f, 40.0f ) );
@@ -1904,18 +1946,23 @@ void draw()
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     ImGui::Indent( 30.0f );
                     const float strip_top = ImGui::GetCursorScreenPos().y;
+                    aim_strip_extent extent;
                     if( resolution.status == aim_row_resolve_status::ok ) {
-                        draw_action_strip( row, *resolution.live, idx );
+                        draw_action_strip( row, *resolution.live, idx, extent );
                     } else {
-                        draw_blocked_action_strip( idx, resolve_refusal( resolution ) );
+                        draw_blocked_action_strip( idx, resolve_refusal( resolution ), extent );
                     }
-                    const float strip_end = ImGui::GetCursorScreenPos().y;
+                    const float block_end = ImGui::GetCursorScreenPos().y;
                     ImGui::Unindent( 30.0f );
-                    // The strip's buttons and the disabled-reason text below them
-                    // are a real, non-row zone; recording the band ImGui actually
-                    // spanned keeps the aimhover trace honest.
+                    // The button group and the disabled-reason line below it are
+                    // two different zones. The strip band is the buttons only
+                    // (read back from their own rects); the reason line gets its
+                    // own band. Folding both into `strip_bottom` reported a 26 px
+                    // button row as 56 px and made every row below it look pushed.
                     band.strip_top = strip_top;
-                    band.strip_bottom = strip_end;
+                    band.strip_bottom = std::max( strip_buttons_bottom( idx ), strip_top );
+                    band.reason_top = extent.reason_top;
+                    band.reason_bottom = extent.reason_bottom;
                     // The action strip is drawn below the row, so scroll after it:
                     // selecting the last row from the keyboard used to leave the
                     // strip under the list's bottom edge. Only the keyboard sets
@@ -1924,9 +1971,10 @@ void draw()
                     if( g_scroll_to_selected ) {
                         const float view_top = ImGui::GetWindowPos().y;
                         const float view_bottom = view_top + ImGui::GetWindowHeight();
-                        // Include the strip that was just drawn, otherwise a
-                        // selected last row would leave its buttons clipped.
-                        if( !aim_row_fully_visible( band_top, strip_end, view_top,
+                        // Include the whole drawn block (buttons and the reason
+                        // line), otherwise a selected last row would leave its
+                        // buttons or its reasons clipped.
+                        if( !aim_row_fully_visible( band_top, block_end, view_top,
                                                     view_bottom ) ) {
                             const int last = static_cast<int>( visible.back() );
                             ImGui::SetScrollHereY(
@@ -1936,6 +1984,28 @@ void draw()
                     }
                 }
                 g_row_bands.push_back( band );
+                // Per-frame assertion: the row band is what ImGui submitted for
+                // the Selectable, and the strip may only follow the row while the
+                // reason line may only follow the buttons. The row band is read
+                // from the cursor captured *before* the strip, so it can never
+                // include the strip's height.
+                {
+                    const float drawn_top = row_min.y + row_base;
+                    const float drawn_bottom = row_max.y - row_base;
+                    // One predicate, unit-tested: the row band matches the
+                    // Selectable ImGui submitted, the strip is exactly one button
+                    // row tall and the three bands follow each other.
+                    const bool ok = aim_row_block_ok( band, row_min.y, row_max.y, row_height,
+                                                      ImGui::GetFrameHeight() );
+                    char note[352];
+                    std::snprintf( note, sizeof( note ),
+                                   "aimrect_check row=%s drawn=%.1f..%.1f table=%.1f..%.1f "
+                                   "strip=%.1f..%.1f reason=%.1f..%.1f ok=%d",
+                                   key.c_str(), drawn_top, drawn_bottom, band.row_top,
+                                   band.row_bottom, band.strip_top, band.strip_bottom,
+                                   band.reason_top, band.reason_bottom, ok ? 1 : 0 );
+                    rect_checks.push_back( rect_check_line{ .text = note, .ok = ok } );
+                }
             }
         }
         // Table-driven mouse. Left-button events were captured at the SDL layer
@@ -2048,20 +2118,24 @@ void draw()
                            g_row_bands.size(), scroll_y, child_max.y - child_min.y, g_selected );
             signature += chunk;
             for( const aim_row_band &band : g_row_bands ) {
-                std::snprintf( chunk, sizeof( chunk ), "|%d:%.1f:%.1f:%.1f:%.1f:%.1f:%.1f",
+                std::snprintf( chunk, sizeof( chunk ),
+                               "|%d:%.1f:%.1f:%.1f:%.1f:%.1f:%.1f:%.1f:%.1f",
                                band.row, band.row_top, band.row_bottom, band.hit_top,
-                               band.hit_bottom, band.strip_top, band.strip_bottom );
+                               band.hit_bottom, band.strip_top, band.strip_bottom,
+                               band.reason_top, band.reason_bottom );
                 signature += chunk;
             }
             const bool pointer_inside = mp.x >= child_min.x && mp.x <= child_max.x &&
                                         mp.y >= child_min.y && mp.y <= child_max.y;
-            if( pointer_inside || signature != g_rect_signature ) {
+            const bool layout_changed = signature != g_rect_signature;
+            if( pointer_inside || layout_changed ) {
                 for( const aim_row_band &band : g_row_bands ) {
                     std::snprintf( chunk, sizeof( chunk ),
                                    "aimrect row=%d y0=%.1f y1=%.1f hit_y0=%.1f hit_y1=%.1f "
-                                   "strip_y0=%.1f strip_y1=%.1f",
+                                   "strip_y0=%.1f strip_y1=%.1f reason_y0=%.1f reason_y1=%.1f",
                                    band.row, band.row_top, band.row_bottom, band.hit_top,
-                                   band.hit_bottom, band.strip_top, band.strip_bottom );
+                                   band.hit_bottom, band.strip_top, band.strip_bottom,
+                                   band.reason_top, band.reason_bottom );
                     cata_imgui::trace_note( chunk );
                 }
                 for( const aim_button_rect &button : g_strip_rects ) {
@@ -2072,6 +2146,14 @@ void draw()
                     cata_imgui::trace_note( chunk );
                 }
                 g_rect_signature = signature;
+            }
+            // The row/strip/reason assertion. A mismatch is printed every frame
+            // it lasts; the matching `ok=1` lines are printed once per layout so
+            // the next real-machine run can confirm them instead of assuming.
+            for( const rect_check_line &check : rect_checks ) {
+                if( !check.ok || layout_changed ) {
+                    cata_imgui::trace_note( check.text.c_str() );
+                }
             }
         }
         // One line per pointer transition. The acceptance harness reads it to
