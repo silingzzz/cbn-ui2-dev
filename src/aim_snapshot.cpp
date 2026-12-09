@@ -61,6 +61,11 @@ struct fingerprint_options {
     bool rot = true;
 };
 
+/// Fields the UI anchor drops. Shared so the row's front fingerprint and every
+/// member fingerprint can never drift apart.
+constexpr fingerprint_options selection_fingerprint_options{
+    .charges = false, .contents = false, .rot = false };
+
 /// Append every field that distinguishes one instance from another same-type
 /// instance, then recurse into contents so two identical containers that hold
 /// different things do not share a fingerprint.
@@ -161,7 +166,7 @@ auto make_row( const row_options &opts ) -> aim_row
     // charge, filling/emptying a container or food ageing must not look like the
     // row disappearing while the stack is still the same row.
     append_item_fingerprint( *opts.first, row.selection_fingerprint,
-                             { .charges = false, .contents = false, .rot = false } );
+                             selection_fingerprint_options );
     return row;
 }
 
@@ -171,8 +176,21 @@ auto make_row( const row_options &opts ) -> aim_row
 auto member_fingerprint( const item &it ) -> std::string
 {
     std::string out;
-    append_item_fingerprint( it, out, { .charges = false, .contents = false, .rot = false } );
+    append_item_fingerprint( it, out, selection_fingerprint_options );
     return out;
+}
+
+/// Rows of the same source and type whose front fingerprint is one of the
+/// selection's recorded members. More than one means the anchor fingerprint
+/// cannot tell those stacks apart.
+auto count_member_rows( const aim_snapshot &snap, const aim_carried_selection &selection ) -> int
+{
+    return static_cast<int>(
+               std::ranges::count_if( snap.rows, [&selection]( const aim_row &row ) {
+        return row.source == selection.source && row.type_id == selection.type &&
+               std::ranges::find( selection.members, row.selection_fingerprint ) !=
+               selection.members.end();
+    } ) );
 }
 
 /// Every live instance of `type` that a row of `source` could name.
@@ -347,19 +365,24 @@ auto aim_row_member_fingerprints( Character &who, const aim_row &row ) -> std::v
         }
     }
     std::ranges::sort( members );
-    const auto [first_duplicate, last] = std::ranges::unique( members );
-    members.erase( first_duplicate, last );
+    // Duplicates stay: `members` is the stack's multiset, so a stack of two
+    // identical items is structurally different from one holding one.
     return members;
 }
 
-auto aim_carried_selection_from( Character &who, const aim_row &row ) -> aim_carried_selection
+auto aim_carried_selection_from( Character &who, const aim_snapshot &snap, const aim_row &row )
+-> aim_carried_selection
 {
-    return {
+    aim_carried_selection selection{
         .key = aim_row_key( row ),
         .source = row.source,
         .type = row.type_id,
         .members = aim_row_member_fingerprints( who, row ),
+        .front_identity = row.identity.fingerprint,
+        .count = row.count,
     };
+    selection.member_rows = count_member_rows( snap, selection );
+    return selection;
 }
 
 auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
@@ -373,21 +396,37 @@ auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
         return std::ranges::find( selection.members, row.selection_fingerprint ) !=
                selection.members.end();
     };
+    const int current_member_rows = count_member_rows( snap, selection );
 
-    // ① Same key, and the row still starts with one of the recorded members.
-    // The stack itself stayed put; only its front (and so the detail item) may
-    // have changed when the previous front was moved out.
+    // ① Same key, and the row is still structurally the stack that was selected:
+    // its front is a recorded member, its full identity (charges/contents/rot
+    // included) and size are unchanged, and no colliding row appeared or
+    // vanished. Return the stored record untouched; nothing is recomputed here.
     for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
         const aim_row &row = snap.rows[i];
-        if( aim_row_key( row ) == selection.key && holds_member( row ) ) {
+        if( aim_row_key( row ) != selection.key || !holds_member( row ) ) {
+            continue;
+        }
+        const bool structure_unchanged = row.identity.fingerprint == selection.front_identity &&
+                                         row.count == selection.count;
+        if( structure_unchanged && current_member_rows == selection.member_rows ) {
             result.status = aim_anchor_status::kept;
             result.row = static_cast<int>( i );
-            result.selection = { .key = selection.key,
-                                 .source = row.source,
-                                 .type = row.type_id,
-                                 .members = aim_row_member_fingerprints( who, row ) };
+            result.selection = selection;
             return result;
         }
+        // The slot is occupied by something whose reduced fingerprint matches,
+        // but a colliding row appeared or vanished. An empty container and a
+        // filled one share the anchor fingerprint, so keeping the selection
+        // would silently move it onto the other stack: refuse instead.
+        if( current_member_rows != selection.member_rows ) {
+            result.status = aim_anchor_status::ambiguous;
+            return result;
+        }
+        // Same unique stack, but its own state drifted (a charge was eaten, the
+        // container was filled, the front item was moved out). Let ② re-record
+        // it below, still against this same row.
+        break;
     }
 
     // ② The key is stale: an earlier stack left, so this stack's slot moved.
@@ -408,10 +447,7 @@ auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
         const aim_row &row = snap.rows[static_cast<std::size_t>( match )];
         result.status = aim_anchor_status::migrated;
         result.row = match;
-        result.selection = { .key = aim_row_key( row ),
-                             .source = row.source,
-                             .type = row.type_id,
-                             .members = aim_row_member_fingerprints( who, row ) };
+        result.selection = aim_carried_selection_from( who, snap, row );
         return result;
     }
     result.status = matches > 1 ? aim_anchor_status::ambiguous : aim_anchor_status::gone;

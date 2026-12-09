@@ -1998,7 +1998,7 @@ TEST_CASE( "aim partial move keeps the row anchored when the front leaves",
     const aim_row *row = find_row( snap, "pockknife" );
     REQUIRE( row != nullptr );
     REQUIRE( row->count == 2 );
-    const aim_carried_selection selection = aim_carried_selection_from( you, *row );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *row );
     REQUIRE( selection.members.size() == 2 );
 
     REQUIRE( aim_move_items( you, row->stack_index, row->type_id, 1,
@@ -2015,9 +2015,12 @@ TEST_CASE( "aim partial move keeps the row anchored when the front leaves",
     CHECK( aim_row_key( *remaining ) == selection.key );
 
     const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
-    CHECK( anchored.status == aim_anchor_status::kept );
+    // Count changed (2 -> 1), so the structure moved: the same row is adopted
+    // through the unique-member migration and its record is re-captured.
+    CHECK( anchored.status == aim_anchor_status::migrated );
     REQUIRE( anchored.row >= 0 );
     CHECK( &after.rows[static_cast<std::size_t>( anchored.row )] == remaining );
+    CHECK( anchored.selection.members.size() == 1 );
     CHECK( contains_fingerprint( anchored.selection.members, remaining->selection_fingerprint ) );
     ui2::aim::reset_session();
 }
@@ -2040,7 +2043,7 @@ TEST_CASE( "aim selection follows the stack when an earlier stack disappears",
     const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
     REQUIRE( target_row );
     CHECK( target_row->stack_index == 1 );
-    const aim_carried_selection selection = aim_carried_selection_from( you, *target_row );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *target_row );
     const auto target_birthday = target->birthday();
 
     CHECK( you.inv_remove_item( earlier ) );
@@ -2076,7 +2079,7 @@ TEST_CASE( "aim selection does not adopt a same-type stack sliding into the slot
     const std::optional<aim_row> selected_row = row_for_pointer( you, snap, selected );
     REQUIRE( selected_row );
     CHECK( selected_row->stack_index == 0 );
-    const aim_carried_selection selection = aim_carried_selection_from( you, *selected_row );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *selected_row );
 
     CHECK( you.inv_remove_item( selected ) );
     const aim_snapshot after = build_aim_snapshot( you );
@@ -2115,7 +2118,7 @@ TEST_CASE( "aim charge consumption keeps the row anchored", "[aim][ui][gear]" )
     const aim_snapshot snap = build_aim_snapshot( you );
     const std::optional<aim_row> target_row = row_for_pointer( you, snap, target );
     REQUIRE( target_row );
-    const aim_carried_selection selection = aim_carried_selection_from( you, *target_row );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *target_row );
 
     REQUIRE( ui2::aim::queue_row_action( *target_row, ui2::aim::row_action::eat ) );
     REQUIRE( ui2::aim::take_deferred_action() );
@@ -2125,10 +2128,11 @@ TEST_CASE( "aim charge consumption keeps the row anchored", "[aim][ui][gear]" )
     const aim_snapshot after = build_aim_snapshot( you );
     const std::optional<aim_row> remaining = row_for_pointer( you, after, target );
     REQUIRE( remaining );
-    // Charges are outside the selection fingerprint, so the key and members hold.
+    // Charge count changed, so the structure drifted; the key still names the
+    // row and its unique member migrates the selection back onto it.
     CHECK( aim_row_key( *remaining ) == selection.key );
     const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
-    CHECK( anchored.status == aim_anchor_status::kept );
+    CHECK( anchored.status == aim_anchor_status::migrated );
     CHECK( contains_fingerprint( selection.members, remaining->selection_fingerprint ) );
     CHECK( remaining->count == target_charges - 1 );
     ui2::aim::reset_session();
@@ -2146,7 +2150,7 @@ TEST_CASE( "aim container fill/empty keeps the row anchored", "[aim][ui][gear]" 
     const aim_snapshot snap = build_aim_snapshot( you );
     const std::optional<aim_row> empty_row = row_for_pointer( you, snap, bottle );
     REQUIRE( empty_row );
-    const aim_carried_selection selection = aim_carried_selection_from( you, *empty_row );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *empty_row );
 
     // Fill it: the contents count changes, the stack identity must not.
     bottle->put_in( item::spawn( "water", calendar::start_of_cataclysm, 2 ) );
@@ -2156,7 +2160,10 @@ TEST_CASE( "aim container fill/empty keeps the row anchored", "[aim][ui][gear]" 
     REQUIRE( filled_row );
     CHECK( aim_row_key( *filled_row ) == selection.key );
     CHECK( filled_row->selection_fingerprint == empty_row->selection_fingerprint );
-    CHECK( aim_anchor_selection( you, filled, selection ).status == aim_anchor_status::kept );
+    // Filling changed the full identity, so the structure drifted and the
+    // unique member migrates the selection onto the same row.
+    const aim_anchor_result filled_anchor = aim_anchor_selection( you, filled, selection );
+    CHECK( filled_anchor.status == aim_anchor_status::migrated );
 
     // Empty it again: still the same row.
     bottle->contents.clear_items();
@@ -2165,7 +2172,11 @@ TEST_CASE( "aim container fill/empty keeps the row anchored", "[aim][ui][gear]" 
     const std::optional<aim_row> emptied_row = row_for_pointer( you, emptied, bottle );
     REQUIRE( emptied_row );
     CHECK( aim_row_key( *emptied_row ) == selection.key );
-    CHECK( aim_anchor_selection( you, emptied, selection ).status == aim_anchor_status::kept );
+    // The panel carries the record forward from the filled step; emptying it is
+    // another structural drift on the same unique row.
+    const aim_anchor_result emptied_anchor =
+        aim_anchor_selection( you, emptied, filled_anchor.selection );
+    CHECK( emptied_anchor.status == aim_anchor_status::migrated );
     ui2::aim::reset_session();
 }
 
@@ -2187,8 +2198,8 @@ TEST_CASE( "aim identical members keep the row without ambiguity", "[aim][ui][ge
     const aim_row *row = find_row( snap, "pockknife" );
     REQUIRE( row != nullptr );
     REQUIRE( row->count == 2 );
-    const aim_carried_selection selection = aim_carried_selection_from( you, *row );
-    CHECK( selection.members.size() == 1 );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *row );
+    CHECK( selection.members.size() == 2 );
 
     REQUIRE( aim_move_items( you, row->stack_index, row->type_id, 1,
                              tripoint_rel_ms::zero() ) == aim_move_result::started );
@@ -2199,8 +2210,9 @@ TEST_CASE( "aim identical members keep the row without ambiguity", "[aim][ui][ge
     REQUIRE( remaining != nullptr );
     CHECK( remaining->count == 1 );
     const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
-    CHECK( anchored.status == aim_anchor_status::kept );
+    CHECK( anchored.status == aim_anchor_status::migrated );
     CHECK( anchored.status != aim_anchor_status::ambiguous );
+    CHECK( anchored.selection.members.size() == 1 );
     CHECK( contains_fingerprint( anchored.selection.members, remaining->selection_fingerprint ) );
     ui2::aim::reset_session();
 }
@@ -2245,6 +2257,151 @@ TEST_CASE( "aim worn row keys stay instance based", "[aim][ui][gear]" )
     CHECK( carried_row->source == aim_row_source::backpack );
     CHECK( aim_row_key( *carried_row ).back() == '|' );
     CHECK_FALSE( aim_row_key( *carried_row ).ends_with( carried_row->identity.fingerprint ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim colliding anchor fingerprints clear instead of keeping the row",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Same type and birthday: an empty bottle and a bottle holding water. Their
+    // anchor fingerprints drop contents, so both rows are legal but the two
+    // member lists are identical; only the full identity tells them apart.
+    auto empty_item = item::spawn( "bottle_plastic" );
+    empty_item->set_birthday( calendar::turn );
+    item *empty = &you.i_add( std::move( empty_item ) );
+    auto filled_item = item::spawn( "bottle_plastic" );
+    filled_item->set_birthday( calendar::turn );
+    filled_item->put_in( item::spawn( "water", calendar::start_of_cataclysm, 2 ) );
+    item *filled = &you.i_add( std::move( filled_item ) );
+    REQUIRE( empty != nullptr );
+    REQUIRE( filled != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    int empty_index = -1;
+    int filled_index = -1;
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        if( aim_row_item( you, snap.rows[i] ) == empty ) {
+            empty_index = static_cast<int>( i );
+        } else if( aim_row_item( you, snap.rows[i] ) == filled ) {
+            filled_index = static_cast<int>( i );
+        }
+    }
+    REQUIRE( empty_index >= 0 );
+    REQUIRE( filled_index >= 0 );
+    // Select the earlier slot so removing it makes the other row slide into it.
+    const int selected_index = snap.rows[static_cast<std::size_t>( empty_index )].stack_index <
+                               snap.rows[static_cast<std::size_t>( filled_index )].stack_index ?
+                               empty_index : filled_index;
+    const int slider_index = selected_index == empty_index ? filled_index : empty_index;
+    item *selected_item = selected_index == empty_index ? empty : filled;
+    item *slider_item = selected_index == empty_index ? filled : empty;
+
+    const aim_carried_selection selection =
+        aim_carried_selection_from(
+            you, snap, snap.rows[static_cast<std::size_t>( selected_index )] );
+    const int selected_slot = snap.rows[static_cast<std::size_t>( selected_index )].stack_index;
+    CHECK( snap.rows[static_cast<std::size_t>( empty_index )].selection_fingerprint ==
+           snap.rows[static_cast<std::size_t>( filled_index )].selection_fingerprint );
+    CHECK( snap.rows[static_cast<std::size_t>( empty_index )].identity.fingerprint !=
+           snap.rows[static_cast<std::size_t>( filled_index )].identity.fingerprint );
+    // Both rows are candidates: the anchor fingerprint cannot tell them apart.
+    CHECK( selection.member_rows == 2 );
+
+    ui2::aim::select_row( snap, selected_index );
+    CHECK( ui2::aim::selected_index() == selected_index );
+
+    CHECK( you.inv_remove_item( selected_item ) );
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 1 );
+    // The slider took the freed slot and carries the same key and anchor
+    // fingerprint. Keeping the selection would silently retarget it, so the
+    // anchor must clear instead.
+    CHECK( after.rows.front().stack_index == selected_slot );
+    CHECK( aim_row_key( after.rows.front() ) == selection.key );
+    CHECK( after.rows.front().selection_fingerprint == selection.members.front() );
+    CHECK( aim_row_item( you, after.rows.front() ) == slider_item );
+
+    const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
+    CHECK( anchored.status == aim_anchor_status::ambiguous );
+    CHECK( anchored.row == -1 );
+    CHECK( anchored.selection.key.empty() );
+
+    // The panel clears the selection through the same path draw() uses.
+    ui2::aim::revalidate_selection( after );
+    CHECK( ui2::aim::selected_index() == -1 );
+    CHECK( ui2::aim::selected_key().empty() );
+    CHECK( ui2::aim::status_text().find( "指纹冲突" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim anchor refuses ambiguous candidates without guessing", "[aim][snapshot]" )
+{
+    clear_avatar();
+    avatar &you = get_avatar();
+    add_tagged_item( you, "pockknife", "one" );
+    add_tagged_item( you, "pockknife", "two" );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+
+    // A stale key with two live rows whose fronts are recorded members: the
+    // anchor cannot tell which stack was selected, so it must not pick one.
+    aim_carried_selection selection;
+    selection.key = "b|pockknife|99|";
+    selection.source = aim_row_source::backpack;
+    selection.type = itype_id( "pockknife" );
+    selection.members = { snap.rows[0].selection_fingerprint,
+                          snap.rows[1].selection_fingerprint };
+    selection.member_rows = 2;
+
+    const aim_anchor_result many = aim_anchor_selection( you, snap, selection );
+    CHECK( many.status == aim_anchor_status::ambiguous );
+    CHECK( many.row == -1 );
+    CHECK( many.selection.key.empty() );
+
+    // Zero live candidates is "gone", still without a guess.
+    selection.members = { "no-such-member-fingerprint" };
+    selection.member_rows = 0;
+    const aim_anchor_result none = aim_anchor_selection( you, snap, selection );
+    CHECK( none.status == aim_anchor_status::gone );
+    CHECK( none.row == -1 );
+    CHECK( none.selection.key.empty() );
+}
+
+TEST_CASE( "aim worn row anchoring follows contents changes", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    auto bag_item = item::spawn( "backpack" );
+    bag_item->set_var( "aim_test_tag", "worn_bag" );
+    item *bag = bag_item.get();
+    REQUIRE( bag != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( bag_item ), false ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const std::optional<aim_row> bag_row = row_for_pointer( you, snap, bag );
+    REQUIRE( bag_row );
+    REQUIRE( bag_row->source == aim_row_source::worn );
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *bag_row );
+
+    // Filling a worn container changes the full identity (and so the worn key),
+    // while the anchor fingerprint stays put: only the unique-member migration
+    // can keep the row selected.
+    bag->put_in( item::spawn( "water", calendar::start_of_cataclysm, 2 ) );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> after_row = row_for_pointer( you, after, bag );
+    REQUIRE( after_row );
+    CHECK( aim_row_key( *after_row ) != selection.key );
+    const aim_anchor_result anchored = aim_anchor_selection( you, after, selection );
+    CHECK( anchored.status == aim_anchor_status::migrated );
+    REQUIRE( anchored.row >= 0 );
+    CHECK( aim_row_item( you, after.rows[static_cast<std::size_t>( anchored.row )] ) == bag );
     ui2::aim::reset_session();
 }
 

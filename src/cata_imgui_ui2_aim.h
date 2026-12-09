@@ -53,6 +53,21 @@ auto status_text() -> std::string;
 /// the same instance selected instead of falling back to the old key.
 auto selected_key() -> std::string;
 
+/// Index of the selected snapshot row, -1 when nothing is selected. Same
+/// telemetry role as `selected_key()`.
+auto selected_index() -> int;
+
+/// Select snapshot row `index` through the list's own path, recording its
+/// key and carried-selection anchor. The draw calls the same function from its
+/// click / keyboard handlers, so tests can drive selection without a frame.
+void select_row( const aim_snapshot &snap, int index );
+
+/// Re-run the per-frame identity check of the selected row against `snap` and
+/// adopt, migrate or clear it. `draw()` calls this once per frame; exposing it
+/// lets a test assert the clearing path (including the ambiguous refusal)
+/// without laying out a window.
+void revalidate_selection( const aim_snapshot &snap );
+
 /// True when the panel queued the legacy inventory fallback.
 bool has_deferred_action();
 

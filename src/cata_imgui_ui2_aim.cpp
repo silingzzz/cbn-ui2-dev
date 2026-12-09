@@ -427,7 +427,7 @@ void keep_selection_after_action( const aim_row &previous, pending_kind kind )
     const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
     g_selected = idx;
     g_selected_key = row_key( row );
-    g_selected_anchor = aim_carried_selection_from( get_avatar(), row );
+    g_selected_anchor = aim_carried_selection_from( get_avatar(), snap, row );
     g_scroll_to_selected = true;
 }
 
@@ -1193,6 +1193,65 @@ void reset_session()
     g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
 }
 
+void select_row( const aim_snapshot &snap, int index )
+{
+    if( index < 0 || index >= static_cast<int>( snap.rows.size() ) ) {
+        clear_selection();
+        return;
+    }
+    const aim_row &row = snap.rows[static_cast<std::size_t>( index )];
+    g_selected = index;
+    g_selected_key = row_key( row );
+    // Capture this stack's members and structure now, so later frames can tell
+    // the same stack with a different front from a different stack of the same
+    // type sliding into the slot.
+    g_selected_anchor = aim_carried_selection_from( get_avatar(), snap, row );
+}
+
+void revalidate_selection( const aim_snapshot &snap )
+{
+    if( g_selected < 0 ) {
+        return;
+    }
+    // No recorded members (legacy state): fall back to key equality.
+    if( g_selected_anchor.members.empty() ) {
+        for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+            if( row_key( snap.rows[i] ) == g_selected_key ) {
+                g_selected = static_cast<int>( i );
+                return;
+            }
+        }
+        clear_selection();
+        g_status = "物品已变化：选择已清除";
+        return;
+    }
+
+    const aim_anchor_result anchored =
+        aim_anchor_selection( get_avatar(), snap, g_selected_anchor );
+    switch( anchored.status ) {
+        case aim_anchor_status::kept:
+        case aim_anchor_status::migrated:
+            g_selected = anchored.row;
+            g_selected_key = anchored.selection.key;
+            g_selected_anchor = anchored.selection;
+            return;
+        case aim_anchor_status::ambiguous:
+            clear_selection();
+            g_status = "同型物品指纹冲突：无法唯一确定选中行，已清除选择";
+            return;
+        case aim_anchor_status::gone:
+        case aim_anchor_status::none:
+            break;
+    }
+    clear_selection();
+    g_status = "物品已变化：选择已清除";
+}
+
+auto selected_index() -> int
+{
+    return g_selected;
+}
+
 void draw()
 {
     if( !g_open ) {
@@ -1219,37 +1278,9 @@ void draw()
                       static_cast<bool>( you.activity );
 
     // Re-validate the selection against the freshly built snapshot. The key
-    // locates the row; the recorded members decide whether that row is still the
-    // same stack. Without members (nothing recorded) fall back to key equality.
-    if( g_selected >= 0 ) {
-        bool still_valid = false;
-        if( !g_selected_anchor.members.empty() ) {
-            const aim_anchor_result anchored = aim_anchor_selection( you, snap, g_selected_anchor );
-            if( anchored.status == aim_anchor_status::kept ||
-                anchored.status == aim_anchor_status::migrated ) {
-                g_selected = anchored.row;
-                g_selected_key = anchored.selection.key;
-                g_selected_anchor = anchored.selection;
-                still_valid = true;
-            } else if( anchored.status == aim_anchor_status::ambiguous ) {
-                clear_selection();
-                g_status = "同型物品指纹冲突：无法唯一确定选中行，已清除选择";
-                still_valid = true;   // handled, not a plain key miss
-            }
-        } else {
-            for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
-                if( row_key( snap.rows[i] ) == g_selected_key ) {
-                    g_selected = static_cast<int>( i );
-                    still_valid = true;
-                    break;
-                }
-            }
-        }
-        if( !still_valid ) {
-            clear_selection();
-            g_status = "物品已变化：选择已清除";
-        }
-    }
+    // locates the row; the recorded members and structure decide whether that
+    // row is still the same stack.
+    revalidate_selection( snap );
     if( !g_drop_confirm_key.empty() &&
         ( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ||
           row_key( snap.rows[static_cast<std::size_t>( g_selected )] ) != g_drop_confirm_key ) ) {
@@ -1400,13 +1431,8 @@ void draw()
 
     ImGui::Separator();
 
-    auto select_row = [&snap, &you]( std::size_t idx, aim_select_origin origin ) {
-        g_selected = static_cast<int>( idx );
-        g_selected_key = row_key( snap.rows[idx] );
-        // Capture this stack's members now, so the next frames can tell the same
-        // stack (even with a different front) from another same-type stack that
-        // slid into the slot.
-        g_selected_anchor = aim_carried_selection_from( you, snap.rows[idx] );
+    auto select_row_at = [&snap]( std::size_t idx, aim_select_origin origin ) {
+        select_row( snap, static_cast<int>( idx ) );
         g_move_amount = 1;
         // Only a keyboard move scrolls: a mouse click must not shift the rows (and
         // the strip buttons) under the pointer in the same frame. That shift is
@@ -1484,7 +1510,7 @@ void draw()
             next = aim_clamp_cursor( cursor, nav.delta, visible_count );
         }
         if( next >= 0 ) {
-            select_row( visible[static_cast<std::size_t>( next )], aim_select_origin::keyboard );
+            select_row_at( visible[static_cast<std::size_t>( next )], aim_select_origin::keyboard );
             g_scroll_to_selected = true;
             char note[160];
             std::snprintf( note, sizeof( note ),
@@ -1891,7 +1917,7 @@ void draw()
                     if( ImGui::Checkbox( chk_id, &checked ) ) {
                         toggle_checked( key );
                         if( checked ) {
-                            select_row( idx, aim_select_origin::mouse );
+                            select_row_at( idx, aim_select_origin::mouse );
                         }
                     }
                 } else {
@@ -1947,7 +1973,7 @@ void draw()
                 }
                 const bool row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
                 if( row_right_clicked ) {
-                    select_row( idx, aim_select_origin::mouse );
+                    select_row_at( idx, aim_select_origin::mouse );
                 }
                 if( row_hovered && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
@@ -2160,8 +2186,8 @@ void draw()
                     if( t.kind == aim_hit_kind::row ) {
                         const int idx = find_row_index( snap, t.row_key );
                         if( idx >= 0 ) {
-                            select_row( static_cast<std::size_t>( idx ),
-                                        aim_select_origin::mouse );
+                            select_row_at( static_cast<std::size_t>( idx ),
+                                           aim_select_origin::mouse );
                             char note[96];
                             std::snprintf( note, sizeof( note ),
                                            "aimclick row=%d src=mouse-table", idx );
@@ -2415,8 +2441,8 @@ void draw()
                                     const int amount = g_selected == idx ?
                                                        std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
                                     if( g_selected != idx ) {
-                                        select_row( static_cast<std::size_t>( idx ),
-                                                    aim_select_origin::mouse );
+                                        select_row_at( static_cast<std::size_t>( idx ),
+                                                       aim_select_origin::mouse );
                                     }
                                     queue_move( dropped, amount, targets[ti] );
                                 }

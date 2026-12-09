@@ -69,10 +69,10 @@ struct aim_row {
     bool by_charges = false;
     units::mass weight = 0_gram;   ///< summed over the whole stack
     units::volume volume = 0_ml;   ///< summed over the whole stack
-    /// Instance fingerprint with consumable state removed (charge counts and
-    /// contents). Only the UI uses it, to keep the same row selected after
-    /// eating/drinking or filling/emptying; deferred actions still resolve
-    /// through `identity.fingerprint`.
+    /// Instance fingerprint with consumable state removed: charge counts,
+    /// contents and rot. Only the UI uses it, to keep the same row selected
+    /// after eating/drinking, filling/emptying or food ageing; deferred actions
+    /// still resolve through `identity.fingerprint`.
     std::string selection_fingerprint;
 };
 
@@ -101,56 +101,77 @@ auto aim_item_fingerprint( const item &it ) -> std::string;
 ///
 /// A carried backpack key is (source, type, slot), so on its own it cannot tell
 /// "the same stack moved" from "a different stack of the same type slid into
-/// that slot". The panel closes that gap with an `aim_carried_selection`
-/// recorded when the row is selected: members are the stack's fingerprints at
-/// that moment, and `aim_anchor_selection` keeps, migrates or clears the
-/// selection against them. The checked batch still stores keys only.
+/// that slot". The panel narrows that gap to fingerprint collisions with an
+/// `aim_carried_selection` recorded when the row is selected: it keeps the
+/// stack's member fingerprints plus the front's full identity and the stack
+/// size, and `aim_anchor_selection` keeps, migrates or clears the selection
+/// against them. Rows whose anchor fingerprints are identical (same birthday
+/// empty/filled container, same-charge battery) cannot be told apart once their
+/// structure changes, so they clear instead of guessing. The checked batch still
+/// stores keys only (stage 2).
 auto aim_row_key( const aim_row &row ) -> std::string;
 
-/// Fingerprints of every live member of `row`'s stack, sorted and de-duplicated.
-/// Built from `selection_fingerprint` fields (no charges, contents or rot), so
-/// eating, filling/emptying a container or food ageing keeps the member
-/// recognisable. Called on selection/check time only, never per frame.
+/// Fingerprints of every live member of `row`'s stack, sorted, WITH duplicates
+/// so the list is a member multiset (a stack of two identical items has two
+/// entries). Built from `selection_fingerprint` fields (no charges, contents or
+/// rot), so eating, filling/emptying a container or food ageing keeps a member
+/// recognisable. Called when a row is selected and when the anchor has to be
+/// re-recorded after a migration, never once per frame.
 auto aim_row_member_fingerprints( Character &who, const aim_row &row ) -> std::vector<std::string>;
 
-/// Runtime record of one selected row's identity. `key` is `aim_row_key` at
-/// selection time; `members` says which instances that stack consisted of.
+/// Runtime record of one selected row's identity.
 struct aim_carried_selection {
-    std::string key;
+    std::string key;   ///< `aim_row_key` at selection time
     aim_row_source source = aim_row_source::backpack;
     itype_id type;
+    /// Member multiset (sorted, duplicates kept) of the stack at selection time.
     std::vector<std::string> members;
+    /// Full `identity.fingerprint` of the stack front at selection time. Unlike
+    /// the member fingerprints this keeps charges/contents/rot, so a container
+    /// that stays empty and one holding water do not look structurally equal.
+    std::string front_identity;
+    /// Stack size / charge count at selection time (the row's `count`).
+    int count = 0;
+    /// How many same-source, same-type rows had their front in `members` at
+    /// selection time (always at least one: the selected row itself). A change
+    /// here means a colliding row appeared or vanished, so the stack cannot be
+    /// told apart any more.
+    int member_rows = 0;
 };
 
-/// Capture the anchor record for a row that is being selected right now.
-auto aim_carried_selection_from( Character &who, const aim_row &row ) -> aim_carried_selection;
+/// Capture a complete anchor record for `row` of `snap`.
+auto aim_carried_selection_from( Character &who, const aim_snapshot &snap, const aim_row &row )
+-> aim_carried_selection;
 
 enum class aim_anchor_status : std::uint8_t {
     none,      ///< no anchor recorded; nothing to validate
-    kept,      ///< the same row still holds one of the recorded members
-    migrated,  ///< the stack moved to another row; exactly one row holds a member
+    kept,      ///< the same row, unchanged structure: stored record is reused
+    migrated,  ///< the stack moved or changed; exactly one row holds a member
     gone,      ///< no live row holds a recorded member any more
-    ambiguous, ///< several rows hold members; refuses to guess
+    ambiguous, ///< several rows hold members, or a colliding row appeared/vanished
 };
 
 /// Result of re-validating a carried selection against a fresh snapshot.
 struct aim_anchor_result {
     aim_anchor_status status = aim_anchor_status::none;
     int row = -1; ///< snapshot index to keep selected; -1 when cleared
-    /// Refreshed record for the row (`key` and current members). Empty when the
-    /// selection was cleared.
+    /// Record to keep. `kept` returns the input record untouched; only
+    /// `migrated` carries a freshly computed one. Empty when cleared.
     aim_carried_selection selection;
 };
 
 /// Decide where a selected row went.
 ///
-/// ① The key still names a row whose front fingerprint is one of the recorded
-/// members: keep it (a partial move or a charge/contents/rot change only
-/// replaces the detail item, not the stack).
-/// ② Otherwise exactly one same-source, same-type row whose front is a recorded
-/// member adopts the selection (an earlier stack disappeared, so the slot
-/// index moved). Zero rows means gone; more than one is a fingerprint collision
-/// and is reported as `ambiguous` instead of picking one.
+/// ① The key still names a row whose front fingerprint is a recorded member AND
+/// whose full structural identity (front identity + count) is unchanged: keep it
+/// and return the stored record, so a partial move or a charge/contents/rot
+/// change never rewrites members once per frame.
+/// ② Otherwise the key is stale or the structure drifted. Exactly one
+/// same-source, same-type row whose front is a recorded member adopts the
+/// selection and a fresh record is captured. Zero rows means gone; more than
+/// one, or a colliding row that appeared/vanished while the key still hit, is
+/// `ambiguous`: two rows with identical anchor fingerprints cannot be told
+/// apart, so the selection clears instead of picking one.
 auto aim_anchor_selection( Character &who, const aim_snapshot &snap,
                            const aim_carried_selection &selection ) -> aim_anchor_result;
 
