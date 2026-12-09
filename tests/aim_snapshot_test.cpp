@@ -1056,35 +1056,160 @@ TEST_CASE( "aim pointer mapping keeps a click in the drawn space", "[aim][ui]" )
 TEST_CASE( "aim row hit band is centred on the drawn row", "[aim][snapshot][ui]" )
 {
     // Real project metrics: 18 px font, FramePadding.y 4, ItemSpacing.y 6, so a
-    // row's frame (checkbox included) is 26 px tall. The Selectable covers the
-    // label line plus half an item spacing above and below.
-    const aim_row_hit row = aim_row_hit_from_layout( 336.0f, 26.0f, 18.0f, 4.0f, 6.0f );
+    // row's frame (the Selectable that owns the row band) is 26 px tall. The
+    // Selectable pads its box by half an item spacing above and below.
+    const aim_row_hit row = aim_row_hit_band( 336.0f, 26.0f, 6.0f );
     CHECK( row.draw_top == 336.0f );
     CHECK( row.draw_bottom == 362.0f );
-    CHECK( row.hit_top == 337.0f );
-    CHECK( row.hit_bottom == 361.0f );
+    CHECK( row.hit_top == 333.0f );
+    CHECK( row.hit_bottom == 365.0f );
 
-    // The invariant the trace checks at runtime: the clickable band is centred
-    // on the drawn row, so clicking the drawn centre cannot select a neighbour.
+    // The invariant the trace checks at runtime: the clickable band is centred on
+    // the drawn row, so clicking the drawn centre cannot select a neighbour.
     const float draw_y = aim_band_center( row.draw_top, row.draw_bottom );
     const float hit_y = aim_band_center( row.hit_top, row.hit_bottom );
     CHECK( draw_y == 349.0f );
     CHECK( hit_y == 349.0f );
     CHECK( hit_y - draw_y == 0.0f );
     CHECK( std::abs( hit_y - draw_y ) <= 2.0f );
-    // And that drawn centre is inside the clickable band.
-    CHECK( hit_y >= row.hit_top );
-    CHECK( hit_y <= row.hit_bottom );
 
-    // Adjacent rows tile without a dead line: row 0's hit band ends exactly
-    // where row 1's (24 px lower) begins, so a click in the gap belongs to one
-    // of the two rows instead of falling through to the list background.
-    const aim_row_hit next = aim_row_hit_from_layout( 360.0f, 26.0f, 18.0f, 4.0f, 6.0f );
+    // Adjacent rows tile without a dead line: the next row starts one item
+    // spacing below the drawn band, and its padded top is exactly this band's
+    // padded bottom. A click in the gap therefore belongs to one of the rows
+    // instead of falling through to the list background.
+    const aim_row_hit next = aim_row_hit_band( 368.0f, 26.0f, 6.0f );
     CHECK( next.hit_top == row.hit_bottom );
+
+    // Different row heights keep the centre invariant (worn rows used to be 20 px
+    // while movable rows were 26 px, which made the pitch depend on the row kind).
+    for( const float height : { 18.0f, 20.0f, 22.0f, 26.0f, 32.0f } ) {
+        const aim_row_hit any = aim_row_hit_band( 100.0f, height, 6.0f );
+        CHECK( aim_band_center( any.hit_top, any.hit_bottom ) ==
+               aim_band_center( any.draw_top, any.draw_bottom ) );
+    }
+    // An odd spacing splits by IM_TRUNC, so the centres differ by half a pixel at
+    // most, never by a clickable amount.
+    const aim_row_hit odd = aim_row_hit_band( 100.0f, 26.0f, 7.0f );
+    CHECK( odd.hit_top == 97.0f );
+    CHECK( odd.hit_bottom == 130.0f );
+    CHECK( std::abs( aim_band_center( odd.hit_top, odd.hit_bottom ) -
+                     aim_band_center( odd.draw_top, odd.draw_bottom ) ) <= 0.5f );
 
     // Empty bands have no centre.
     CHECK( aim_band_center( 10.0f, 10.0f ) < 0.0f );
     CHECK( aim_band_center( 20.0f, 10.0f ) < 0.0f );
+}
+
+TEST_CASE( "aim list layout follows scroll and the inline action strip",
+           "[aim][snapshot][ui]" )
+{
+    const std::vector<aim_list_row_spec> rows = {
+        { .height = 26.0f },
+        { .height = 26.0f },
+        { .height = 26.0f },
+        { .height = 26.0f },
+    };
+    const std::vector<aim_list_row_place> plain = aim_list_layout( rows, 200.0f, 6.0f );
+    REQUIRE( plain.size() == 4 );
+    CHECK( plain[0].draw_top == 200.0f );
+    CHECK( plain[1].draw_top == 232.0f );
+    CHECK( plain[2].draw_top == 264.0f );
+    // Centre clicks land on the row they are centred on, and the 6 px gap between
+    // drawn bands belongs to one of the two rows because the bands tile. On the
+    // exact boundary the later row owns the line, matching the draw order.
+    CHECK( aim_hit_row( 213.0f, plain ) == 0 );
+    CHECK( aim_hit_row( 232.0f, plain ) == 1 );
+    CHECK( aim_hit_row( 229.0f, plain ) == 1 );
+    CHECK( aim_hit_row( 196.0f, plain ) == -1 );
+    CHECK( aim_hit_row( 320.0f, plain ) == 3 );
+    CHECK( aim_hit_row( 400.0f, plain ) == -1 );
+
+    // The selected row's strip is inserted after its own band: it must not move
+    // that row, must not be reported as a row, and must push every later row down
+    // by exactly the strip plus one spacing.
+    std::vector<aim_list_row_spec> with_strip = rows;
+    with_strip[1].strip_height = 26.0f;
+    const std::vector<aim_list_row_place> stripped =
+        aim_list_layout( with_strip, 200.0f, 6.0f );
+    CHECK( stripped[1].draw_top == plain[1].draw_top );
+    CHECK( stripped[1].strip_top == 264.0f );
+    CHECK( stripped[1].strip_bottom == 290.0f );
+    CHECK( stripped[2].draw_top == 296.0f );
+    CHECK( stripped[2].draw_top - plain[2].draw_top == 32.0f );
+    CHECK( aim_hit_row( 232.0f, stripped ) == 1 );
+    CHECK( aim_hit_row( 270.0f, stripped ) == -1 );
+    CHECK( aim_hit_row( 300.0f, stripped ) == 2 );
+
+    // A scrolled list is the same layout with a shifted top; the hit test follows
+    // the shift instead of the old pointer position.
+    const std::vector<aim_list_row_place> scrolled =
+        aim_list_layout( rows, 200.0f - 74.0f, 6.0f );
+    CHECK( scrolled[1].draw_top == plain[1].draw_top - 74.0f );
+    CHECK( aim_hit_row( 232.0f, plain ) == 1 );
+    CHECK( aim_hit_row( 232.0f, scrolled ) == 3 );
+
+    // A category header is extra cursor advance before its row and must move that
+    // row and every later one by the header's measured height only.
+    std::vector<aim_list_row_spec> with_header = rows;
+    with_header[1].header_height = 24.0f;
+    const std::vector<aim_list_row_place> headed =
+        aim_list_layout( with_header, 200.0f, 6.0f );
+    CHECK( headed[0].draw_top == plain[0].draw_top );
+    CHECK( headed[1].draw_top == 256.0f );
+    CHECK( headed[2].draw_top == 288.0f );
+    CHECK( aim_hit_row( 200.0f + 13.0f, headed ) == 0 );
+    CHECK( aim_hit_row( 256.0f + 13.0f, headed ) == 1 );
+
+    // Empty list has no rows to hit.
+    const std::vector<aim_list_row_place> empty =
+        aim_list_layout( std::vector<aim_list_row_spec>{}, 200.0f, 6.0f );
+    CHECK( aim_hit_row( 200.0f, empty ) == -1 );
+}
+
+TEST_CASE( "aim strip buttons are hit by their centre, never by a neighbour",
+           "[aim][snapshot][ui]" )
+{
+    // Widths measured from the real strip: 使用 is two CJK glyphs wide, the
+    // single-glyph buttons are narrower, 放入容器 is the widest.
+    const std::vector<float> widths = { 52.0f, 34.0f, 34.0f, 34.0f, 52.0f, 70.0f };
+    const std::vector<aim_rect> buttons = aim_strip_button_rects( 300.0f, 396.0f, 26.0f,
+                                                                  widths, 4.0f );
+    REQUIRE( buttons.size() == widths.size() );
+    CHECK( buttons[0].x0 == 300.0f );
+    CHECK( buttons[1].x0 == 356.0f );
+    CHECK( buttons[5].x1 == 300.0f + 52.0f + 34.0f + 34.0f + 34.0f + 52.0f + 70.0f + 5.0f * 4.0f );
+
+    // Every button is hit by its own centre.
+    for( std::size_t i = 0; i < buttons.size(); ++i ) {
+        const float cx = ( buttons[i].x0 + buttons[i].x1 ) * 0.5f;
+        const float cy = ( buttons[i].y0 + buttons[i].y1 ) * 0.5f;
+        CHECK( aim_hit_strip_button( cx, cy, buttons ) == static_cast<int>( i ) );
+    }
+    // Boundaries: the last pixel of one button and the first pixel of the next
+    // belong to different buttons, and the gap between them belongs to neither.
+    CHECK( aim_hit_strip_button( 351.0f, 400.0f, buttons ) == 0 );
+    CHECK( aim_hit_strip_button( 352.0f, 400.0f, buttons ) == 0 );
+    CHECK( aim_hit_strip_button( 353.0f, 400.0f, buttons ) == -1 );
+    CHECK( aim_hit_strip_button( 356.0f, 400.0f, buttons ) == 1 );
+    CHECK( aim_hit_strip_button( 400.0f, 395.0f, buttons ) == -1 );
+    CHECK( aim_hit_strip_button( 400.0f, 423.0f, buttons ) == -1 );
+
+    // Round 9 replay: the click (347,399) was inside 丢下's rect (300,396)-(352,422)
+    // and the app hit 丢下, i.e. the hit test was right and the coordinates were
+    // 74 px above the strip that the earlier row click had scrolled. The centre of
+    // 放入容器 must hit 放入容器, which is what the next run clicks.
+    const std::vector<aim_rect> r9 = {
+        { .x0 = 160.0f, .y0 = 396.0f, .x1 = 212.0f, .y1 = 422.0f },
+        { .x0 = 216.0f, .y0 = 396.0f, .x1 = 250.0f, .y1 = 422.0f },
+        { .x0 = 254.0f, .y0 = 396.0f, .x1 = 288.0f, .y1 = 422.0f },
+        { .x0 = 300.0f, .y0 = 396.0f, .x1 = 352.0f, .y1 = 422.0f },
+        { .x0 = 356.0f, .y0 = 396.0f, .x1 = 426.0f, .y1 = 422.0f },
+    };
+    CHECK( aim_hit_strip_button( 347.0f, 399.0f, r9 ) == 3 );
+    CHECK( aim_hit_strip_button( 391.0f, 409.0f, r9 ) == 4 );
+    CHECK( aim_rect_contains( r9[3], 347.0f, 399.0f ) );
+    CHECK( aim_rect_center_y( r9[3] ) == 409.0f );
+    CHECK( aim_rect_center_y( aim_rect{ .y0 = 10.0f, .y1 = 10.0f } ) < 0.0f );
 }
 
 TEST_CASE( "aim container picker cursor only walks destinations it can use",

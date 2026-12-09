@@ -72,8 +72,12 @@ ui2::aim::aim_nav_request g_nav_request;
 // Last hover/mouse state reported by the aim_list trace. Emitting only on
 // change keeps one line per pointer transition instead of 30 lines a second.
 int g_traced_hover_row = -1;
+int g_traced_hover_button = -1;
 bool g_traced_list_hovered = false;
 bool g_traced_mouse_down = false;
+// Last pointer position printed by the hover trace. Every move is printed so the
+// `pointer=` in a line always belongs to the `hit_dy` next to it.
+ImVec2 g_traced_pointer( -1.0f, -1.0f );
 // Button whose rect received the press. The panel completes the click itself
 // when ImGui's own press/release pair did not survive two overlay frames; the
 // key is row-slot + action-slot so it stays stable while the strip is redrawn.
@@ -82,6 +86,44 @@ int g_armed_button = -1;
 // row (checkbox included) and keep the strip separate, so the trace can name the
 // zone instead of only saying "no row here".
 std::vector<aim_row_band> g_row_bands;
+
+/// One clickable action-strip button as it was drawn this frame. The trace prints
+/// every rect so a click coordinate can be checked against the band it really
+/// belongs to instead of the band the caller assumed.
+struct aim_button_rect {
+    std::string label;
+    int row = -1;
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
+std::vector<aim_button_rect> g_strip_rects;
+
+/// Rect the last press happened in. A release only completes the click when it
+/// lands in that *same* rect: if the list scrolls or the strip re-lays itself
+/// between press and release, the button that moved under the pointer must not
+/// run an action the user never pressed.
+aim_rect g_armed_rect;
+bool g_armed_rect_valid = false;
+
+/// Ruler dump from the previous frame; the layout only changes with the scroll,
+/// the selection or the filter, so an unchanged signature is printed once.
+std::string g_rect_signature;
+
+/// Why the selection changed. Only a keyboard move scrolls the list: a mouse
+/// click on a row that is already on screen must never move the rows under the
+/// pointer, which used to put the pointer on a strip button a frame later.
+enum class aim_select_origin : std::uint8_t {
+    mouse,
+    keyboard,
+    restore,
+};
+
+/// Index of the button under the pointer this frame, -1 for none. Read by the
+/// hover trace so a click can be attributed to the button it really hit.
+int g_hovered_button = -1;
+std::string g_hovered_button_label;
 
 enum class pending_kind {
     none,
@@ -1005,10 +1047,18 @@ void reset_session()
     g_focus_pending = false;
     g_nav_request = {};
     g_traced_hover_row = -1;
+    g_traced_hover_button = -1;
     g_traced_list_hovered = false;
     g_traced_mouse_down = false;
+    g_traced_pointer = ImVec2( -1.0f, -1.0f );
     g_armed_button = -1;
+    g_armed_rect = aim_rect{};
+    g_armed_rect_valid = false;
     g_row_bands.clear();
+    g_strip_rects.clear();
+    g_rect_signature.clear();
+    g_hovered_button = -1;
+    g_hovered_button_label.clear();
     if( g_activity_hold ) {
         g_activity_hold = false;
         cata_imgui::end_legacy_popup();
@@ -1167,11 +1217,14 @@ void draw()
 
     ImGui::Separator();
 
-    auto select_row = [&snap]( std::size_t idx ) {
+    auto select_row = [&snap]( std::size_t idx, aim_select_origin origin ) {
         g_selected = static_cast<int>( idx );
         g_selected_key = row_key( snap.rows[idx] );
         g_move_amount = 1;
-        g_scroll_to_selected = true;
+        // Only a keyboard move scrolls: a mouse click must not shift the rows (and
+        // the strip buttons) under the pointer in the same frame. That shift is
+        // how a click aimed at one strip button landed on its neighbour.
+        g_scroll_to_selected = origin != aim_select_origin::mouse;
         g_status = "已选中";
     };
 
@@ -1243,7 +1296,7 @@ void draw()
             next = aim_clamp_cursor( cursor, nav.delta, visible_count );
         }
         if( next >= 0 ) {
-            select_row( visible[static_cast<std::size_t>( next )] );
+            select_row( visible[static_cast<std::size_t>( next )], aim_select_origin::keyboard );
             g_scroll_to_selected = true;
             char note[160];
             std::snprintf( note, sizeof( note ),
@@ -1283,9 +1336,16 @@ void draw()
             ImGuiFocusedFlags_ChildWindows );
         if( enabled && inside && own_window && ImGui::IsMouseClicked( ImGuiMouseButton_Left ) ) {
             g_armed_button = key;
+            g_armed_rect = aim_rect{ .x0 = mn.x, .y0 = mn.y, .x1 = mx.x, .y1 = mx.y };
+            g_armed_rect_valid = true;
         }
         const bool armed = g_armed_button == key;
         const bool released = ImGui::IsMouseReleased( ImGuiMouseButton_Left );
+        // Release must land in the rect the press armed, not in whatever button
+        // happens to be at that point now: the list can scroll or the strip can
+        // re-lay itself between the two frames.
+        const bool released_in_armed_rect = released && armed && g_armed_rect_valid &&
+                                            aim_rect_contains( g_armed_rect, mp.x, mp.y );
         // Keyboard activation. ImGui only routes Enter/Space to the navigation
         // item while its navigation cursor is visible, and it hides that cursor
         // after mouse use; a keyboard user must still be able to activate the
@@ -1300,10 +1360,12 @@ void draw()
                               ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
-        const bool fire = aim_click_fallback( imgui_pressed, armed, released && inside, enabled ) ||
+        const bool fire = aim_click_fallback( imgui_pressed, armed, released_in_armed_rect,
+                                              enabled ) ||
                           nav_fire;
         if( released && armed ) {
             g_armed_button = -1;
+            g_armed_rect_valid = false;
         }
         ImGui::EndDisabled();
         if( fire ) {
@@ -1399,8 +1461,19 @@ void draw()
         const std::string &reason, auto &&on_click ) {
             char id[96];
             std::snprintf( id, sizeof( id ), "%s##aimact%zu", label, idx );
-            if( press_button( static_cast<int>( idx ) * 16 + slot, id, label, enabled,
-                              ImVec2( 0.0f, 0.0f ) ) ) {
+            const int key = static_cast<int>( idx ) * 16 + slot;
+            const bool fired = press_button( key, id, label, enabled, ImVec2( 0.0f, 0.0f ) );
+            // The ruler for the strip: the button was the last submitted item, so
+            // its drawn rect is still available. Recorded here (and not in
+            // press_button) because the drop-confirmation dialog shares that click
+            // helper but is not part of the row strip.
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            g_strip_rects.push_back( aim_button_rect{ .label = label,
+                                                      .row = static_cast<int>( idx ),
+                                                      .x0 = mn.x, .y0 = mn.y, .x1 = mx.x,
+                                                      .y1 = mx.y } );
+            if( fired ) {
                 on_click();
             }
             if( !enabled && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
@@ -1459,6 +1532,12 @@ void draw()
             char id[96];
             std::snprintf( id, sizeof( id ), "%s##aimactblk%zu", label, idx );
             ImGui::Button( id );
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            g_strip_rects.push_back( aim_button_rect{ .label = label,
+                                                      .row = static_cast<int>( idx ),
+                                                      .x0 = mn.x, .y0 = mn.y, .x1 = mx.x,
+                                                      .y1 = mx.y } );
             ImGui::SameLine();
         }
         ImGui::EndDisabled();
@@ -1511,76 +1590,100 @@ void draw()
         // line against what was actually drawn, so "no row here" can be told
         // apart from "the hit test is offset".
         g_row_bands.clear();
+        g_strip_rects.clear();
+        const float item_spacing_y = ImGui::GetStyle().ItemSpacing.y;
+        // Rows as the layout model predicts them; the trace reports the model's
+        // row under the pointer next to the drawn zone.
+        std::vector<aim_list_row_place> layout_places;
         if( visible.empty() ) {
             ImGui::Dummy( ImVec2( 0.0f, 40.0f ) );
             ImGui::TextDisabled( snap.rows.empty() ? "（背包是空的）" : "（没有匹配的物品）" );
         } else {
+            // One height for every row, movable or worn. Different heights used to
+            // make the row pitch depend on the row kind, so a pointer derived from
+            // a row index drifted after every category boundary.
+            const float row_height = ImGui::GetFrameHeight();
+            // Cursor Y before the first row's category header. The layout model
+            // replays the draw order from here and is checked against the real
+            // cursor after the loop.
+            const float content_top = ImGui::GetCursorScreenPos().y;
+            std::vector<aim_list_row_spec> layout_specs;
+            std::vector<float> layout_actual_top;
+            layout_specs.reserve( visible.size() );
+            layout_actual_top.reserve( visible.size() );
             std::string last_category;
             for( const std::size_t idx : visible ) {
                 const aim_row &row = snap.rows[idx];
+                const float header_start = ImGui::GetCursorScreenPos().y;
                 if( row.category_name != last_category ) {
                     last_category = row.category_name;
                     ImGui::Spacing();
                     ImGui::TextDisabled( "▸ %s", last_category.c_str() );
                 }
+                const float header_height = ImGui::GetCursorScreenPos().y - header_start;
                 const bool movable = row.source == aim_row_source::backpack;
                 const std::string key = row_key( row );
                 bool checked = is_checked( key );
-                const float band_top = ImGui::GetCursorScreenPos().y;
+                const ImVec2 row_start = ImGui::GetCursorScreenPos();
+                const float band_top = row_start.y;
+                // Checkbox first so it keeps its own hover and clicks without an
+                // overlap flag (the overlap flag makes the first hovered frame of a
+                // Selectable report "not hovered", which can swallow a click that
+                // moves and presses in one frame).
                 if( movable ) {
                     char chk_id[64];
                     std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
                     if( ImGui::Checkbox( chk_id, &checked ) ) {
                         toggle_checked( key );
                         if( checked ) {
-                            select_row( idx );
+                            select_row( idx, aim_select_origin::mouse );
                         }
                     }
                 } else {
-                    ImGui::Dummy( ImVec2( 20.0f, 20.0f ) );
+                    // Keep the same text baseline the checkbox leaves behind, so
+                    // both row kinds advance the cursor the same way.
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::Dummy( ImVec2( 20.0f, row_height ) );
                 }
                 ImGui::SameLine( 0.0f, 6.0f );
+                const ImVec2 text_start = ImGui::GetCursorScreenPos();
 
                 const std::string display_name = plain_name_by_row( row );
                 const float name_width =
                     std::max( 40.0f, 310.0f - ImGui::GetCursorPosX() - 8.0f );
                 const std::string shown_name = ellipsize_to_width( display_name, name_width );
-                char label[256];
-                std::snprintf( label, sizeof( label ), "%s%s##%zu",
-                               row_source_badge( row.source ), shown_name.c_str(), idx );
-                // Own the whole row width: a click right of the text (name,
-                // weight column) must select the row too, not fall through to
-                // the child window background.
-                if( ImGui::Selectable( label, g_selected == static_cast<int>( idx ),
+
+                // Own the whole row band. The checkbox left the line's text
+                // baseline at FramePadding.y, so the Selectable is submitted one
+                // baseline above the drawn row: its padded box then starts exactly
+                // at row_top - spacing/2 and ends at row_bottom + spacing/2, which
+                // makes it as tall as the row pitch. Drawn and clickable bands
+                // share one centre and adjacent rows tile without a dead line. The
+                // label is invisible; the texts are painted back over the band.
+                char sel_id[64];
+                std::snprintf( sel_id, sizeof( sel_id ), "##aim_row%zu", idx );
+                const float row_base = ImGui::GetStyle().FramePadding.y;
+                ImGui::SetCursorScreenPos( ImVec2( text_start.x, band_top - row_base ) );
+                const bool row_pressed =
+                    ImGui::Selectable( sel_id, g_selected == static_cast<int>( idx ),
                                        ImGuiSelectableFlags_AllowDoubleClick,
-                                       ImVec2( ImGui::GetContentRegionAvail().x, 0.0f ) ) ) {
-                    select_row( idx );
-                    char note[96];
-                    const bool double_clicked =
-                        ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left );
-                    std::snprintf( note, sizeof( note ), "aimclick row=%zu src=%s", idx,
-                                   double_clicked ? "mouse-double" : "mouse" );
-                    cata_imgui::trace_note( note );
-                }
+                                       ImVec2( ImGui::GetContentRegionAvail().x, row_height ) );
                 // Row rect before the inline action strip grows the layout: the
                 // scroll decision below must compare the row, not the strip.
                 const ImVec2 row_min = ImGui::GetItemRectMin();
                 const ImVec2 row_max = ImGui::GetItemRectMax();
+                const bool row_hovered = ImGui::IsItemHovered();
                 if( ImGui::IsItemFocused() ) {
                     row_nav_focused = true;
                 }
-                if( ImGui::IsItemHovered() ) {
+                if( row_hovered ) {
                     hovered_row = static_cast<int>( idx );
-                }
-                if( shown_name != display_name && ImGui::IsItemHovered() ) {
-                    ImGui::SetTooltip( "%s", display_name.c_str() );
                 }
                 const bool row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
                 if( row_right_clicked ) {
-                    select_row( idx );
+                    select_row( idx, aim_select_origin::mouse );
                 }
-                if( ImGui::IsItemHovered() &&
-                    ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
+                if( row_hovered && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     if( resolution.status == aim_row_resolve_status::ambiguous ) {
                         g_status = resolve_refusal( resolution );
@@ -1595,6 +1698,27 @@ void draw()
                     ImGui::Text( "移动：%s（%d 件）", display_name.c_str(), g_move_amount );
                     ImGui::EndDragDropSource();
                 }
+                if( row_pressed ) {
+                    select_row( idx, aim_select_origin::mouse );
+                    char note[96];
+                    const bool double_clicked =
+                        ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left );
+                    std::snprintf( note, sizeof( note ), "aimclick row=%zu src=%s", idx,
+                                   double_clicked ? "mouse-double" : "mouse" );
+                    cata_imgui::trace_note( note );
+                }
+
+                // Paint the row's texts inside the band the Selectable claimed.
+                // SameLine + SetCursorScreenPos re-enters the line at the name
+                // column without growing it, so the pitch stays uniform.
+                ImGui::SameLine( 0.0f, 0.0f );
+                ImGui::SetCursorScreenPos( text_start );
+                if( shown_name != display_name && row_hovered ) {
+                    ImGui::SetTooltip( "%s", display_name.c_str() );
+                }
+                const std::string row_text = row_source_badge( row.source ) + shown_name;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted( row_text.c_str() );
 
                 char ctx_id[64];
                 std::snprintf( ctx_id, sizeof( ctx_id ), "aim_row_context##%zu", idx );
@@ -1652,64 +1776,57 @@ void draw()
                 aim_row_band band;
                 band.row = static_cast<int>( idx );
                 band.row_top = band_top;
-                band.row_bottom = ImGui::GetItemRectMax().y;
-                // The row's clickable rect as ImGui submitted it, so the offset
-                // trace can compare the pointer against the band that actually
-                // receives clicks instead of the band that merely gets drawn.
+                band.row_bottom = band_top + row_height;
+                // The row's clickable rect as ImGui submitted it, so the trace can
+                // compare the pointer against the band that actually receives clicks
+                // instead of the band that merely gets drawn.
                 band.hit_top = row_min.y;
                 band.hit_bottom = row_max.y;
-                // Invariant: the clickable band must be centred on the drawn
-                // row. The arithmetic lives in aim_row_hit_from_layout() and is
-                // unit-tested; a layout/style change that breaks it shows up here
-                // (pointer-at-centre regressions used to be invisible because the
-                // trace compared the pointer against the same space it drew in).
-                // Movable rows lead with a checkbox (frame height, baseline
-                // FramePadding.y); worn/wielded rows lead with a flat dummy, so
-                // their label starts on the line top.
-                const float row_frame_height = movable ? ImGui::GetFrameHeight() : 20.0f;
-                const float row_base = movable ? ImGui::GetStyle().FramePadding.y : 0.0f;
-                const aim_row_hit expected_hit = aim_row_hit_from_layout(
-                                                     band_top, row_frame_height,
-                                                     ImGui::GetTextLineHeight(), row_base,
-                                                     ImGui::GetStyle().ItemSpacing.y );
-                if( std::abs( aim_band_center( expected_hit.hit_top, expected_hit.hit_bottom ) -
-                              aim_band_center( band.hit_top, band.hit_bottom ) ) > 2.0f ) {
-                    char note[192];
+                // Invariant: the clickable band is the drawn band plus the item
+                // spacing Selectable pads with, so both centres are identical. The
+                // arithmetic lives in aim_row_hit_band() and is unit-tested; a style
+                // change that breaks it is reported here instead of surfacing as a
+                // missed click several runs later.
+                const aim_row_hit expected_hit =
+                    aim_row_hit_band( band_top, row_height, item_spacing_y );
+                if( std::abs( expected_hit.hit_top - band.hit_top ) > 0.5f ||
+                    std::abs( expected_hit.hit_bottom - band.hit_bottom ) > 0.5f ) {
+                    char note[224];
                     std::snprintf( note, sizeof( note ),
-                                   "aimrow_geom row=%zu mismatch model=(%.1f,%.1f) hit=(%.1f,%.1f)",
+                                   "aimrow_geom row=%zu model=(%.1f,%.1f) hit=(%.1f,%.1f)",
                                    idx, expected_hit.hit_top, expected_hit.hit_bottom,
                                    band.hit_top, band.hit_bottom );
                     cata_imgui::trace_note( note );
                 }
+                float strip_visual_height = 0.0f;
                 if( g_selected == static_cast<int>( idx ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     ImGui::Indent( 30.0f );
+                    const float strip_top = ImGui::GetCursorScreenPos().y;
                     if( resolution.status == aim_row_resolve_status::ok ) {
                         draw_action_strip( row, *resolution.live, idx );
                     } else {
                         draw_blocked_action_strip( idx, resolve_refusal( resolution ) );
                     }
+                    const float strip_end = ImGui::GetCursorScreenPos().y;
                     ImGui::Unindent( 30.0f );
-                    // The strip's buttons and the disabled-reason text below
-                    // them are a real, non-row zone. Recording it keeps the
-                    // aimhover trace honest: a pointer there is not a missed
-                    // row hit.
-                    band.strip_top = band.row_bottom;
-                    band.strip_bottom = ImGui::GetCursorScreenPos().y;
-                    // The action strip is drawn below the row, so scroll after
-                    // it: selecting the last row used to leave the strip under
-                    // the list's bottom edge. Only scroll when the row is not
-                    // fully visible: a mouse click on an on-screen row must not
-                    // move the list, or the next click lands on the shifted
-                    // layout (and on this action strip).
+                    // The strip's buttons and the disabled-reason text below them
+                    // are a real, non-row zone; recording the band ImGui actually
+                    // spanned keeps the aimhover trace honest.
+                    band.strip_top = strip_top;
+                    band.strip_bottom = strip_end;
+                    strip_visual_height = std::max( 0.0f, strip_end - strip_top - item_spacing_y );
+                    // The action strip is drawn below the row, so scroll after it:
+                    // selecting the last row from the keyboard used to leave the
+                    // strip under the list's bottom edge. Only the keyboard sets
+                    // g_scroll_to_selected; a mouse click never scrolls, so the rows
+                    // and the strip buttons stay under the pointer.
                     if( g_scroll_to_selected ) {
                         const float view_top = ImGui::GetWindowPos().y;
                         const float view_bottom = view_top + ImGui::GetWindowHeight();
                         // Include the strip that was just drawn, otherwise a
                         // selected last row would leave its buttons clipped.
-                        const float row_bottom =
-                            std::max( row_max.y, ImGui::GetCursorScreenPos().y );
-                        if( !aim_row_fully_visible( row_min.y, row_bottom, view_top,
+                        if( !aim_row_fully_visible( band_top, strip_end, view_top,
                                                     view_bottom ) ) {
                             const int last = static_cast<int>( visible.back() );
                             ImGui::SetScrollHereY(
@@ -1719,59 +1836,170 @@ void draw()
                     }
                 }
                 g_row_bands.push_back( band );
+                layout_specs.push_back( aim_list_row_spec{ .header_height = header_height,
+                                                           .height = row_height,
+                                                           .strip_height = strip_visual_height } );
+                layout_actual_top.push_back( band_top );
+            }
+            // Ruler check: replay the draw order (header -> row -> spacing -> strip
+            // -> spacing) and compare every predicted row top with where the row was
+            // really drawn. A drift is reported with the step that introduced it, so
+            // "rows drift after the selected row's strip" cannot hide behind a missed
+            // click in the next run.
+            const std::vector<aim_list_row_place> places =
+                aim_list_layout( layout_specs, content_top, item_spacing_y );
+            layout_places = places;
+            for( std::size_t i = 0; i < places.size() && i < layout_actual_top.size(); ++i ) {
+                if( std::abs( places[i].draw_top - layout_actual_top[i] ) > 0.5f ) {
+                    char note[224];
+                    std::snprintf( note, sizeof( note ),
+                                   "aimrow_drift slot=%zu row=%zu model_top=%.1f "
+                                   "actual_top=%.1f strip=%.1f",
+                                   i, visible[i], places[i].draw_top, layout_actual_top[i],
+                                   layout_specs[i].strip_height );
+                    cata_imgui::trace_note( note );
+                }
             }
         }
-        // One line per hover transition and per mouse press/release over the
-        // list. The acceptance harness reads it to tell "the pointer never
-        // reached a row" from "it reached row N but something else took the
-        // click": win=1 means the pointer is inside the aim_list child,
-        // want=1 that the overlay owned the mouse this frame.
-        // `zone`/`band` come from the bands that were just drawn, so a row=-1
-        // sample can be classified instead of being read as an offset hit test:
-        // zone=row band=N with row=-1 is a real defect, zone=strip band=N is the
-        // selected row's button strip (where "no row" is correct).
+        // The ruler. Every visible row and every strip button prints its drawn
+        // band (`y0`..`y1`) so a click coordinate can be checked against the band
+        // it should hit instead of the band the caller guessed. The dump repeats
+        // while the pointer is inside the list (where a click can happen) and
+        // otherwise only when the layout changed, which keeps a run readable.
         {
+            const ImVec2 mp = ImGui::GetIO().MousePos;
+            const ImVec2 child_min = ImGui::GetWindowPos();
+            const ImVec2 child_size = ImGui::GetWindowSize();
+            const ImVec2 child_max( child_min.x + child_size.x, child_min.y + child_size.y );
+            const float scroll_y = ImGui::GetScrollY();
+            std::string signature;
+            char chunk[192];
+            std::snprintf( chunk, sizeof( chunk ), "rows=%zu scroll=%.1f view=%.1f sel=%d",
+                           g_row_bands.size(), scroll_y, child_max.y - child_min.y, g_selected );
+            signature += chunk;
+            for( const aim_row_band &band : g_row_bands ) {
+                std::snprintf( chunk, sizeof( chunk ), "|%d:%.1f:%.1f:%.1f:%.1f:%.1f:%.1f",
+                               band.row, band.row_top, band.row_bottom, band.hit_top,
+                               band.hit_bottom, band.strip_top, band.strip_bottom );
+                signature += chunk;
+            }
+            const bool pointer_inside = mp.x >= child_min.x && mp.x <= child_max.x &&
+                                        mp.y >= child_min.y && mp.y <= child_max.y;
+            if( pointer_inside || signature != g_rect_signature ) {
+                for( const aim_row_band &band : g_row_bands ) {
+                    std::snprintf( chunk, sizeof( chunk ),
+                                   "aimrect row=%d y0=%.1f y1=%.1f hit_y0=%.1f hit_y1=%.1f "
+                                   "strip_y0=%.1f strip_y1=%.1f",
+                                   band.row, band.row_top, band.row_bottom, band.hit_top,
+                                   band.hit_bottom, band.strip_top, band.strip_bottom );
+                    cata_imgui::trace_note( chunk );
+                }
+                for( const aim_button_rect &button : g_strip_rects ) {
+                    std::snprintf( chunk, sizeof( chunk ),
+                                   "aimrect row=btn:%s y0=%.1f y1=%.1f owner=%d x0=%.1f x1=%.1f",
+                                   button.label.c_str(), button.y0, button.y1, button.row,
+                                   button.x0, button.x1 );
+                    cata_imgui::trace_note( chunk );
+                }
+                g_rect_signature = signature;
+            }
+        }
+        // One line per pointer transition and per mouse press/release over the
+        // list. The acceptance harness reads it to tell "the pointer never reached
+        // a row" from "it reached row N but something else took the click": win=1
+        // means the pointer is inside the aim_list child, want=1 that the overlay
+        // owned the mouse this frame. `hover_btn` names the strip button under the
+        // pointer, and `hit_dy` is measured against that button's centre when one
+        // is hovered, so the number always describes the target the pointer is on.
+        {
+            const ImVec2 mp = ImGui::GetIO().MousePos;
             const bool list_hovered = ImGui::IsWindowHovered();
             const bool mouse_down = ImGui::IsMouseDown( ImGuiMouseButton_Left );
-            const aim_zone_hit zone = aim_zone_at_y( ImGui::GetIO().MousePos.y, g_row_bands );
+            const aim_zone_hit zone = aim_zone_at_y( mp.y, g_row_bands );
+            // Cross-check the drawn bands against the pure layout model: the row
+            // the model says the pointer is on must be the row the drawn bands
+            // name, otherwise the layout arithmetic and the real cursor disagree.
+            const int model_slot = aim_hit_row( mp.y, layout_places );
+            const bool model_slot_valid = model_slot >= 0 &&
+                                          static_cast<std::size_t>( model_slot ) < visible.size();
+            int model_row = -1;
+            if( model_slot_valid ) {
+                model_row = static_cast<int>( visible[static_cast<std::size_t>( model_slot )] );
+            }
+            if( zone.zone == aim_list_zone::row && model_row != zone.row ) {
+                char mismatch[160];
+                std::snprintf( mismatch, sizeof( mismatch ),
+                               "aimzone_mismatch zone_row=%d model_row=%d pointer_y=%.1f",
+                               zone.row, model_row, mp.y );
+                cata_imgui::trace_note( mismatch );
+            }
+            std::vector<aim_rect> button_rects;
+            button_rects.reserve( g_strip_rects.size() );
+            for( const aim_button_rect &button : g_strip_rects ) {
+                button_rects.push_back( aim_rect{ .x0 = button.x0, .y0 = button.y0,
+                                                  .x1 = button.x1, .y1 = button.y1 } );
+            }
+            g_hovered_button = aim_hit_strip_button( mp.x, mp.y, button_rects );
+            g_hovered_button_label.clear();
+            if( g_hovered_button >= 0 ) {
+                g_hovered_button_label =
+                    g_strip_rects[static_cast<std::size_t>( g_hovered_button )].label;
+            }
+            const char *hover_label = g_hovered_button_label.empty() ? "-" :
+                                      g_hovered_button_label.c_str();
+            const aim_row_band *zone_band = nullptr;
+            for( const aim_row_band &band : g_row_bands ) {
+                if( band.row == zone.row ) {
+                    zone_band = &band;
+                    break;
+                }
+            }
+            float hit_y0 = 0.0f;
+            float hit_y1 = 0.0f;
+            float hit_dy = 0.0f;
+            if( g_hovered_button >= 0 ) {
+                const aim_rect &rect = button_rects[static_cast<std::size_t>( g_hovered_button )];
+                hit_y0 = rect.y0;
+                hit_y1 = rect.y1;
+                hit_dy = mp.y - aim_rect_center_y( rect );
+            } else if( zone_band != nullptr ) {
+                hit_y0 = zone_band->hit_top;
+                hit_y1 = zone_band->hit_bottom;
+                hit_dy = mp.y - aim_band_center( hit_y0, hit_y1 );
+            } else if( zone.zone == aim_list_zone::action_strip ) {
+                for( const aim_row_band &band : g_row_bands ) {
+                    if( band.row == zone.row ) {
+                        hit_y0 = band.strip_top;
+                        hit_y1 = band.strip_bottom;
+                        hit_dy = mp.y - aim_band_center( hit_y0, hit_y1 );
+                        break;
+                    }
+                }
+            }
             if( list_hovered != g_traced_list_hovered || hovered_row != g_traced_hover_row ||
-                mouse_down != g_traced_mouse_down ) {
+                mouse_down != g_traced_mouse_down || g_hovered_button != g_traced_hover_button ||
+                mp.x != g_traced_pointer.x || mp.y != g_traced_pointer.y ) {
                 const char *zone_name = "blank";
                 if( zone.zone == aim_list_zone::row ) {
                     zone_name = "row";
                 } else if( zone.zone == aim_list_zone::action_strip ) {
                     zone_name = "strip";
                 }
-                // Real click rect of the row the pointer belongs to, and how far
-                // the pointer sits off that band's centre. A click meant for a
-                // row is correct when hit_dy is within a pixel or two of 0; the
-                // number is printed in the same space ImGui hit-tests in, so a
-                // run can tell "the app moved the hit" from "the injected click
-                // was somewhere else".
-                const aim_row_band *zone_band = nullptr;
-                for( const aim_row_band &band : g_row_bands ) {
-                    if( band.row == zone.row ) {
-                        zone_band = &band;
-                        break;
-                    }
-                }
-                const float hit_dy = zone_band != nullptr ?
-                                     ImGui::GetIO().MousePos.y -
-                                     aim_band_center( zone_band->hit_top,
-                                                      zone_band->hit_bottom ) : 0.0f;
-                char note[256];
+                char note[320];
                 std::snprintf( note, sizeof( note ),
-                               "aimhover win=%d zone=%s band=%d row=%d down=%d want=%d "
-                               "hit=(%.0f,%.0f) hit_dy=%.1f mouse=(%.0f,%.0f)",
-                               list_hovered ? 1 : 0, zone_name, zone.row, hovered_row,
+                               "aimhover win=%d zone=%s band=%d row=%d model_row=%d "
+                               "down=%d want=%d pointer=(%.0f,%.0f) hover_row=%d hover_btn=%s "
+                               "hit_y0=%.1f hit_y1=%.1f hit_dy=%.1f mouse=(%.0f,%.0f)",
+                               list_hovered ? 1 : 0, zone_name, zone.row, hovered_row, model_row,
                                mouse_down ? 1 : 0, ImGui::GetIO().WantCaptureMouse ? 1 : 0,
-                               zone_band != nullptr ? zone_band->hit_top : 0.0f,
-                               zone_band != nullptr ? zone_band->hit_bottom : 0.0f, hit_dy,
-                               ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y );
+                               mp.x, mp.y, hovered_row, hover_label,
+                               hit_y0, hit_y1, hit_dy, mp.x, mp.y );
                 cata_imgui::trace_note( note );
                 g_traced_list_hovered = list_hovered;
                 g_traced_hover_row = hovered_row;
                 g_traced_mouse_down = mouse_down;
+                g_traced_hover_button = g_hovered_button;
+                g_traced_pointer = mp;
             }
         }
     }
@@ -1872,7 +2100,8 @@ void draw()
                                     const int amount = g_selected == idx ?
                                                        std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
                                     if( g_selected != idx ) {
-                                        select_row( static_cast<std::size_t>( idx ) );
+                                        select_row( static_cast<std::size_t>( idx ),
+                                                    aim_select_origin::mouse );
                                     }
                                     queue_move( dropped, amount, targets[ti] );
                                 }

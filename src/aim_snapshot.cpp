@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -366,17 +367,95 @@ auto aim_pick_cursor( int cursor, int delta, bool to_home, bool to_end, int coun
     return aim_clamp_cursor( cursor, delta, count );
 }
 
-auto aim_row_hit_from_layout( float frame_top, float frame_height, float label_height,
-                              float base_offset, float item_spacing_y ) -> aim_row_hit
+auto aim_row_hit_band( float draw_top, float draw_height, float item_spacing_y ) -> aim_row_hit
 {
-    const float half_spacing = item_spacing_y * 0.5f;
-    const float label_top = frame_top + base_offset;
+    // Selectable pads with IM_TRUNC(spacing * 0.5) above and the remainder
+    // below, so an odd spacing shifts the clickable centre by half a pixel.
+    const float spacing_above = std::trunc( item_spacing_y * 0.5f );
+    const float spacing_below = item_spacing_y - spacing_above;
+    const float draw_bottom = draw_top + draw_height;
     return {
-        .draw_top = frame_top,
-        .draw_bottom = frame_top + frame_height,
-        .hit_top = label_top - half_spacing,
-        .hit_bottom = label_top + label_height + half_spacing,
+        .draw_top = draw_top,
+        .draw_bottom = draw_bottom,
+        .hit_top = draw_top - spacing_above,
+        .hit_bottom = draw_bottom + spacing_below,
     };
+}
+
+auto aim_rect_contains( const aim_rect &rect, float x, float y ) -> bool
+{
+    return x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1;
+}
+
+auto aim_rect_center_y( const aim_rect &rect ) -> float
+{
+    return rect.y1 > rect.y0 ? ( rect.y0 + rect.y1 ) * 0.5f : -1.0f;
+}
+
+auto aim_strip_button_rects( float left, float top, float height,
+                             const std::vector<float> &widths, float spacing_x )
+-> std::vector<aim_rect>
+{
+    std::vector<aim_rect> rects;
+    rects.reserve( widths.size() );
+    float cursor = left;
+    for( const float width : widths ) {
+        rects.push_back( aim_rect{ .x0 = cursor, .y0 = top, .x1 = cursor + width,
+                                   .y1 = top + height } );
+        cursor += width + spacing_x;
+    }
+    return rects;
+}
+
+auto aim_hit_strip_button( float x, float y, const std::vector<aim_rect> &buttons ) -> int
+{
+    for( std::size_t i = 0; i < buttons.size(); ++i ) {
+        if( aim_rect_contains( buttons[i], x, y ) ) {
+            return static_cast<int>( i );
+        }
+    }
+    return -1;
+}
+
+auto aim_list_layout( const std::vector<aim_list_row_spec> &rows, float content_top,
+                      float item_spacing_y ) -> std::vector<aim_list_row_place>
+{
+    std::vector<aim_list_row_place> places;
+    places.reserve( rows.size() );
+    float cursor = content_top;
+    for( std::size_t i = 0; i < rows.size(); ++i ) {
+        const aim_list_row_spec &spec = rows[i];
+        cursor += spec.header_height;
+        const aim_row_hit band = aim_row_hit_band( cursor, spec.height, item_spacing_y );
+        aim_list_row_place place{
+            .row = static_cast<int>( i ),
+            .draw_top = band.draw_top,
+            .draw_bottom = band.draw_bottom,
+            .hit_top = band.hit_top,
+            .hit_bottom = band.hit_bottom,
+        };
+        cursor = band.draw_bottom + item_spacing_y;
+        if( spec.strip_height > 0.0f ) {
+            place.strip_top = cursor;
+            place.strip_bottom = cursor + spec.strip_height;
+            cursor = place.strip_bottom + item_spacing_y;
+        }
+        places.push_back( place );
+    }
+    return places;
+}
+
+auto aim_hit_row( float y, const std::vector<aim_list_row_place> &places ) -> int
+{
+    // Hit bands are derived from the drawn bands and tile without gaps, so at
+    // most one place can claim a line. Checking them last-to-first matches the
+    // draw order (a later row is drawn over an earlier one if they ever overlap).
+    for( auto it = places.rbegin(); it != places.rend(); ++it ) {
+        if( y >= it->hit_top && y <= it->hit_bottom ) {
+            return it->row;
+        }
+    }
+    return -1;
 }
 
 auto aim_band_center( float top, float bottom ) -> float
