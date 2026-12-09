@@ -52,12 +52,60 @@ auto active() -> panel;
 
 auto any_open() -> bool;
 
+/// One SDL key-down offered to the shell hotkeys.
+struct hotkey_event {
+    int sdl_key = 0;
+    bool text_input = false;
+    bool repeat = false;
+    bool ctrl = false;
+    bool alt = false;
+};
+
+/// What one shell hotkey should do, decided from the event facts alone.
+enum class hotkey_action {
+    none,
+    open_aim,
+    close_aim,
+};
+
+/// Decide a shell hotkey without touching any state. Auto-repeat and Ctrl/Alt
+/// chords are not shell shortcuts, a focused text field or an open popup owns
+/// the key first, and `i` toggles the item panel like the game's inventory key.
+auto shell_hotkey_action( const hotkey_event &event, bool popup_open,
+                          bool aim_open ) -> hotkey_action;
+
 /// Handle a direct-panel hotkey at the SDL event layer while the overlay is
 /// already open. The modal overlay captures every key before the game's action
 /// loop sees it, so `i` from the shell bar used to do nothing; this mirrors the
 /// standalone game binding without letting text fields lose characters.
 /// Returns true when the key was consumed.
-auto handle_hotkey( int sdl_key, bool text_input ) -> bool;
+auto handle_hotkey( const hotkey_event &event ) -> bool;
+
+/// One Escape-layer decision: the shell must close one layer per press, and it
+/// must never steal the key from a text field, a popup or a focused widget.
+enum class escape_action {
+    none,
+    close_panel,
+    leave_overlay,
+};
+
+struct escape_state {
+    bool text_input = false;
+    bool popup_open = false;
+    bool item_active = false;
+    bool standalone = false;
+    bool panel_open = false;
+};
+
+/// Pure layer choice for one Escape press. The world panel's own selection
+/// layer is handled by the caller before it applies this action.
+auto shell_escape_action( const escape_state &state ) -> escape_action;
+
+/// Handle Escape at the SDL event layer, with the same layering the shell used
+/// to apply while drawing. Doing it at KEY_DOWN keeps it ordered with `i` (no
+/// same-frame open/close race) and survives a tap released before the next
+/// overlay frame. Returns true when the key was consumed.
+auto handle_escape( bool text_input ) -> bool;
 
 } // namespace shell
 } // namespace ui2
