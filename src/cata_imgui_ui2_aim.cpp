@@ -284,11 +284,6 @@ auto row_key( const aim_row &row ) -> std::string
     return aim_row_key( row );
 }
 
-auto row_slot( const aim_row &row ) -> int
-{
-    return row.source == aim_row_source::backpack ? row.stack_index : row.source_index;
-}
-
 /// The screen-space rectangle the current window really clips to. Inside the
 /// item-list child this is the visible list body, so clipping a row or button to
 /// it makes the hit table agree with what the player can see: a row that is half
@@ -329,78 +324,6 @@ auto request_drop( const aim_row &row, item &it, const char *source ) -> bool
     return true;
 }
 
-auto preferred_selection_source( pending_kind kind, aim_row_source fallback ) -> aim_row_source
-{
-    switch( kind ) {
-        case pending_kind::wear:
-            return aim_row_source::worn;
-        case pending_kind::takeoff:
-            return aim_row_source::backpack;
-        default:
-            return fallback;
-    }
-}
-
-/// Find the row that still represents `previous` after an inline action.
-///
-/// The selection fingerprint drops consumable state (charges and contents):
-/// eating, drinking or filling/emptying can change those in place, so the
-/// action fingerprint no longer matches. Source and slot are only tie-breakers
-/// between instances the engine itself cannot tell apart, never a standalone
-/// guess by old index. Returns -1 when the instance is gone; the caller may
-/// then clear selection.
-auto restored_row_index( const aim_snapshot &snap, const aim_row &previous,
-                         aim_row_source preferred, bool prefer_destination ) -> int
-{
-    std::vector<int> matches;
-    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
-        const aim_row &row = snap.rows[i];
-        if( row.identity.type_id == previous.identity.type_id &&
-            row.selection_fingerprint == previous.selection_fingerprint ) {
-            matches.push_back( static_cast<int>( i ) );
-        }
-    }
-    if( matches.empty() ) {
-        return -1;
-    }
-
-    // Wearing/taking off moves the instance between backpack and equipment.
-    // That destination wins even when an identical copy remains at the old
-    // slot, because the action itself proves which copy moved.
-    if( prefer_destination ) {
-        int last_preferred = -1;
-        for( const int idx : matches ) {
-            if( snap.rows[static_cast<std::size_t>( idx )].source == preferred ) {
-                last_preferred = idx;
-            }
-        }
-        if( last_preferred >= 0 ) {
-            return last_preferred;
-        }
-    }
-
-    // In-place actions (eat/drink/use) and moving one item out of a stack keep
-    // the instance on the same inventory path.
-    for( const int idx : matches ) {
-        const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
-        if( row.identity.source == previous.identity.source &&
-            row_slot( row ) == row_slot( previous ) ) {
-            return idx;
-        }
-    }
-
-    int last_preferred = -1;
-    for( const int idx : matches ) {
-        if( snap.rows[static_cast<std::size_t>( idx )].source == preferred ) {
-            last_preferred = idx;
-        }
-    }
-    if( last_preferred >= 0 ) {
-        return last_preferred;
-    }
-    return matches.size() == 1 ? matches.front() : -1;
-}
-
 /// Drop the selection and its anchor together. They describe the same row and
 /// must never be cleared independently.
 void clear_selection()
@@ -410,25 +333,79 @@ void clear_selection()
     g_selected_anchor = {};
 }
 
-/// Re-point the panel selection at the same instance after a successful
-/// action, clear it when the instance really disappeared.
-void keep_selection_after_action( const aim_row &previous, pending_kind kind )
+/// Adopt, migrate or drop the selection from one anchor decision. The per-frame
+/// re-validation and the post-action refresh both end here, so they can never
+/// disagree about which live row is the selected one.
+void apply_anchor_result( const aim_anchor_result &anchored )
 {
-    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
-    const aim_row_source preferred =
-        preferred_selection_source( kind, previous.identity.source );
-    const bool prefer_destination = kind == pending_kind::wear ||
-                                    kind == pending_kind::takeoff;
-    const int idx = restored_row_index( snap, previous, preferred, prefer_destination );
-    if( idx < 0 ) {
-        clear_selection();
+    switch( anchored.status ) {
+        case aim_anchor_status::kept:
+        case aim_anchor_status::migrated:
+            g_selected = anchored.row;
+            g_selected_key = anchored.selection.key;
+            g_selected_anchor = anchored.selection;
+            return;
+        case aim_anchor_status::ambiguous:
+            clear_selection();
+            g_status = "同型物品指纹冲突：无法唯一确定选中行，已清除选择";
+            return;
+        case aim_anchor_status::gone:
+        case aim_anchor_status::none:
+            break;
+    }
+    clear_selection();
+    g_status = "物品已变化：选择已清除";
+}
+
+/// Re-point the panel selection after a successful action. `mutations` is what
+/// the action did to the selected stack's members (the call site held the live
+/// instance, so it knows); the anchor turns that into "which row still holds the
+/// leftovers" without ever re-identifying a row by slot.
+void keep_selection_after_action( const std::vector<aim_member_mutation> &mutations )
+{
+    if( g_selected < 0 || g_selected_anchor.key.empty() ) {
         return;
     }
-    const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
-    g_selected = idx;
-    g_selected_key = row_key( row );
-    g_selected_anchor = aim_carried_selection_from( get_avatar(), snap, row );
-    g_scroll_to_selected = true;
+    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
+    apply_anchor_result( aim_anchor_selection(
+                             get_avatar(), snap,
+                             { .selection = g_selected_anchor, .mutations = mutations } ) );
+    if( g_selected >= 0 ) {
+        g_scroll_to_selected = true;
+    }
+}
+
+/// What a finished inline action did to the acted instance. The action path
+/// held the live item, so it reports the exact member change instead of letting
+/// the anchor infer it from fingerprints and slots afterwards.
+auto member_mutations_after( pending_kind kind, const std::string &identity )
+-> std::vector<aim_member_mutation>
+{
+    switch( kind ) {
+        case pending_kind::wear:
+            return { { .identity = identity, .change = aim_member_change::moved,
+                       .destination = aim_row_source::worn } };
+        case pending_kind::takeoff:
+            return { { .identity = identity, .change = aim_member_change::moved,
+                       .destination = aim_row_source::backpack } };
+        case pending_kind::use:
+        case pending_kind::eat:
+            // The instance stays in its stack while a charge/contents change
+            // rewrites its full identity; an eaten-away instance leaves no row
+            // behind, so nothing may adopt the selection.
+            return { { .identity = identity, .change = aim_member_change::changed } };
+        case pending_kind::to_container:
+            // `move_child` detaches synchronously: the member is out of the stack.
+            return { { .identity = identity } };
+        case pending_kind::drop:
+        case pending_kind::move:
+        case pending_kind::batch_move:
+        case pending_kind::pickup:
+        case pending_kind::legacy_inventory:
+        case pending_kind::none:
+            break;
+    }
+    return {};
 }
 
 /// Player-facing reason for a failed re-resolution. "Gone" and "cannot tell
@@ -651,7 +628,10 @@ void apply_pending_action()
                 g_status = "背包已变化：选择已清除，请重新选择";
             }
             if( result == aim_move_result::started ) {
-                keep_selection_after_action( pending.row, pending.kind );
+                // The move runs as an activity: nothing left the stack yet, so
+                // no member change is reported. The next frame re-validates the
+                // unchanged row and the activity completion clears it if needed.
+                keep_selection_after_action( {} );
             }
             break;
         }
@@ -710,6 +690,10 @@ void apply_pending_action()
                 break;
             }
             item *it = resolution.live;
+            // Captured before acting: the action may hand the instance to a
+            // container, the ground or the worn list, and the anchor must be
+            // told which member left rather than re-identify a live row later.
+            const std::string acted_identity = aim_item_fingerprint( *it );
             bool action_completed = false;
             switch( pending.kind ) {
                 case pending_kind::use:
@@ -804,7 +788,8 @@ void apply_pending_action()
                     break;
             }
             if( action_completed ) {
-                keep_selection_after_action( pending.row, pending.kind );
+                keep_selection_after_action( member_mutations_after( pending.kind,
+                                              acted_identity ) );
             }
             break;
         }
@@ -1226,25 +1211,10 @@ void revalidate_selection( const aim_snapshot &snap )
         return;
     }
 
-    const aim_anchor_result anchored =
-        aim_anchor_selection( get_avatar(), snap, g_selected_anchor );
-    switch( anchored.status ) {
-        case aim_anchor_status::kept:
-        case aim_anchor_status::migrated:
-            g_selected = anchored.row;
-            g_selected_key = anchored.selection.key;
-            g_selected_anchor = anchored.selection;
-            return;
-        case aim_anchor_status::ambiguous:
-            clear_selection();
-            g_status = "同型物品指纹冲突：无法唯一确定选中行，已清除选择";
-            return;
-        case aim_anchor_status::gone:
-        case aim_anchor_status::none:
-            break;
-    }
-    clear_selection();
-    g_status = "物品已变化：选择已清除";
+    // One identity rule for the whole panel: the same anchor decision the action
+    // path runs, here with no member changes reported.
+    apply_anchor_result(
+        aim_anchor_selection( get_avatar(), snap, { .selection = g_selected_anchor } ) );
 }
 
 auto selected_index() -> int
