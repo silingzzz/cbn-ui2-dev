@@ -52,6 +52,14 @@ bool g_mouse_press_owned[8] = {};
 // Set when the overlay closes while an ImGui widget still owns the keyboard.
 // Cleared at the next frame, because ClearActiveID() must run inside a frame.
 bool g_clear_text_focus = false;
+// Last pointer position already converted into the draw space (see
+// pointer_to_draw_space()). Kept so the frame can re-assert it: the SDL3 backend
+// appends a *raw window-space* position of its own when it believes no window is
+// hovered (a DPI-virtualised or injected pointer), and that event is queued
+// after the converted one, so it would win for the frame and hit-test a click at
+// a position the frame was never drawn at.
+ImVec2 g_draw_mouse = ImVec2( 0.0f, 0.0f );
+bool g_has_draw_mouse = false;
 SDL_Window *g_window = nullptr;
 SDL_Renderer *g_renderer = nullptr;
 // Text input is enabled only while the game (or an ImGui text widget) actually
@@ -325,6 +333,33 @@ auto load_cjk_font() -> void
     DebugLog( DL::Warn, DC::Main ) << "ImGui prototype: no CJK font found, using built-in font";
 }
 
+/// Size the ImGui frame is drawn in: the renderer's logical presentation size
+/// when one is set (SCALING_FACTOR > 1 stretches the terminal into it), else the
+/// render output size. render() writes this into io.DisplaySize and the pointer
+/// conversion scales by this same size, so drawing and hit-testing share one
+/// space instead of two independently queried ones.
+struct draw_size {
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
+auto current_draw_size( SDL_Renderer *renderer ) -> draw_size
+{
+    if( renderer == nullptr ) {
+        return {};
+    }
+    int w = 0;
+    int h = 0;
+    SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+    if( SDL_GetRenderLogicalPresentation( renderer, &w, &h, &mode ) && w > 0 && h > 0 ) {
+        return { static_cast<float>( w ), static_cast<float>( h ) };
+    }
+    if( SDL_GetRenderOutputSize( renderer, &w, &h ) && w > 0 && h > 0 ) {
+        return { static_cast<float>( w ), static_cast<float>( h ) };
+    }
+    return {};
+}
+
 // Geometry-based hit test used only in the non-modal world-inspect mode. It
 // deliberately does not use io.WantCaptureMouse: that flag describes the last
 // frame, and a one-frame lag is exactly what leaked mouse motion into the
@@ -377,6 +412,24 @@ auto pointer_over_interactive_window( const ImVec2 &mouse ) -> bool
 
 namespace cata_imgui
 {
+
+auto pointer_to_draw_space( float window_x, float window_y, float window_w, float window_h,
+                            float draw_w, float draw_h ) -> pointer_pos
+{
+    if( window_w <= 0.0f || window_h <= 0.0f || draw_w <= 0.0f || draw_h <= 0.0f ) {
+        return { window_x, window_y };
+    }
+    return { window_x * ( draw_w / window_w ), window_y * ( draw_h / window_h ) };
+}
+
+auto pointer_to_window_space( float draw_x, float draw_y, float window_w, float window_h,
+                              float draw_w, float draw_h ) -> pointer_pos
+{
+    if( window_w <= 0.0f || window_h <= 0.0f || draw_w <= 0.0f || draw_h <= 0.0f ) {
+        return { draw_x, draw_y };
+    }
+    return { draw_x * ( window_w / draw_w ), draw_y * ( window_h / draw_h ) };
+}
 
 auto initialized() -> bool
 {
@@ -480,6 +533,7 @@ void shutdown()
     g_initialized = false;
     g_open = false;
     g_mouse_passthrough = false;
+    g_has_draw_mouse = false;
     g_legacy_popup_depth = 0;
     g_legacy_restore_overlay = false;
     for( bool &owned : g_mouse_press_owned ) {
@@ -498,11 +552,17 @@ auto process_event( const SDL_Event &event ) -> bool
         ++g_trace.process_calls;
     }
 
-    // Mouse coordinates arrive in *window* space, while ImGui draws in renderer
-    // *logical* space. When SCALING_FACTOR > 1 the two differ (logical
-    // presentation), so translate before handing the event over -- otherwise
-    // every hit test is off by the scale factor. When logical presentation is
-    // disabled the coordinates already match, so the event is forwarded as-is.
+    // Mouse coordinates arrive in *window* space, while ImGui draws in the
+    // renderer's draw space (io.DisplaySize, see render()). They differ under
+    // SCALING_FACTOR logical presentation and under a non-100% display scale,
+    // so convert through the one size pair both sides use.
+    //
+    // Do NOT go back to SDL_RenderCoordinatesFromWindow here: it reads the
+    // renderer's *current* viewport, render scale and logical rect at event
+    // time, i.e. outside the frame, when the game may still have a terminal
+    // window's viewport/scale set. Any leftover state there adds a constant
+    // term to every Y, which is exactly the "clicked row is a dozen pixels away
+    // from the drawn row" failure this conversion has to make impossible.
     SDL_Event converted{};
     const SDL_Event *to_feed = &event;
     ImVec2 event_mouse = ImGui::GetIO().MousePos;
@@ -510,61 +570,48 @@ auto process_event( const SDL_Event &event ) -> bool
                           event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                           event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
                           event.type == SDL_EVENT_MOUSE_WHEEL;
-    // Always translate: SDL's window coordinate space is not the renderer's
-    // coordinate space. They differ under SCALING_FACTOR logical presentation
-    // *and* under a non-100% display scale, where SDL reports window coords
-    // scaled relative to the render output (observed 1.25x at 125% DPI).
-    // SDL_RenderCoordinatesFromWindow is the supported conversion for both.
     int window_w = 0;
     int window_h = 0;
-    int pixel_w = 0;
-    int pixel_h = 0;
-    SDL_GetWindowSize( g_window, &window_w, &window_h );
-    SDL_GetWindowSizeInPixels( g_window, &pixel_w, &pixel_h );
-    const bool coordinates_differ = window_w != pixel_w || window_h != pixel_h;
-    if( is_mouse && g_renderer != nullptr && coordinates_differ ) {
-        {
-            float wx = 0.0f;
-            float wy = 0.0f;
-            if( event.type == SDL_EVENT_MOUSE_WHEEL ) {
-                wx = event.wheel.mouse_x;
-                wy = event.wheel.mouse_y;
-            } else if( event.type == SDL_EVENT_MOUSE_MOTION ) {
-                wx = event.motion.x;
-                wy = event.motion.y;
-            } else {
-                wx = event.button.x;
-                wy = event.button.y;
-            }
-            float rx = 0.0f;
-            float ry = 0.0f;
-            if( SDL_RenderCoordinatesFromWindow( g_renderer, wx, wy, &rx, &ry ) ) {
-
-                // Record the pixel size for diagnostics. NOTE: under DPI
-                // virtualisation SDL reports the same virtualised size for both
-                // window and pixels (e.g. 2560x1344 for a ~2048px client), so the
-                // true scale CANNOT be derived here -- the process has to declare
-                // DPI awareness before SDL_Init for coordinates to line up.
-                int win_w = 0;
-                int win_h = 0;
-                SDL_GetWindowSizeInPixels( g_window, &win_w, &win_h );
-                g_dpi_win_w = win_w;
-                g_dpi_win_h = win_h;
-                converted = event;
-                if( event.type == SDL_EVENT_MOUSE_WHEEL ) {
-                    converted.wheel.mouse_x = rx;
-                    converted.wheel.mouse_y = ry;
-                } else if( event.type == SDL_EVENT_MOUSE_MOTION ) {
-                    converted.motion.x = rx;
-                    converted.motion.y = ry;
-                } else {
-                    converted.button.x = rx;
-                    converted.button.y = ry;
-                }
-                to_feed = &converted;
-                event_mouse = ImVec2( rx, ry );
-            }
+    const draw_size draw = is_mouse ? current_draw_size( g_renderer ) : draw_size{};
+    if( is_mouse ) {
+        SDL_GetWindowSize( g_window, &window_w, &window_h );
+    }
+    if( is_mouse && window_w > 0 && window_h > 0 && draw.w > 0.0f && draw.h > 0.0f ) {
+        float wx = 0.0f;
+        float wy = 0.0f;
+        if( event.type == SDL_EVENT_MOUSE_WHEEL ) {
+            wx = event.wheel.mouse_x;
+            wy = event.wheel.mouse_y;
+        } else if( event.type == SDL_EVENT_MOUSE_MOTION ) {
+            wx = event.motion.x;
+            wy = event.motion.y;
+        } else {
+            wx = event.button.x;
+            wy = event.button.y;
         }
+        const pointer_pos hit = pointer_to_draw_space(
+                                    wx, wy, static_cast<float>( window_w ),
+                                    static_cast<float>( window_h ), draw.w, draw.h );
+        // Record the draw size for diagnostics: a frame drawn at a different
+        // size than the window it is hit-tested in is the only way this
+        // conversion can move a pointer at all.
+        g_dpi_win_w = static_cast<int>( draw.w );
+        g_dpi_win_h = static_cast<int>( draw.h );
+        converted = event;
+        if( event.type == SDL_EVENT_MOUSE_WHEEL ) {
+            converted.wheel.mouse_x = hit.x;
+            converted.wheel.mouse_y = hit.y;
+        } else if( event.type == SDL_EVENT_MOUSE_MOTION ) {
+            converted.motion.x = hit.x;
+            converted.motion.y = hit.y;
+        } else {
+            converted.button.x = hit.x;
+            converted.button.y = hit.y;
+        }
+        to_feed = &converted;
+        event_mouse = ImVec2( hit.x, hit.y );
+        g_draw_mouse = event_mouse;
+        g_has_draw_mouse = true;
     }
 
     if( is_mouse ) {
@@ -810,20 +857,29 @@ auto render( SDL_Renderer *renderer ) -> void
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    // Keep exactly one writer of the pointer position. The SDL3 backend appends
+    // an un-converted window-space position when it thinks the window is not
+    // hovered; because that event is queued last it would be the one this frame
+    // hit-tests with. Re-assert the converted position so the frame is both
+    // drawn and clicked in the same space.
+    if( g_has_draw_mouse ) {
+        ImGuiIO &io = ImGui::GetIO();
+        if( io.MousePos.x != g_draw_mouse.x || io.MousePos.y != g_draw_mouse.y ) {
+            io.AddMousePosEvent( g_draw_mouse.x, g_draw_mouse.y );
+        }
+    }
 
     // ImGui draws into the renderer's *logical* coordinate space, which differs
     // from the window's pixel size whenever SCALING_FACTOR > 1 sets up logical
     // presentation (see SDL_SetRenderLogicalPresentation in sdltiles.cpp).
     // Never trust the backend default here: it reports output (pixel) size.
+    // current_draw_size() is also what process_event() scales the pointer with,
+    // so this assignment is the single definition of the hit-test space.
     {
         ImGuiIO &io = ImGui::GetIO();
-        int lw = 0;
-        int lh = 0;
-        SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
-        if( SDL_GetRenderLogicalPresentation( renderer, &lw, &lh, &mode ) && lw > 0 && lh > 0 ) {
-            io.DisplaySize = ImVec2( static_cast<float>( lw ), static_cast<float>( lh ) );
-        } else if( SDL_GetRenderOutputSize( renderer, &lw, &lh ) && lw > 0 && lh > 0 ) {
-            io.DisplaySize = ImVec2( static_cast<float>( lw ), static_cast<float>( lh ) );
+        const draw_size size = current_draw_size( renderer );
+        if( size.w > 0.0f && size.h > 0.0f ) {
+            io.DisplaySize = ImVec2( size.w, size.h );
         }
         io.DisplayFramebufferScale = ImVec2( 1.0f, 1.0f );
     }

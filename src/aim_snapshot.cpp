@@ -352,6 +352,38 @@ auto aim_clamp_cursor( int cursor, int delta, int count ) -> int
     return std::clamp( cursor + delta, 0, count - 1 );
 }
 
+auto aim_pick_cursor( int cursor, int delta, bool to_home, bool to_end, int count ) -> int
+{
+    if( count <= 0 ) {
+        return -1;
+    }
+    if( to_home ) {
+        return 0;
+    }
+    if( to_end ) {
+        return count - 1;
+    }
+    return aim_clamp_cursor( cursor, delta, count );
+}
+
+auto aim_row_hit_from_layout( float frame_top, float frame_height, float label_height,
+                              float base_offset, float item_spacing_y ) -> aim_row_hit
+{
+    const float half_spacing = item_spacing_y * 0.5f;
+    const float label_top = frame_top + base_offset;
+    return {
+        .draw_top = frame_top,
+        .draw_bottom = frame_top + frame_height,
+        .hit_top = label_top - half_spacing,
+        .hit_bottom = label_top + label_height + half_spacing,
+    };
+}
+
+auto aim_band_center( float top, float bottom ) -> float
+{
+    return bottom > top ? ( top + bottom ) * 0.5f : -1.0f;
+}
+
 auto aim_row_fully_visible( float row_top, float row_bottom, float view_top,
                             float view_bottom ) -> bool
 {

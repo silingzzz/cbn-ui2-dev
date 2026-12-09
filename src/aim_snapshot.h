@@ -123,6 +123,14 @@ auto aim_visible_rows( const aim_snapshot &snap, const std::string &category_id,
 /// live ImGui frame.
 auto aim_clamp_cursor( int cursor, int delta, int count ) -> int;
 
+/// Move the container picker's cursor. `count` is the number of destinations
+/// that can actually accept the item, never the disabled ones, so the highlight
+/// can never sit on a row Return would refuse. The picker keeps its own cursor
+/// because it is opened from a button: ImGui's navigation starts outside a
+/// mouse-opened popup, so the first Down was spent entering the popup and the
+/// highlight appeared not to move at all.
+auto aim_pick_cursor( int cursor, int delta, bool to_home, bool to_end, int count ) -> int;
+
 /// True when the whole row rect [row_top, row_bottom] lies inside the visible
 /// list viewport [view_top, view_bottom]. A mouse click on a row that is already
 /// on screen must not scroll the list, otherwise the rows move under the
@@ -148,14 +156,42 @@ enum class aim_list_zone : std::uint8_t {
 /// Pixel band one visible row occupies. `row_top .. row_bottom` is the whole
 /// visual row (from the checkbox's top to the weight text's bottom);
 /// `strip_top .. strip_bottom` is the inline action strip that follows the
-/// selected row (empty, top >= bottom, for unselected rows).
+/// selected row (empty, top >= bottom, for unselected rows). `hit_top ..
+/// hit_bottom` is the rectangle ImGui actually click-tests for that row's
+/// Selectable: it is what the offset trace compares the pointer against, because
+/// only a pointer outside this band can be "the hit test is off".
 struct aim_row_band {
     int row = -1;
     float row_top = 0.0f;
     float row_bottom = 0.0f;
     float strip_top = 0.0f;
     float strip_bottom = 0.0f;
+    float hit_top = 0.0f;
+    float hit_bottom = 0.0f;
 };
+
+/// Where one row is drawn and where ImGui click-tests it, derived from the
+/// layout instead of assumed to be the same rectangle.
+///
+/// A `Selectable` draws its label at `frame_top + base_offset` with
+/// `label_height`, then extends its item rectangle by half the item spacing on
+/// each side so adjacent selectables tile without a dead line between them.
+/// `draw_*` is the row's visual frame (checkbox included) and `hit_*` is the
+/// clickable band. The whole point of keeping this arithmetic here is that
+/// "drawn y" and "hit y" are not the same expression; a click aimed at the
+/// middle of the drawn row must land in the middle of the clickable band.
+struct aim_row_hit {
+    float draw_top = 0.0f;
+    float draw_bottom = 0.0f;
+    float hit_top = 0.0f;
+    float hit_bottom = 0.0f;
+};
+
+auto aim_row_hit_from_layout( float frame_top, float frame_height, float label_height,
+                              float base_offset, float item_spacing_y ) -> aim_row_hit;
+
+/// Midpoint of one band; -1 for an empty or inverted band.
+auto aim_band_center( float top, float bottom ) -> float;
 
 struct aim_zone_hit {
     aim_list_zone zone = aim_list_zone::blank;
