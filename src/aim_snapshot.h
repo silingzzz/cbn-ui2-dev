@@ -170,16 +170,14 @@ struct aim_row_band {
     float hit_bottom = 0.0f;
 };
 
-/// Where one row is drawn and where ImGui click-tests it, derived from the
-/// layout instead of assumed to be the same rectangle.
+/// Where one row is drawn and where ImGui click-tests it.
 ///
-/// A `Selectable` draws its label at `frame_top + base_offset` with
-/// `label_height`, then extends its item rectangle by half the item spacing on
-/// each side so adjacent selectables tile without a dead line between them.
-/// `draw_*` is the row's visual frame (checkbox included) and `hit_*` is the
-/// clickable band. The whole point of keeping this arithmetic here is that
-/// "drawn y" and "hit y" are not the same expression; a click aimed at the
-/// middle of the drawn row must land in the middle of the clickable band.
+/// A `Selectable` extends its item rectangle by half the item spacing on each
+/// side (`IM_TRUNC(spacing * 0.5)` above, the remainder below) so adjacent
+/// selectables tile without a dead line between them. `draw_*` is the row's
+/// visual frame (checkbox included) and `hit_*` is the clickable band. Keeping
+/// this arithmetic here is the point: the drawn band and the hit band are two
+/// expressions, and a click on the drawn centre must land on the hit centre.
 struct aim_row_hit {
     float draw_top = 0.0f;
     float draw_bottom = 0.0f;
@@ -187,8 +185,75 @@ struct aim_row_hit {
     float hit_bottom = 0.0f;
 };
 
-auto aim_row_hit_from_layout( float frame_top, float frame_height, float label_height,
-                              float base_offset, float item_spacing_y ) -> aim_row_hit;
+/// Clickable band of a drawn row, mirroring how `Selectable` pads its box.
+/// `hit_top = draw_top - trunc(spacing/2)` and
+/// `hit_bottom = draw_bottom + (spacing - trunc(spacing/2))`, so the two bands
+/// share a centre for every even spacing and differ by half a pixel for an odd
+/// one. A caller that draws the Selectable at `[draw_top, draw_bottom]` and then
+/// checks this band against `GetItemRectMin/Max()` proves that the pointer space
+/// and the drawn space still agree.
+auto aim_row_hit_band( float draw_top, float draw_height, float item_spacing_y ) -> aim_row_hit;
+
+/// Closed rectangle in screen space; used for the action strip's buttons.
+struct aim_rect {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
+
+auto aim_rect_contains( const aim_rect &rect, float x, float y ) -> bool;
+auto aim_rect_center_y( const aim_rect &rect ) -> float;
+
+/// Lay out one inline action strip left to right. `widths` is the measured width
+/// of every button, so the result is exactly the button row ImGui draws; each
+/// rect starts at `left + sum(widths + spacing_x)`. Pure so "the button centre
+/// hits that button and not its neighbour" can be asserted without a frame.
+auto aim_strip_button_rects( float left, float top, float height,
+                             const std::vector<float> &widths, float spacing_x )
+-> std::vector<aim_rect>;
+
+/// Index of the button whose rect contains the point, -1 when none does. The
+/// search covers the whole strip, so a point in the gap between two buttons is
+/// reported as no button instead of silently snapping to a neighbour.
+auto aim_hit_strip_button( float x, float y, const std::vector<aim_rect> &buttons ) -> int;
+
+/// One row as the list draws it. `header_height` is the extra cursor advance
+/// before the row (a category header plus the spacing after it), `height` the
+/// drawn row band and `strip_height` the inline action strip that follows the
+/// selected row.
+struct aim_list_row_spec {
+    float header_height = 0.0f;
+    float height = 0.0f;
+    float strip_height = 0.0f;
+};
+
+/// One row's screen-space placement, derived from `aim_list_row_spec`.
+struct aim_list_row_place {
+    int row = -1;
+    float draw_top = 0.0f;
+    float draw_bottom = 0.0f;
+    float hit_top = 0.0f;
+    float hit_bottom = 0.0f;
+    float strip_top = 0.0f;
+    float strip_bottom = 0.0f;
+};
+
+/// Walk the list in draw order: header, row band, item spacing, then the action
+/// strip (when the row has one) and its spacing. `content_top` is the cursor Y
+/// the list starts at *after* the window scroll was applied, so a scrolled list
+/// is modelled by passing its shifted top and needs no separate offset maths.
+/// Every row's drawn band is `height` tall and its hit band comes from
+/// `aim_row_hit_band()`, so the returned places are the ruler the draw code
+/// checks itself against.
+auto aim_list_layout( const std::vector<aim_list_row_spec> &rows, float content_top,
+                      float item_spacing_y ) -> std::vector<aim_list_row_place>;
+
+/// Row whose clickable band contains `y`; -1 for a gap, a strip or outside the
+/// list. The result is an index into `places` (the order the rows were laid out
+/// in), not a snapshot row id. Bands never overlap by construction, so a centre
+/// click has one answer.
+auto aim_hit_row( float y, const std::vector<aim_list_row_place> &places ) -> int;
 
 /// Midpoint of one band; -1 for an empty or inverted band.
 auto aim_band_center( float top, float bottom ) -> float;
