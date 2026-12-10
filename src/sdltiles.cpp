@@ -3394,6 +3394,7 @@ static void CheckMessages()
             case SDL_EVENT_KEY_DOWN: {
                 // Reaching here means the ImGui overlay did not take this key.
                 cata_imgui::trace_game_mouse( 3 );
+                cata_imgui::trace_world_state( "game_key" );
 #if defined(__ANDROID__)
                 // Toggle virtual keyboard with Android back button. For some reason I get double inputs, so ignore everything once it's already down.
                 if( ev.key.key == SDLK_AC_BACK && ac_back_down_time == 0 ) {
@@ -3515,6 +3516,10 @@ static void CheckMessages()
             break;
             case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
                 last_input = input_event( ev.jbutton.button, input_event_t::keyboard );
+                // Gamepad buttons bypass the SDL key path entirely; count them as
+                // world keys too so `gkey` is not silently desktop-only.
+                cata_imgui::trace_game_mouse( 3 );
+                cata_imgui::trace_world_state( "gamepad_key" );
                 break;
             case SDL_EVENT_JOYSTICK_AXIS_MOTION:
                 // on gamepads, the axes are the analog sticks
@@ -3818,6 +3823,7 @@ static void CheckMessages()
           ( ui2::world::is_open() && get_avatar().has_destination() ) ) &&
         last_input.type == input_event_t::error ) {
         last_input = input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse );
+        cata_imgui::trace_synth_click();
     }
     if( quit ) {
         exit_handler( 0 );

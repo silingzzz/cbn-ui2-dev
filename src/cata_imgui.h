@@ -101,6 +101,10 @@ struct legacy_popup_scope {
 /// Diagnostic counter (only active with CBN_IMGUI_TRACE set): count presented frames.
 void trace_present();
 
+/// True when CBN_IMGUI_TRACE is set. Use it to guard arguments that would
+/// otherwise build strings or query game state on the default path.
+auto trace_enabled() -> bool;
+
 /// Diagnostic counter: record a mouse input that was actually handed to the
 /// game (0 = move, 1 = click/release, 2 = wheel). Used to prove routing.
 void trace_game_mouse( int kind );
@@ -110,6 +114,22 @@ void trace_game_mouse( int kind );
 /// from the context, so `btn=` in IMGUI_TRACE is no longer a dead field and a
 /// click routed around ImGui still shows up.
 void trace_button_click();
+
+/// Diagnostic: write one `IMGUI_WORLD` line with the avatar position, game
+/// turn, remaining moves, world action count and synthetic-click count. No-op
+/// when tracing is off. Used at panel open/close edges and key frames so the
+/// log says whether the world moved between two screenshots.
+void trace_world_state( const char *tag );
+
+/// Diagnostic: count one action that reached `game::handle_action()` and write
+/// an `IMGUI_WORLD` line naming it. This is the world layer's own input count,
+/// independent of the overlay's `gkey`/`gclick` routing counters.
+void trace_world_action( const char *ident );
+
+/// Diagnostic: the loop injected a synthetic wake click into `last_input`.
+/// Counts it in `gclick`, keeps a separate `synth` total, and writes a
+/// `tag=synth_click` world line. No-op when tracing is off.
+void trace_synth_click();
 
 } // namespace cata_imgui
 
