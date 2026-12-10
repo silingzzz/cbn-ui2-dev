@@ -1063,6 +1063,9 @@ class game : public submap_load_listener
         auto run_activity_cadence_boundary() -> void;
         void handle_key_blocking_activity(); // Abort reading etc.
         void open_consume_item_menu(); // Custom menu for consuming specific group of items
+        // Headless tests use this probe to drive one real handle_action() with a
+        // queued input event without going through the turn loop.
+        friend struct game_action_input_probe;
         bool handle_action();
         bool try_get_right_click_action( action_id &act, const tripoint_bub_ms &mouse_target );
         bool try_get_left_click_action( action_id &act, const tripoint_bub_ms &mouse_target );

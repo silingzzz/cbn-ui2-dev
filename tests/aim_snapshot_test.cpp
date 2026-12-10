@@ -16,17 +16,27 @@
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_shell.h"
+#include "game.h"
 #include "input.h"
 #include "inventory.h"
 #include "item.h"
 #include "item_category.h"
 #include "map/map.h"
+#include "options_helpers.h"
 #include "player_activity.h"
 #include "player_helpers.h"
 
 // PR-2A AIM-1: unit tests for the read-only backpack snapshot layer.
 // These cover the pure data/adaptation logic; anything that needs a live game
 // world (real rendering, pick up / drop refresh) moves to save-game acceptance.
+
+/// Friend of game (see src/game.h): runs one real game::handle_action() so a
+/// queued input event goes through the production wiring instead of a replica.
+struct game_action_input_probe {
+    static auto handle_action( game &g ) -> bool {
+        return g.handle_action();
+    }
+};
 
 namespace
 {
@@ -2012,6 +2022,123 @@ TEST_CASE( "ui2 shell escape closes exactly one layer per press", "[aim][ui]" )
     ui2::aim::reset_session();
     ui2::shell::close_all();
     ui2::shell::reset_session();
+}
+
+TEST_CASE( "overlay wake click never becomes a world action", "[aim][ui][input]" )
+{
+    // A focused AIM button activated with Space (or clicked) queues a deferred
+    // action. The SDL layer then fabricates one mouse wake event so the blocking
+    // input wait ends. That event is not a player click: it used to be parsed
+    // as SELECT, which could auto-move the avatar to the tile under the button.
+    int world_actions = 0;
+    const auto deliver = [&]( const input_event & ev, bool overlay_open, bool owns_mouse ) {
+        if( ev.type == input_event_t::mouse &&
+            cata_imgui::world_mouse_allowed( { .synthetic = ev.synthetic,
+                                               .overlay_open = overlay_open,
+                                               .overlay_owns_mouse = owns_mouse } ) ) {
+            ++world_actions;
+        }
+    };
+
+    const auto wake_click = []() {
+        auto ev = input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse );
+        ev.synthetic = true;
+        return ev;
+    }();
+    CHECK( wake_click.synthetic );
+
+    // Panel open and owning the pointer: the wake event must not count.
+    deliver( wake_click, true, true );
+    CHECK( world_actions == 0 );
+    // Even a stale wake event (the panel closed between queue and delivery) is
+    // still not a click.
+    deliver( wake_click, false, false );
+    CHECK( world_actions == 0 );
+
+    // Control: a real click after the panel closes still reaches the world.
+    const auto real_click = input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse );
+    CHECK_FALSE( real_click.synthetic );
+    deliver( real_click, false, false );
+    CHECK( world_actions == 1 );
+
+    // A real click while the overlay owns the pointer belongs to the panel.
+    deliver( real_click, true, true );
+    CHECK( world_actions == 1 );
+
+    // Production states: an open AIM panel is modal and owns the pointer.
+    const bool was_open = cata_imgui::is_open();
+    ui2::shell::close_all();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    ui2::shell::open_standalone( ui2::shell::panel::aim );
+    REQUIRE( ui2::aim::is_open() );
+    REQUIRE( cata_imgui::is_open() );
+    deliver( wake_click, cata_imgui::is_open(), true );
+    CHECK( world_actions == 1 );
+    CHECK_FALSE( cata_imgui::world_mouse_allowed(
+                     { .synthetic = true, .overlay_open = true, .overlay_owns_mouse = true } ) );
+
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() != was_open ) {
+        cata_imgui::toggle();
+    }
+}
+
+TEST_CASE( "handle_action drops a queued overlay wake click", "[aim][ui][input]" )
+{
+    // Integration check for the real wiring: drive game::handle_action() with
+    // the exact event the platform layer fabricates for a deferred UI action.
+    // Deleting the ownership check in handle_action must make this fail.
+    // Headless tests have no tile context, so skip the animation redraw path.
+    const auto no_animations = override_option( "ANIMATIONS", "false" );
+    clear_avatar();
+    avatar &you = get_avatar();
+    you.clear_destination();
+    ui2::aim::reset_session();
+
+    const bool was_open = cata_imgui::is_open();
+    ui2::shell::close_all();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    ui2::shell::open_standalone( ui2::shell::panel::aim );
+    REQUIRE( ui2::aim::is_open() );
+    REQUIRE( cata_imgui::is_open() );
+
+    // Headless tests have no terrain window. A dead avatar makes the SELECT
+    // branch bail out before mapping coordinates, but only after the world
+    // action counter has already counted the action: a clean observable.
+    you.set_all_parts_hp_cur( 0 );
+    REQUIRE( you.is_dead_state() );
+
+    auto wake = input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse );
+    wake.synthetic = true;
+    const int before = g->get_user_action_counter();
+    inp_mngr.queue_input_event( wake );
+    game_action_input_probe::handle_action( *g );
+    CHECK( g->get_user_action_counter() == before );
+
+    // Control: the same mouse event after the panel closes is a real world
+    // action and increments the counter.
+    ui2::shell::close_all();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    const int before_real = g->get_user_action_counter();
+    inp_mngr.queue_input_event(
+        input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse ) );
+    game_action_input_probe::handle_action( *g );
+    CHECK( g->get_user_action_counter() == before_real + 1 );
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() != was_open ) {
+        cata_imgui::toggle();
+    }
 }
 
 // ---------------------------------------------------------------------------

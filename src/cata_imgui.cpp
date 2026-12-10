@@ -1074,6 +1074,17 @@ auto want_capture_mouse() -> bool
     return true;
 }
 
+auto world_mouse_allowed( const world_mouse_route &route ) -> bool
+{
+    // A wake event exists only to end the blocking input wait for a queued UI
+    // request. It carries no player intent, so no panel state can make it a
+    // world click (this used to arrive as SELECT and could start an auto-move).
+    if( route.synthetic ) {
+        return false;
+    }
+    return !( route.overlay_open && route.overlay_owns_mouse );
+}
+
 void set_mouse_passthrough( bool enabled )
 {
     g_mouse_passthrough = enabled;

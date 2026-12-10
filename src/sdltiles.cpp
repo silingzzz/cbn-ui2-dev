@@ -3817,12 +3817,21 @@ static void CheckMessages()
         refresh_display();
     }
     // An overlay button queued a game action (e.g. item "use"). Wake the game
-    // input loop with one synthetic click; game::handle_action consumes the
-    // request before looking at that click, so it cannot move or select.
+    // input loop with one synthetic click. It is flagged as synthetic: the
+    // overlay can queue a request *during* the input wait, after handle_action
+    // already drained deferred requests, so that guard is what keeps this wake
+    // token from being parsed as a world SELECT / auto-move. The request itself
+    // runs at the top of the next handle_action.
     if( ( ui2::has_pending_deferred_action() ||
           ( ui2::world::is_open() && get_avatar().has_destination() ) ) &&
         last_input.type == input_event_t::error ) {
         last_input = input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse );
+        // Mark the provenance: this is a wake token, not a click. The world
+        // action path drops it instead of parsing SELECT / auto-move.
+        last_input.synthetic = true;
+        // Diagnostic only (no-op unless CBN_IMGUI_TRACE is set): count the wake
+        // token once the provenance flag is set, so the log can tell it apart
+        // from a player click.
         cata_imgui::trace_synth_click();
     }
     if( quit ) {
@@ -4163,6 +4172,15 @@ input_event input_manager::get_input_event()
 {
     ZoneScopedN( "sdl_input_get_input_event" );
     previously_pressed_key = 0;
+
+    if( !queued_input_events.empty() ) {
+        last_input = queued_input_events.front();
+        queued_input_events.erase( queued_input_events.begin() );
+        if( last_input.type == input_event_t::keyboard ) {
+            previously_pressed_key = last_input.get_first_input();
+        }
+        return last_input;
+    }
 
     // standards note: getch is sometimes required to call refresh
     // see, e.g., http://linux.die.net/man/3/getch
