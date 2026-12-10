@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <SDL3/SDL.h>
 
 #include "aim_action.h"
@@ -72,6 +73,9 @@ ui2::aim::aim_hotkey_event g_last_hotkey;
 // Set by the test hook and consumed by the toolbar, which focuses the search
 // box before submitting it so a test types through the real InputText.
 bool g_focus_search_pending = false;
+// Set by the test hook and consumed inside the next frame: drops the search
+// box's active id so the same key can reach the row handler.
+bool g_clear_search_focus_pending = false;
 // Footer rectangle recorded by the last drawn frame. The status line is the only
 // place conflict/selection-loss messages reach the player, so a frame test can
 // assert it is really inside the window instead of trusting the layout order.
@@ -1240,6 +1244,7 @@ void reset_session()
     g_status_geometry = {};
     g_last_hotkey = ui2::aim::aim_hotkey_event{};
     g_focus_search_pending = false;
+    g_clear_search_focus_pending = false;
 }
 
 void select_row( const aim_snapshot &snap, int index )
@@ -1571,6 +1576,11 @@ void focus_search_for_test()
     g_focus_search_pending = true;
 }
 
+void clear_search_focus_for_test()
+{
+    g_clear_search_focus_pending = true;
+}
+
 auto search_keyword() -> std::string
 {
     return g_search;
@@ -1640,6 +1650,12 @@ void draw()
         discard_pending_clicks();
         ImGui::End();
         return;
+    }
+
+    if( g_clear_search_focus_pending ) {
+        // Test hook: run inside the frame, where the active id can be dropped.
+        ImGui::ClearActiveID();
+        g_clear_search_focus_pending = false;
     }
 
     // ---- toolbar

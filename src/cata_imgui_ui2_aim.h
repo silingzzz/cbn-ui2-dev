@@ -71,6 +71,9 @@ auto last_hotkey_event() -> aim_hotkey_event;
 /// Test hook: the next draw focuses the search box, so a test can type into it
 /// the way a player does instead of writing the buffer directly.
 void focus_search_for_test();
+/// Test hook: the next draw drops the active widget (the search box), so a test
+/// can compare "typing into the box" with "the same key on the selected row".
+void clear_search_focus_for_test();
 auto search_keyword() -> std::string;
 
 /// PR-2A AIM-2: real backpack view plus a one-item move command.

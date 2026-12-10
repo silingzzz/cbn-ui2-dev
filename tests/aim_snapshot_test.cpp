@@ -2896,8 +2896,8 @@ TEST_CASE( "aim hotkey letters stay in the focused search box and do not fire", 
     CHECK_FALSE( ui2::aim::aim_hotkey_allowed( true, true, true, true, false ) );
 
     // Control: drop the text focus and the same key reaches the selected row.
+    ui2::aim::clear_search_focus_for_test();
     ImGui::NewFrame();
-    ImGui::ClearActiveID();
     ui2::aim::draw();
     ImGui::EndFrame();
 
