@@ -1558,16 +1558,12 @@ auto aim_row_hotkey_key( row_hotkey hotkey ) -> int
         return fallback;
     }
     // The panel sits over gameplay, so the player's DEFAULTMODE binding is the
-    // one that should follow them here. get_input_for_action falls back to the
-    // default context on its own and returns an empty list when unbound.
+    // one that should follow them here. keys_bound_to queries this context's
+    // category (falling back to the default context) and lists single keyboard
+    // keys; anything this panel cannot poll keeps the built-in default.
     input_context ctxt( "DEFAULTMODE" );
-    for( const input_event &event :
-         inp_mngr.get_input_for_action( action_id, ctxt.get_category() ) ) {
-        if( event.type != input_event_t::keyboard || !event.modifiers.empty() ||
-            event.sequence.size() != 1 ) {
-            continue;
-        }
-        const int mapped = aim_game_key_to_imgui_key( event.sequence.front() );
+    for( const char bound_key : ctxt.keys_bound_to( action_id, false ) ) {
+        const int mapped = aim_game_key_to_imgui_key( static_cast<unsigned char>( bound_key ) );
         if( mapped != ImGuiKey_None ) {
             return mapped;
         }
