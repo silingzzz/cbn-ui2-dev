@@ -2767,6 +2767,48 @@ auto aim_row_index_of( const aim_snapshot &snap, const std::string &type_id ) ->
     return -1;
 }
 
+/// Throwaway ImGui context for tests that must run the real panel. There is no
+/// renderer backend here, so the font atlas is built by hand: NewFrame would
+/// otherwise dereference a null font. The context is destroyed and the caller's
+/// context restored in the destructor, so a failing REQUIRE or a fatal signal
+/// cannot leave the run pointed at a half-built context.
+struct aim_imgui_test_context {
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *context = ImGui::CreateContext();
+    unsigned char *font_pixels = nullptr;
+
+    aim_imgui_test_context() {
+        if( context == nullptr ) {
+            return;
+        }
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2( 1280.0f, 800.0f );
+        io.DeltaTime = 1.0f / 60.0f;
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        int atlas_width = 0;
+        int atlas_height = 0;
+        io.Fonts->GetTexDataAsRGBA32( &font_pixels, &atlas_width, &atlas_height );
+        io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    }
+
+    ~aim_imgui_test_context() {
+        if( context != nullptr ) {
+            ImGui::DestroyContext( context );
+        }
+        if( previous != nullptr ) {
+            ImGui::SetCurrentContext( previous );
+        }
+    }
+
+    aim_imgui_test_context( const aim_imgui_test_context & ) = delete;
+    auto operator=( const aim_imgui_test_context & ) -> aim_imgui_test_context & = delete;
+
+    auto valid() const -> bool {
+        return context != nullptr && font_pixels != nullptr;
+    }
+};
+
 } // namespace
 
 TEST_CASE( "aim row hotkeys map E W T C D and Enter to one action each", "[aim][ui]" )
@@ -2980,6 +3022,63 @@ TEST_CASE( "aim hotkey refusal reports the button reason and keeps the item",
     CHECK( hint.find( "D 丢下" ) != std::string::npos );
     CHECK( count_avatar_items( you, "bottle_plastic" ) == 1 );
 
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim drop confirmation cancel restores the selected row status", "[aim][ui]" )
+{
+    // r15: select a row, press D, then Escape. The modal closed but the footer
+    // kept "请确认丢下 …", so the status line described a decision the player
+    // had already dismissed instead of the selected row's hint.
+    // ImGui::IsPopupOpen( "确认丢弃##aim" ) seeds the popup id from the current
+    // window and dereferences GImGui->CurrentWindow, which is null outside a
+    // frame. The test therefore asks whether any popup is open: only this modal
+    // is ever submitted here, and the status text below names the drop prompt.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "bottle_plastic", "empty_bottle" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "bottle_plastic" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+
+    REQUIRE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::drop ) );
+    CHECK( ui2::aim::status_text().find( "请确认丢下" ) != std::string::npos );
+
+    // Frame 1 opens the confirmation; the prompt owns the status line.
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    const bool opened = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                            ImGuiPopupFlags_AnyPopupLevel );
+    ImGui::EndFrame();
+    REQUIRE( opened );
+    CHECK( ui2::aim::status_text().find( "请确认丢下" ) != std::string::npos );
+
+    // Escape cancels through the same branch as the cancel button.
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    const bool still_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                ImGuiPopupFlags_AnyPopupLevel );
+    ImGui::EndFrame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+
+    CHECK_FALSE( still_open );
+    CHECK( ui2::aim::selected_index() == idx );
+    CHECK( ui2::aim::status_text() == "已选中" );
+    CHECK( ui2::aim::status_text().find( "请确认丢下" ) == std::string::npos );
+    // Nothing was dropped: the row still offers the same direct keys.
+    const std::string hint = ui2::aim::hotkey_hint( build_aim_snapshot( you ) );
+    CHECK( hint.find( "D 丢下" ) != std::string::npos );
+    CHECK( count_avatar_items( you, "bottle_plastic" ) == 1 );
+
+    ui2::aim::set_open( false );
     ui2::aim::reset_session();
 }
 
