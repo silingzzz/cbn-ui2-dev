@@ -359,6 +359,28 @@ void apply_anchor_result( aim_anchor_result anchored )
     g_status = "物品已变化：选择已清除";
 }
 
+/// True when `target` is still one of the character's items. An action may
+/// consume the instance away (eating the last charge), so the call site only
+/// compares the pointer and never dereferences a possibly dangling one to take
+/// its post-action fingerprint. `inv.restack` reorders the stacks in place, so a
+/// surviving instance keeps the same address.
+auto item_still_carried( Character &who, const item *target ) -> bool
+{
+    const location_inventory &inv = who.get_inv();
+    for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
+        const std::vector<item *> &stack = inv.const_stack( i );
+        if( std::ranges::find( stack, target ) != stack.end() ) {
+            return true;
+        }
+    }
+    const std::vector<item *> &worn = who.worn.as_vector();
+    if( std::ranges::find( worn, target ) != worn.end() ) {
+        return true;
+    }
+    const std::vector<item *> wielded = who.wielded_items();
+    return std::ranges::find( wielded, target ) != wielded.end();
+}
+
 /// Re-point the panel selection after a successful action. `selection` is the
 /// acted row's anchor captured before the action and `mutations` is what the
 /// action did to its members (the call site held the live instance, so it
@@ -798,8 +820,22 @@ void apply_pending_action()
                     break;
             }
             if( action_completed && !acted_anchor.key.empty() ) {
-                keep_selection_after_action(
-                    acted_anchor, member_mutations_after( pending.kind, acted_identity ) );
+                std::vector<aim_member_mutation> mutations =
+                    member_mutations_after( pending.kind, acted_identity );
+                // `use`/`eat` consume by rewriting the instance in place (one
+                // charge off `target`, or one charge inside its container), and
+                // the following restack re-sorts the whole inventory. Record the
+                // instance's identity as it is now, so the anchor can name its
+                // row even when the slot moved or the stack was split in two.
+                // Eating the last charge deletes the instance: the pointer is
+                // then dangling, so only an item still in the inventory may be
+                // fingerprinted, and the mutation stays a bare `changed`.
+                if( !mutations.empty() &&
+                    mutations.front().change == aim_member_change::changed &&
+                    item_still_carried( you, it ) ) {
+                    mutations.front().result_identity = aim_item_fingerprint( *it );
+                }
+                keep_selection_after_action( acted_anchor, mutations );
             }
             break;
         }

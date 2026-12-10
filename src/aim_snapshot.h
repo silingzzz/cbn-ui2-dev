@@ -158,6 +158,17 @@ enum class aim_member_change : std::uint8_t {
 struct aim_member_mutation {
     /// Full `aim_item_fingerprint` taken before the action.
     std::string identity;
+    /// Full `aim_item_fingerprint` taken after the action, when the instance is
+    /// still carried and only its charge/contents/rot state changed. Empty when
+    /// the instance left (whole-item consumption, drop, container transfer), so
+    /// it can never claim a row the action really removed.
+    ///
+    /// This is the one piece of evidence restack cannot invalidate: eating or
+    /// drinking rewrites the instance in place, then `inv.restack` re-sorts the
+    /// whole inventory and may even split the stack into two rows. The slot key
+    /// then names another row and the recorded member multiset no longer finds
+    /// the split one, but the changed instance's new fingerprint still names it.
+    std::string result_identity;
     aim_member_change change = aim_member_change::removed;
     /// Row source the instance moved to; only read for `moved`.
     aim_row_source destination = aim_row_source::backpack;
@@ -210,10 +221,14 @@ struct aim_anchor_result {
 /// never has to re-identify a live row by fingerprint plus slot. With
 /// mutations the stack keeps its selection as long as it still holds the
 /// members the action left behind; a row whose members are gone never adopts it,
-/// even when another stack of the same type slid into the freed slot. Both the
-/// `removed` and the `changed` member branches additionally require the recorded
-/// collision count to be unchanged (`changed` keeps the reduced shape, so shape
-/// alone cannot name the stack), which is what stops eating or using the whole
+/// even when another stack of the same type slid into the freed slot. A
+/// `changed` member that also carries its post-action fingerprint names its own
+/// row directly: eating or drinking rewrites the instance in place and the
+/// following restack may move the slot and split the stack, but the row whose
+/// front now has that fingerprint is still the selected stack, so it wins over
+/// the slot key and over the collision count. The `removed` branch, and a
+/// `changed` branch without that fingerprint, additionally require the recorded
+/// collision count to be unchanged, which is what stops eating or using the whole
 /// selected item from handing the selection to a colliding row.
 ///
 /// Known limitation (stage 2+): a replacement that happens outside this panel

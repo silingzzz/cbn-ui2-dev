@@ -2409,6 +2409,93 @@ TEST_CASE( "aim container action refuses a colliding row sliding into the slot",
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a colliding row",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 200 );
+
+    // Two plastic bottles with the same birthday: the reduced selection
+    // fingerprint drops contents, so they collide. Their contents differ (one
+    // water charge vs two), so they are two stacks and the full fingerprints
+    // still tell them apart.
+    auto less_item = item::spawn( "bottle_plastic" );
+    less_item->set_birthday( calendar::turn );
+    less_item->put_in( item::spawn( "water", calendar::start_of_cataclysm, 1 ) );
+    item *less = &you.i_add( std::move( less_item ) );
+    auto more_item = item::spawn( "bottle_plastic" );
+    more_item->set_birthday( calendar::turn );
+    more_item->put_in( item::spawn( "water", calendar::start_of_cataclysm, 2 ) );
+    item *more = &you.i_add( std::move( more_item ) );
+    REQUIRE( less != nullptr );
+    REQUIRE( more != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const std::optional<aim_row> less_row = row_for_pointer( you, snap, less );
+    const std::optional<aim_row> more_row = row_for_pointer( you, snap, more );
+    REQUIRE( less_row );
+    REQUIRE( more_row );
+    REQUIRE( less_row->selection_fingerprint == more_row->selection_fingerprint );
+    REQUIRE( less_row->identity.fingerprint != more_row->identity.fingerprint );
+
+    const aim_carried_selection selection = aim_carried_selection_from( you, snap, *less_row );
+    CHECK( selection.member_rows == 2 );
+    int less_index = -1;
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        if( aim_row_item( you, snap.rows[i] ) == less ) {
+            less_index = static_cast<int>( i );
+        }
+    }
+    REQUIRE( less_index >= 0 );
+    ui2::aim::select_row( snap, less_index );
+    const std::string key_before = ui2::aim::selected_key();
+    REQUIRE( key_before == aim_row_key( *less_row ) );
+
+    // Drink the one-charge bottle empty. Every restack re-sorts the whole
+    // inventory, and an empty bottle is a container-category row: it sorts
+    // behind the food-category water row, so the other bottle slides into the
+    // freed slot and the selected row's key changes.
+    REQUIRE( ui2::aim::queue_row_action( *less_row, ui2::aim::row_action::use ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    REQUIRE( less->contents.empty() );
+    REQUIRE_FALSE( more->contents.empty() );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 2 );
+    const std::optional<aim_row> after_less = row_for_pointer( you, after, less );
+    const std::optional<aim_row> after_more = row_for_pointer( you, after, more );
+    REQUIRE( after_less );
+    REQUIRE( after_more );
+    // The slot really moved: the old key now names the other bottle, which is
+    // exactly why a slot-only anchor lost the selected row.
+    CHECK( key_before != aim_row_key( *after_less ) );
+    CHECK( key_before == aim_row_key( *after_more ) );
+
+    // The post-action fingerprint names the emptied bottle, so the anchor keeps
+    // it even though the collider took the freed slot and the row count changed.
+    const aim_anchor_result anchored = aim_anchor_selection(
+                                           you, after,
+                                           { .selection = selection,
+                                             .mutations = { { .identity = selection.member_identities.front(),
+                                                              .result_identity = aim_item_fingerprint( *less ),
+                                                              .change = aim_member_change::changed } } } );
+    CHECK( anchored.status == aim_anchor_status::migrated );
+    CHECK( anchored.row >= 0 );
+
+    // The panel ran the same anchor while applying the action.
+    CHECK( ui2::aim::selected_index() >= 0 );
+    CHECK( ui2::aim::selected_key() == aim_row_key( *after_less ) );
+    CHECK( ui2::aim::selected_key() != aim_row_key( *after_more ) );
+    CHECK( ui2::aim::status_text().find( "已清除" ) == std::string::npos );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim whole-item consumption with a colliding row clears instead of reselecting",
            "[aim][ui][gear]" )
 {
