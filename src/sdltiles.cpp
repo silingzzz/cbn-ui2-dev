@@ -3818,6 +3818,9 @@ static void CheckMessages()
           ( ui2::world::is_open() && get_avatar().has_destination() ) ) &&
         last_input.type == input_event_t::error ) {
         last_input = input_event( MOUSE_BUTTON_LEFT, input_event_t::mouse );
+        // Mark the provenance: this is a wake token, not a click. The world
+        // action path drops it instead of parsing SELECT / auto-move.
+        last_input.synthetic = true;
     }
     if( quit ) {
         exit_handler( 0 );

@@ -63,6 +63,22 @@ auto take_redraw_request() -> bool;
 /// call before init and after shutdown.
 auto want_capture_mouse() -> bool;
 
+/// Facts that decide whether a mouse event belongs to the world or to the
+/// overlay. `synthetic` marks the wake event the platform layer fabricates
+/// when a queued UI request has to end a blocking input wait; that event is
+/// never a player click.
+struct world_mouse_route {
+    bool synthetic = false;
+    bool overlay_open = false;
+    bool overlay_owns_mouse = false;
+};
+
+/// True when a mouse event may drive a world action or hit test. A synthetic
+/// wake event is always rejected; a real click is rejected while the overlay
+/// keeps the pointer. Reusing the same `want_capture_mouse()` ownership rule
+/// as the SDL event router keeps the two layers from disagreeing.
+auto world_mouse_allowed( const world_mouse_route &route ) -> bool;
+
 /// World inspect is the one intentional non-modal mode: the map keeps mouse
 /// input while the platform shell stays visible. Outside that mode the overlay
 /// remains fully modal. Set by ui2::world::set_open().

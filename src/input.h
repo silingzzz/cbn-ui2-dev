@@ -127,6 +127,11 @@ struct input_event {
     std::string edit;
     bool edit_refresh;
 
+    /// True when the platform layer fabricated this event to wake the game loop
+    /// for a queued UI request (e.g. a focused button's deferred action). It was
+    /// never produced by the player, so the world action path must ignore it.
+    bool synthetic = false;
+
 #if defined(__ANDROID__)
     // Used exclusively by the quick shortcuts to determine how stale a shortcut is
     int shortcut_last_used_action_counter;
@@ -160,6 +165,7 @@ struct input_event {
         sequence = other.sequence;
         mouse_pos = other.mouse_pos;
         text = other.text;
+        synthetic = other.synthetic;
         shortcut_last_used_action_counter = other.shortcut_last_used_action_counter;
         return *this;
     }
