@@ -2421,15 +2421,15 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
 
     // Two plastic bottles with the same birthday: the reduced selection
     // fingerprint drops contents, so they collide. Their contents differ (one
-    // water charge vs two), so they are two stacks and the full fingerprints
-    // still tell them apart.
+    // clean-water charge vs two), so they are two stacks and the full
+    // fingerprints still tell them apart.
     auto less_item = item::spawn( "bottle_plastic" );
     less_item->set_birthday( calendar::turn );
-    less_item->put_in( item::spawn( "water", calendar::start_of_cataclysm, 1 ) );
+    less_item->put_in( item::spawn( "water_clean", calendar::start_of_cataclysm, 1 ) );
     item *less = &you.i_add( std::move( less_item ) );
     auto more_item = item::spawn( "bottle_plastic" );
     more_item->set_birthday( calendar::turn );
-    more_item->put_in( item::spawn( "water", calendar::start_of_cataclysm, 2 ) );
+    more_item->put_in( item::spawn( "water_clean", calendar::start_of_cataclysm, 2 ) );
     item *more = &you.i_add( std::move( more_item ) );
     REQUIRE( less != nullptr );
     REQUIRE( more != nullptr );
@@ -2458,7 +2458,7 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
 
     // Drink the one-charge bottle empty. Every restack re-sorts the whole
     // inventory, and an empty bottle is a container-category row: it sorts
-    // behind the food-category water row, so the other bottle slides into the
+    // behind the food-category drink row, so the other bottle slides into the
     // freed slot and the selected row's key changes.
     REQUIRE( ui2::aim::queue_row_action( *less_row, ui2::aim::row_action::use ) );
     REQUIRE( ui2::aim::take_deferred_action() );
