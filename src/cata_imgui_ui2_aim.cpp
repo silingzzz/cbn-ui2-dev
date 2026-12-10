@@ -1559,10 +1559,12 @@ auto aim_row_hotkey_key( row_hotkey hotkey ) -> int
     }
     // The panel sits over gameplay, so the player's DEFAULTMODE binding is the
     // one that should follow them here. keys_bound_to queries this context's
-    // category (falling back to the default context) and lists single keyboard
-    // keys; anything this panel cannot poll keeps the built-in default.
+    // category (falling back to the default context) and restricts the result
+    // to printable single keys: a named key (NPAGE/PPAGE/DELETE/END/BTAB) would
+    // be truncated to a char and polled as the wrong letter, so it is left out
+    // and the built-in default is used instead.
     input_context ctxt( "DEFAULTMODE" );
-    for( const char bound_key : ctxt.keys_bound_to( action_id, false ) ) {
+    for( const char bound_key : ctxt.keys_bound_to( action_id, true ) ) {
         const int mapped = aim_game_key_to_imgui_key( static_cast<unsigned char>( bound_key ) );
         if( mapped != ImGuiKey_None ) {
             return mapped;
