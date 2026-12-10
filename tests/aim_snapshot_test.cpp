@@ -1421,6 +1421,58 @@ TEST_CASE( "aimrect check reads a real Selectable and rejects a one pixel drift"
     CHECK_FALSE( aim_row_block_ok( hit_down ) );
 }
 
+TEST_CASE( "aim footer status stays inside a 560 px panel", "[aim][ui]" )
+{
+    // Draw the real panel once in a throwaway ImGui context. The window's
+    // first-use size is 900x560, so this is the r14 frame: the two list children
+    // used to consume the whole content region and the footer status line was
+    // laid out below the clip rect, hiding conflict and selection-loss messages.
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *ctx = ImGui::CreateContext();
+    REQUIRE( ctx != nullptr );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1280.0f, 800.0f );
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    unsigned char *pixels = nullptr;
+    int atlas_w = 0;
+    int atlas_h = 0;
+    io.Fonts->GetTexDataAsRGBA32( &pixels, &atlas_w, &atlas_h );
+    io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    REQUIRE( pixels != nullptr );
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    const ui2::aim::aim_status_geometry status = ui2::aim::status_geometry();
+    ImGui::EndFrame();
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+    ImGui::DestroyContext( ctx );
+    if( previous != nullptr ) {
+        ImGui::SetCurrentContext( previous );
+    }
+
+    REQUIRE( status.valid );
+    // SetNextWindowSize(FirstUseEver) makes the panel exactly 560 px tall.
+    CHECK( status.panel.y1 - status.panel.y0 == Approx( 560.0f ).margin( 1.0f ) );
+    // The status text must have a real line and intersect the panel, not sit
+    // below its bottom edge. Being inside the content clip rect is what the
+    // player actually sees; the item rect alone survives clipping.
+    REQUIRE_FALSE( aim_rect_is_empty( status.text ) );
+    CHECK( status.text.y0 < status.panel.y1 );
+    CHECK( status.text.y1 > status.panel.y0 );
+    CHECK( status.text.y0 >= status.clip.y0 );
+    CHECK( status.text.y1 <= status.clip.y1 );
+    CHECK( status.text.x0 >= status.clip.x0 );
+    CHECK( status.text.x1 <= status.clip.x1 );
+}
+
 TEST_CASE( "aim click buffer is emptied in every frame", "[aim][ui]" )
 {
     std::vector<aim_mouse_click> pending;

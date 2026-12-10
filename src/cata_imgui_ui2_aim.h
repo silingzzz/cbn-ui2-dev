@@ -48,6 +48,19 @@ auto queue_container_action( const aim_row &row, const ui2::gear::container_key 
 /// Last player-facing status line (queue result, refusal reason, completion).
 auto status_text() -> std::string;
 
+/// Screen-space rectangles recorded by the last drawn frame for the footer
+/// status line. `panel` is the whole AIM window, `clip` is the window's content
+/// clip rectangle and `text` is the status text's own item rect. Test telemetry:
+/// the footer used to be laid out below a fill-height child and the 560 px
+/// panel clipped it, so a regression can assert the text is really inside both.
+struct aim_status_geometry {
+    bool valid = false;
+    aim_rect panel;
+    aim_rect clip;
+    aim_rect text;
+};
+auto status_geometry() -> aim_status_geometry;
+
 /// Stable row key of the current selection, empty when nothing is selected.
 /// Test/telemetry hook: lets a regression assert that an inline action kept
 /// the same instance selected instead of falling back to the old key.

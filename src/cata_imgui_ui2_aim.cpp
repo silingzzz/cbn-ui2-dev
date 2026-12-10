@@ -66,6 +66,10 @@ int g_ground_target = 0;   // index into aim_move_targets()
 int g_selected_ground = -1;
 bool g_pickup_pending = false;
 std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
+// Footer rectangle recorded by the last drawn frame. The status line is the only
+// place conflict/selection-loss messages reach the player, so a frame test can
+// assert it is really inside the window instead of trusting the layout order.
+ui2::aim::aim_status_geometry g_status_geometry;
 std::vector<std::string> g_checked_keys;
 bool g_scroll_to_selected = false;
 // Navigation captured at the SDL event layer, applied by draw() against the
@@ -1149,6 +1153,11 @@ auto status_text() -> std::string
     return g_status;
 }
 
+auto status_geometry() -> aim_status_geometry
+{
+    return g_status_geometry;
+}
+
 auto selected_key() -> std::string
 {
     return g_selected_key;
@@ -1222,6 +1231,7 @@ void reset_session()
         cata_imgui::end_legacy_popup();
     }
     g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
+    g_status_geometry = {};
 }
 
 void select_row( const aim_snapshot &snap, int index )
@@ -1840,9 +1850,18 @@ void draw()
     };
 
     const float list_width = 520.0f;
+    // Reserve the footer before the two fill-height children. A child with
+    // height 0 consumes the whole remaining content region, so the status line
+    // drawn after EndChild landed below the window's clip rect: at 560 px the
+    // "冲突/已消失" messages were invisible. The reserve is measured from the
+    // same style the footer uses (Separator + one text line + their spacing).
+    const auto &footer_style = ImGui::GetStyle();
+    const float footer_height = ImGui::GetTextLineHeight() +
+                                footer_style.ItemSpacing.y * 3.0f + 1.0f;
+    const float content_height = -footer_height;
     // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
     // and reach the rows instead of stopping at the child window boundary.
-    if( ImGui::BeginChild( "aim_list", ImVec2( list_width, 0.0f ),
+    if( ImGui::BeginChild( "aim_list", ImVec2( list_width, content_height ),
                            ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened ) ) {
         if( ImGui::Button( "把地面物品拖到这里放入背包（或点击拾取选中）",
                            ImVec2( -1.0f, 30.0f ) ) ) {
@@ -2366,7 +2385,7 @@ void draw()
     ImGui::EndChild();
 
     ImGui::SameLine();
-    if( ImGui::BeginChild( "aim_right_panel", ImVec2( 0.0f, 0.0f ), true ) ) {
+    if( ImGui::BeginChild( "aim_right_panel", ImVec2( 0.0f, content_height ), true ) ) {
         const float inner_height = ImGui::GetContentRegionAvail().y;
         if( ImGui::BeginChild( "aim_detail_scroll", ImVec2( 0.0f, std::max( 120.0f, inner_height - 292.0f ) ),
                                false ) ) {
@@ -2663,6 +2682,23 @@ void draw()
 
     ImGui::Separator();
     ImGui::TextDisabled( "%s", g_status.c_str() );
+    {
+        const ImVec2 text_min = ImGui::GetItemRectMin();
+        const ImVec2 text_max = ImGui::GetItemRectMax();
+        const ImVec2 panel_min = ImGui::GetWindowPos();
+        const ImVec2 panel_size = ImGui::GetWindowSize();
+        const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
+        const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
+        g_status_geometry = {
+            .valid = true,
+            .panel = { .x0 = panel_min.x, .y0 = panel_min.y,
+                       .x1 = panel_min.x + panel_size.x, .y1 = panel_min.y + panel_size.y },
+            .clip = { .x0 = clip_min.x, .y0 = clip_min.y,
+                      .x1 = clip_max.x, .y1 = clip_max.y },
+            .text = { .x0 = text_min.x, .y0 = text_min.y,
+                      .x1 = text_max.x, .y1 = text_max.y },
+        };
+    }
     ImGui::SameLine();
     ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品仍走旧 AIM）" );
 
