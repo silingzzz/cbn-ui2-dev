@@ -66,6 +66,12 @@ int g_ground_target = 0;   // index into aim_move_targets()
 int g_selected_ground = -1;
 bool g_pickup_pending = false;
 std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
+// Last direct hotkey a frame applied, refusal included. Test telemetry: a
+// regression can assert which action a key resolved to without running it.
+ui2::aim::aim_hotkey_event g_last_hotkey;
+// Set by the test hook and consumed by the toolbar, which focuses the search
+// box before submitting it so a test types through the real InputText.
+bool g_focus_search_pending = false;
 // Footer rectangle recorded by the last drawn frame. The status line is the only
 // place conflict/selection-loss messages reach the player, so a frame test can
 // assert it is really inside the window instead of trusting the layout order.
@@ -1232,6 +1238,8 @@ void reset_session()
     }
     g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
     g_status_geometry = {};
+    g_last_hotkey = ui2::aim::aim_hotkey_event{};
+    g_focus_search_pending = false;
 }
 
 void select_row( const aim_snapshot &snap, int index )
@@ -1279,6 +1287,293 @@ void revalidate_selection( const aim_snapshot &snap )
 auto selected_index() -> int
 {
     return g_selected;
+}
+
+namespace
+{
+
+/// Availability and refusal text for every direct row action. The inline strip,
+/// the footer hotkey hint and a hotkey press all read this one record, so a key
+/// can never offer an action the button calls disabled (or the other way round).
+struct aim_row_actions {
+    bool use = false;
+    bool eat = false;
+    bool wear = false;
+    bool takeoff = false;
+    bool drop = false;
+    bool container = false;
+    std::string use_reason;
+    std::string eat_reason;
+    std::string wear_reason;
+    std::string takeoff_reason;
+    std::string drop_reason;
+    std::string container_reason;
+};
+
+/// `busy` is the pending/activity gate the strip applies to every action that
+/// starts a new activity; drop only opens a confirmation and stays available.
+auto aim_row_action_offers( avatar &you, const aim_row &row, const item &it,
+                            bool busy ) -> aim_row_actions
+{
+    aim_row_actions actions;
+    const bool idle_ok = !busy;
+    const auto busy_reason = [busy]( bool enabled, const std::string &reason ) -> std::string {
+        return enabled && busy ? "活动进行中，完成后再操作" : reason;
+    };
+
+    const bool can_use = examine_item_menu::rate_action_use( you, it ) !=
+                         examine_item_menu::hint_rating::cant;
+    actions.use = can_use && idle_ok;
+    actions.use_reason = busy_reason( can_use, "没有可用动作" );
+
+    const bool can_eat = examine_item_menu::rate_action_eat( you, it ) !=
+                         examine_item_menu::hint_rating::cant;
+    actions.eat = can_eat && idle_ok;
+    actions.eat_reason = busy_reason( can_eat, "不可食用或现在不能吃" );
+
+    bool can_wear = row.source == aim_row_source::backpack && it.is_armor();
+    if( row.source != aim_row_source::backpack ) {
+        actions.wear_reason = "需在背包中（先脱下/收起）";
+    } else if( !it.is_armor() ) {
+        actions.wear_reason = "不是可穿戴物品";
+    } else {
+        const auto check = you.can_wear( it );
+        can_wear = check.success();
+        if( !can_wear ) {
+            actions.wear_reason = check.c_str();
+        }
+    }
+    actions.wear = can_wear && idle_ok;
+    actions.wear_reason = busy_reason( can_wear, actions.wear_reason );
+
+    bool can_takeoff = row.source == aim_row_source::worn;
+    if( !can_takeoff ) {
+        actions.takeoff_reason = "未穿戴";
+    } else {
+        const auto check = you.can_takeoff( it );
+        can_takeoff = check.success();
+        if( !can_takeoff ) {
+            actions.takeoff_reason = check.c_str();
+        }
+    }
+    actions.takeoff = can_takeoff && idle_ok;
+    actions.takeoff_reason = busy_reason( can_takeoff, actions.takeoff_reason );
+
+    bool can_drop = true;
+    if( row.source == aim_row_source::worn ) {
+        const auto check = you.can_takeoff( it );
+        can_drop = check.success();
+        if( !can_drop ) {
+            actions.drop_reason = check.c_str();
+        }
+    } else if( row.source == aim_row_source::wielded ) {
+        const auto check = you.can_unwield( it );
+        can_drop = check.success();
+        if( !can_drop ) {
+            actions.drop_reason = check.c_str();
+        }
+    }
+    actions.drop = can_drop;
+
+    bool can_container = row.source == aim_row_source::backpack;
+    if( !can_container ) {
+        actions.container_reason = "需在背包中（先脱下/收起）";
+    } else {
+        const bool has_target = std::ranges::any_of(
+        ui2::gear::container_targets( you ), [&it]( const ui2::gear::container_target &target ) {
+            return target.ptr != nullptr && target.ptr != &it;
+        } );
+        if( !has_target ) {
+            can_container = false;
+            actions.container_reason = "没有可用容器";
+        }
+    }
+    actions.container = can_container && idle_ok;
+    actions.container_reason = busy_reason( can_container, actions.container_reason );
+    return actions;
+}
+
+auto row_hotkey_enabled( const aim_row_actions &actions, row_hotkey hotkey ) -> bool
+{
+    switch( hotkey ) {
+        case row_hotkey::use:
+            return actions.use;
+        case row_hotkey::eat:
+            return actions.eat;
+        case row_hotkey::wear:
+            return actions.wear;
+        case row_hotkey::takeoff:
+            return actions.takeoff;
+        case row_hotkey::drop:
+            return actions.drop;
+        case row_hotkey::container:
+            return actions.container;
+        case row_hotkey::none:
+            break;
+    }
+    return false;
+}
+
+auto row_hotkey_reason( const aim_row_actions &actions, row_hotkey hotkey ) -> std::string
+{
+    switch( hotkey ) {
+        case row_hotkey::use:
+            return actions.use_reason;
+        case row_hotkey::eat:
+            return actions.eat_reason;
+        case row_hotkey::wear:
+            return actions.wear_reason;
+        case row_hotkey::takeoff:
+            return actions.takeoff_reason;
+        case row_hotkey::drop:
+            return actions.drop_reason;
+        case row_hotkey::container:
+            return actions.container_reason;
+        case row_hotkey::none:
+            break;
+    }
+    return {};
+}
+
+auto row_action_for_hotkey( row_hotkey hotkey ) -> row_action
+{
+    switch( hotkey ) {
+        case row_hotkey::use:
+            return row_action::use;
+        case row_hotkey::eat:
+            return row_action::eat;
+        case row_hotkey::wear:
+            return row_action::wear;
+        case row_hotkey::takeoff:
+            return row_action::takeoff;
+        case row_hotkey::drop:
+            return row_action::drop;
+        case row_hotkey::container:
+        case row_hotkey::none:
+            break;
+    }
+    return row_action::use;
+}
+
+} // namespace
+
+auto aim_row_hotkey_for_imgui_key( int imgui_key ) -> row_hotkey
+{
+    // data/raw/keybindings: eat=E, wear=W, take_off=T, container=C, drop=D.
+    switch( static_cast<ImGuiKey>( imgui_key ) ) {
+        case ImGuiKey_E:
+            return row_hotkey::eat;
+        case ImGuiKey_W:
+            return row_hotkey::wear;
+        case ImGuiKey_T:
+            return row_hotkey::takeoff;
+        case ImGuiKey_C:
+            return row_hotkey::container;
+        case ImGuiKey_D:
+            return row_hotkey::drop;
+        case ImGuiKey_Enter:
+        case ImGuiKey_KeypadEnter:
+            return row_hotkey::use;
+        default:
+            return row_hotkey::none;
+    }
+}
+
+auto aim_hotkey_allowed( bool panel_open, bool row_selected, bool any_item_active,
+                         bool text_input_wanted, bool control_down ) -> bool
+{
+    // A focused search box is an active ImGui item and also wants text input;
+    // both checks are kept because a widget can report either one alone.
+    return panel_open && row_selected && !any_item_active && !text_input_wanted &&
+           !control_down;
+}
+
+auto apply_row_hotkey( row_hotkey hotkey ) -> bool
+{
+    g_last_hotkey = aim_hotkey_event{ .hotkey = hotkey };
+    if( hotkey == row_hotkey::none ) {
+        return false;
+    }
+    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
+    if( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ) {
+        return false;
+    }
+    avatar &you = get_avatar();
+    const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+    g_last_hotkey.row_key = row_key( row );
+    const aim_row_resolution resolution = resolve_aim_row( you, row );
+    if( resolution.status != aim_row_resolve_status::ok ) {
+        g_status = resolve_refusal( resolution );
+        return false;
+    }
+    const bool busy = g_pending.kind != pending_kind::none ||
+                      static_cast<bool>( you.activity );
+    const aim_row_actions actions = aim_row_action_offers( you, row, *resolution.live, busy );
+    if( !row_hotkey_enabled( actions, hotkey ) ) {
+        g_status = row_hotkey_reason( actions, hotkey );
+        return false;
+    }
+    if( hotkey == row_hotkey::container ) {
+        g_open_container_popup = true;
+        g_last_hotkey.accepted = true;
+        return true;
+    }
+    if( hotkey == row_hotkey::drop ) {
+        // Same confirmation path as the D key and the drop button.
+        g_last_hotkey.accepted = request_drop( row, *resolution.live, "hotkey_drop" );
+        return g_last_hotkey.accepted;
+    }
+    g_last_hotkey.accepted = queue_row_action( row, row_action_for_hotkey( hotkey ) );
+    return g_last_hotkey.accepted;
+}
+
+auto hotkey_hint() -> std::string
+{
+    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
+    if( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ) {
+        return {};
+    }
+    avatar &you = get_avatar();
+    const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+    const aim_row_resolution resolution = resolve_aim_row( you, row );
+    if( resolution.status != aim_row_resolve_status::ok ) {
+        return {};
+    }
+    const bool busy = g_pending.kind != pending_kind::none ||
+                      static_cast<bool>( you.activity );
+    const aim_row_actions actions = aim_row_action_offers( you, row, *resolution.live, busy );
+    std::string hint;
+    const auto add = [&hint]( bool enabled, const char *text ) {
+        if( !enabled ) {
+            return;
+        }
+        if( !hint.empty() ) {
+            hint += "  ";
+        }
+        hint += text;
+    };
+    add( actions.eat, "E 吃" );
+    add( actions.wear, "W 穿" );
+    add( actions.takeoff, "T 脱" );
+    add( actions.drop, "D 丢下" );
+    add( actions.container, "C 放入容器" );
+    add( actions.use, "Enter 使用" );
+    return hint;
+}
+
+auto last_hotkey_event() -> aim_hotkey_event
+{
+    return g_last_hotkey;
+}
+
+void focus_search_for_test()
+{
+    g_focus_search_pending = true;
+}
+
+auto search_keyword() -> std::string
+{
+    return g_search;
 }
 
 void draw()
@@ -1348,6 +1643,10 @@ void draw()
     }
 
     // ---- toolbar
+    if( g_focus_search_pending ) {
+        ImGui::SetKeyboardFocusHere();
+        g_focus_search_pending = false;
+    }
     ImGui::SetNextItemWidth( 200.0f );
     ImGui::InputTextWithHint( "##search", "搜索名称…", g_search, IM_ARRAYSIZE( g_search ) );
     ImGui::SameLine();
@@ -1686,79 +1985,9 @@ void draw()
     auto draw_action_strip = [&]( const aim_row &row, item &it, std::size_t idx,
     aim_strip_extent &extent ) {
         const std::string action_row_key = row_key( row );
-        const auto use_rating = examine_item_menu::rate_action_use( you, it );
-        const auto eat_rating = examine_item_menu::rate_action_eat( you, it );
-        const bool can_use = use_rating != examine_item_menu::hint_rating::cant;
-        const bool can_eat = eat_rating != examine_item_menu::hint_rating::cant;
-
-        std::string wear_reason;
-        bool can_wear = row.source == aim_row_source::backpack && it.is_armor();
-        if( row.source != aim_row_source::backpack ) {
-            wear_reason = "需在背包中（先脱下/收起）";
-        } else if( !it.is_armor() ) {
-            wear_reason = "不是可穿戴物品";
-        } else {
-            const auto check = you.can_wear( it );
-            can_wear = check.success();
-            if( !can_wear ) {
-                wear_reason = check.c_str();
-            }
-        }
-
-        std::string takeoff_reason;
-        bool can_takeoff = row.source == aim_row_source::worn;
-        if( !can_takeoff ) {
-            takeoff_reason = "未穿戴";
-        } else {
-            const auto check = you.can_takeoff( it );
-            can_takeoff = check.success();
-            if( !can_takeoff ) {
-                takeoff_reason = check.c_str();
-            }
-        }
-
-        std::string drop_reason;
-        bool can_drop = true;
-        if( row.source == aim_row_source::worn ) {
-            const auto check = you.can_takeoff( it );
-            can_drop = check.success();
-            if( !can_drop ) {
-                drop_reason = check.c_str();
-            }
-        } else if( row.source == aim_row_source::wielded ) {
-            const auto check = you.can_unwield( it );
-            can_drop = check.success();
-            if( !can_drop ) {
-                drop_reason = check.c_str();
-            }
-        }
-
-        bool can_container = row.source == aim_row_source::backpack;
-        std::string container_reason;
-        if( !can_container ) {
-            container_reason = "需在背包中（先脱下/收起）";
-        } else {
-            bool has_target = false;
-            for( const ui2::gear::container_target &target : ui2::gear::container_targets( you ) ) {
-                if( target.ptr != nullptr && target.ptr != &it ) {
-                    has_target = true;
-                    break;
-                }
-            }
-            if( !has_target ) {
-                can_container = false;
-                container_reason = "没有可用容器";
-            }
-        }
+        const aim_row_actions actions = aim_row_action_offers( you, row, it, busy );
 
         std::vector<std::string> disabled;
-        // Buttons that start a new activity wait for the current one; the drop
-        // button is exempt because it only opens a confirmation (same as the D
-        // key), and a busy gate here used to disable it silently.
-        const bool idle_ok = !busy;
-        auto busy_reason = [&]( bool enabled, const std::string &reason ) -> std::string {
-            return enabled && busy ? "活动进行中，完成后再操作" : reason;
-        };
         auto action_button = [&]( const char *action_id, aim_strip_action action, const char *label,
         bool enabled, const std::string &reason, auto &&on_click ) {
             // The button's rectangle goes into the frame's hit table inside
@@ -1778,28 +2007,25 @@ void draw()
             ImGui::SameLine();
         };
 
-        action_button( "use", aim_strip_action::use, "使用", can_use && idle_ok,
-                       busy_reason( can_use, "没有可用动作" ), [&]() {
+        action_button( "use", aim_strip_action::use, "使用", actions.use, actions.use_reason, [&]() {
             queue_row_action( row, row_action::use );
         } );
-        action_button( "eat", aim_strip_action::eat, "吃", can_eat && idle_ok,
-                       busy_reason( can_eat, "不可食用或现在不能吃" ), [&]() {
+        action_button( "eat", aim_strip_action::eat, "吃", actions.eat, actions.eat_reason, [&]() {
             queue_row_action( row, row_action::eat );
         } );
-        action_button( "wear", aim_strip_action::wear, "穿", can_wear && idle_ok,
-                       busy_reason( can_wear, wear_reason ), [&]() {
+        action_button( "wear", aim_strip_action::wear, "穿", actions.wear, actions.wear_reason, [&]() {
             queue_row_action( row, row_action::wear );
         } );
-        action_button( "takeoff", aim_strip_action::takeoff, "脱", can_takeoff && idle_ok,
-                       busy_reason( can_takeoff, takeoff_reason ), [&]() {
+        action_button( "takeoff", aim_strip_action::takeoff, "脱", actions.takeoff,
+                       actions.takeoff_reason, [&]() {
             queue_row_action( row, row_action::takeoff );
         } );
-        action_button( "drop", aim_strip_action::drop, "丢下", can_drop, drop_reason, [&]() {
+        action_button( "drop", aim_strip_action::drop, "丢下", actions.drop, actions.drop_reason,
+                       [&]() {
             request_drop( row, it, "button" );
         } );
-        action_button( "container", aim_strip_action::container, "放入容器",
-                       can_container && idle_ok,
-                       busy_reason( can_container, container_reason ), [&]() {
+        action_button( "container", aim_strip_action::container, "放入容器", actions.container,
+                       actions.container_reason, [&]() {
             g_open_container_popup = true;
         } );
         ImGui::NewLine();
@@ -1854,10 +2080,12 @@ void draw()
     // height 0 consumes the whole remaining content region, so the status line
     // drawn after EndChild landed below the window's clip rect: at 560 px the
     // "冲突/已消失" messages were invisible. The reserve is measured from the
-    // same style the footer uses (Separator + one text line + their spacing).
+    // same style the footer uses (Separator + the hotkey hint line + the status
+    // line + their spacing). The hint line is reserved even when nothing is
+    // selected so the list height never jumps when a row is picked.
     const auto &footer_style = ImGui::GetStyle();
-    const float footer_height = ImGui::GetTextLineHeight() +
-                                footer_style.ItemSpacing.y * 3.0f + 1.0f;
+    const float footer_height = ImGui::GetTextLineHeight() * 2.0f +
+                                footer_style.ItemSpacing.y * 4.0f + 1.0f;
     const float content_height = -footer_height;
     // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
     // and reach the rows instead of stopping at the child window boundary.
@@ -2681,6 +2909,12 @@ void draw()
     }
 
     ImGui::Separator();
+    // The selection's direct keys sit above the message line: a refusal can then
+    // name the reason while the row still shows the keys that do work.
+    const std::string hint = hotkey_hint();
+    if( !hint.empty() ) {
+        ImGui::TextDisabled( "%s", hint.c_str() );
+    }
     ImGui::TextDisabled( "%s", g_status.c_str() );
     {
         const ImVec2 text_min = ImGui::GetItemRectMin();
@@ -2731,11 +2965,23 @@ void draw()
                 }
             }
         }
+        // Direct row hotkeys, aligned with data/raw/keybindings. D and Return
+        // keep their own handlers below; the guard here is the documented one:
+        // an active widget (the focused search box) owns its letters. The same
+        // mapping function is what a test asserts against.
+        if( aim_hotkey_allowed( g_open, g_selected >= 0, ImGui::IsAnyItemActive(),
+                                ImGui::GetIO().WantTextInput, ImGui::GetIO().KeyCtrl ) ) {
+            for( const ImGuiKey key : { ImGuiKey_E, ImGuiKey_W, ImGuiKey_T, ImGuiKey_C } ) {
+                if( ImGui::IsKeyPressed( key, false ) ) {
+                    apply_row_hotkey( aim_row_hotkey_for_imgui_key( key ) );
+                    break;
+                }
+            }
+        }
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
             select_all_visible();
             g_status = "已全选当前筛选中的背包行";
-        }
-        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
+        }        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
             ImGui::IsKeyPressed( ImGuiKey_D ) ) {
             if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
                 const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];

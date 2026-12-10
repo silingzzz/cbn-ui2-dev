@@ -2753,4 +2753,200 @@ TEST_CASE( "aim worn row anchoring follows contents changes", "[aim][ui][gear]" 
     ui2::aim::reset_session();
 }
 
+namespace
+{
+
+auto aim_row_index_of( const aim_snapshot &snap, const std::string &type_id ) -> int
+{
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        if( snap.rows[i].type_id.str() == type_id ) {
+            return static_cast<int>( i );
+        }
+    }
+    return -1;
+}
+
+} // namespace
+
+TEST_CASE( "aim row hotkeys map E W T C D and Enter to one action each", "[aim][ui]" )
+{
+    using ui2::aim::row_hotkey;
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_E ) == row_hotkey::eat );
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_W ) == row_hotkey::wear );
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_T ) == row_hotkey::takeoff );
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_C ) == row_hotkey::container );
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_D ) == row_hotkey::drop );
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_Enter ) == row_hotkey::use );
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_KeypadEnter ) == row_hotkey::use );
+    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_Q ) == row_hotkey::none );
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    // clear_avatar() eats one debug ration; empty the stomach so the eat hotkey
+    // is offered instead of refused as too full.
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    REQUIRE( add_tagged_item( you, "bread", "food" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "flashlight", "tool" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "jeans", "wear" ) != nullptr );
+
+    // One key, one row action: every hotkey runs through the same availability
+    // record the strip buttons use, so a refusal would fail the CHECK here.
+    const auto fire = [&]( const std::string &type_id, row_hotkey hotkey ) -> bool {
+        ui2::aim::reset_session();
+        ui2::aim::set_open( true );
+        const aim_snapshot snap = build_aim_snapshot( you );
+        const int idx = aim_row_index_of( snap, type_id );
+        REQUIRE( idx >= 0 );
+        ui2::aim::select_row( snap, idx );
+        const bool accepted = ui2::aim::apply_row_hotkey( hotkey );
+        CHECK( ui2::aim::last_hotkey_event().hotkey == hotkey );
+        CHECK( ui2::aim::last_hotkey_event().accepted == accepted );
+        return accepted;
+    };
+
+    CHECK( fire( "bread", row_hotkey::eat ) );
+    CHECK( ui2::aim::has_deferred_action() );
+    CHECK( fire( "jeans", row_hotkey::wear ) );
+    CHECK( ui2::aim::has_deferred_action() );
+    CHECK( fire( "backpack", row_hotkey::takeoff ) );
+    CHECK( ui2::aim::has_deferred_action() );
+    CHECK( fire( "bread", row_hotkey::container ) );
+    // The picker needs a destination, so nothing is queued yet.
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( fire( "bread", row_hotkey::drop ) );
+    // Drop only opens the confirmation; the drop itself waits for it.
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( fire( "flashlight", row_hotkey::use ) );
+    CHECK( ui2::aim::has_deferred_action() );
+
+    // The hint lists only actions the selected row can use. Bread is food: eat,
+    // drop, container and use, but it is not armour and is not worn.
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    ui2::aim::select_row( snap, aim_row_index_of( snap, "bread" ) );
+    const std::string hint = ui2::aim::hotkey_hint();
+    CHECK( hint.find( "E 吃" ) != std::string::npos );
+    CHECK( hint.find( "D 丢下" ) != std::string::npos );
+    CHECK( hint.find( "C 放入容器" ) != std::string::npos );
+    CHECK( hint.find( "Enter 使用" ) != std::string::npos );
+    CHECK( hint.find( "W 穿" ) == std::string::npos );
+    CHECK( hint.find( "T 脱" ) == std::string::npos );
+
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim hotkey letters stay in the focused search box and do not fire", "[aim][ui]" )
+{
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *ctx = ImGui::CreateContext();
+    REQUIRE( ctx != nullptr );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1280.0f, 800.0f );
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    unsigned char *pixels = nullptr;
+    int atlas_w = 0;
+    int atlas_h = 0;
+    io.Fonts->GetTexDataAsRGBA32( &pixels, &atlas_w, &atlas_h );
+    io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    REQUIRE( pixels != nullptr );
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    REQUIRE( add_tagged_item( you, "bread", "food" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "flashlight", "tool" ) != nullptr );
+    ui2::aim::set_open( true );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int bread_index = aim_row_index_of( snap, "bread" );
+    REQUIRE( bread_index >= 0 );
+    ui2::aim::select_row( snap, bread_index );
+    ui2::aim::focus_search_for_test();
+
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+
+    // 'e' while the search box is focused: the character enters the filter,
+    // nothing is queued and no hotkey is recorded.
+    io.AddKeyEvent( ImGuiKey_E, true );
+    io.AddInputCharactersUTF8( "e" );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    io.AddKeyEvent( ImGuiKey_E, false );
+
+    CHECK( ui2::aim::search_keyword() == "e" );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const aim_filter_view filtered = aim_filter_rows( after, "", ui2::aim::search_keyword() );
+    CHECK( filtered.filtering );
+    CHECK( filtered.rows.size() == 1 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    // The documented guard is false while the box is active.
+    CHECK_FALSE( ui2::aim::aim_hotkey_allowed( true, true, true, true, false ) );
+
+    // Control: drop the text focus and the same key reaches the selected row.
+    ImGui::NewFrame();
+    ImGui::ClearActiveID();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+
+    io.AddKeyEvent( ImGuiKey_E, true );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    io.AddKeyEvent( ImGuiKey_E, false );
+
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::eat );
+    CHECK( ui2::aim::last_hotkey_event().accepted );
+    CHECK( ui2::aim::has_deferred_action() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+    ImGui::DestroyContext( ctx );
+    if( previous != nullptr ) {
+        ImGui::SetCurrentContext( previous );
+    }
+}
+
+TEST_CASE( "aim hotkey refusal reports the button reason and keeps the item",
+           "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    avatar &you = get_avatar();
+    item *bottle = add_tagged_item( you, "bottle_plastic", "empty_bottle" );
+    REQUIRE( bottle != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "bottle_plastic" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::select_row( snap, idx );
+
+    // An empty bottle is not food: E must say why instead of doing nothing.
+    CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::eat );
+    CHECK_FALSE( ui2::aim::last_hotkey_event().accepted );
+    CHECK( ui2::aim::status_text().find( "不可食用" ) != std::string::npos );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    // The hint never advertises the refused key, but drop still works.
+    const std::string hint = ui2::aim::hotkey_hint();
+    CHECK( hint.find( "E 吃" ) == std::string::npos );
+    CHECK( hint.find( "D 丢下" ) != std::string::npos );
+    CHECK( count_avatar_items( you, "bottle_plastic" ) == 1 );
+
+    ui2::aim::reset_session();
+}
+
 #endif // TILES

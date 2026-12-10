@@ -28,6 +28,51 @@ enum class row_action : std::uint8_t {
     drop,
 };
 
+/// One direct row hotkey, aligned with the classic data/raw/keybindings:
+/// E eat, W wear, T take off, C put into a container, D drop, Enter use.
+/// `container` opens the destination picker; the others queue a row action.
+enum class row_hotkey : std::uint8_t {
+    none,
+    use,
+    eat,
+    wear,
+    takeoff,
+    drop,
+    container,
+};
+
+/// Map one ImGui key to the row hotkey it names. draw() feeds the keys it polls
+/// through this table, so a regression can assert the mapping without a frame.
+auto aim_row_hotkey_for_imgui_key( int imgui_key ) -> row_hotkey;
+
+/// Whether a direct row hotkey may run: a row must be selected, no widget may
+/// be active (a focused search box owns its letters), no text input may be
+/// wanted and Ctrl shortcuts stay with the panel.
+auto aim_hotkey_allowed( bool panel_open, bool row_selected, bool any_item_active,
+                         bool text_input_wanted, bool control_down ) -> bool;
+
+/// Run one hotkey against the current selection with the same availability
+/// rules as the inline buttons. Returns true when it queued an action or opened
+/// the container picker; a refusal sets status_text() and returns false.
+auto apply_row_hotkey( row_hotkey hotkey ) -> bool;
+
+/// Footer hint for the current selection, e.g. "E 吃  W 穿  D 丢下  Enter 使用".
+/// Only the actions the selected row can use right now are listed.
+auto hotkey_hint() -> std::string;
+
+/// Telemetry for the last hotkey the panel applied, refusals included.
+struct aim_hotkey_event {
+    row_hotkey hotkey = row_hotkey::none;
+    std::string row_key;
+    bool accepted = false;
+};
+auto last_hotkey_event() -> aim_hotkey_event;
+
+/// Test hook: the next draw focuses the search box, so a test can type into it
+/// the way a player does instead of writing the buffer directly.
+void focus_search_for_test();
+auto search_keyword() -> std::string;
+
 /// PR-2A AIM-2: real backpack view plus a one-item move command.
 /// The command only builds ACT_MOVE_ITEMS; all placement rules stay in the game.
 void draw();
