@@ -2495,7 +2495,8 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
     CHECK( without_result.row == -1 );
 
     // The post-action fingerprint names the emptied bottle, so the anchor keeps
-    // it even though the collider took the freed slot and the row count changed.
+    // it even though the collider took the freed slot and both rows still share
+    // the reduced shape.
     const aim_anchor_result anchored = aim_anchor_selection(
                                            you, after,
                                            { .selection = selection,
