@@ -2870,11 +2870,19 @@ TEST_CASE( "aim hotkey letters stay in the focused search box and do not fire", 
     const int bread_index = aim_row_index_of( snap, "bread" );
     REQUIRE( bread_index >= 0 );
     ui2::aim::select_row( snap, bread_index );
-    ui2::aim::focus_search_for_test();
 
+    // Frame 1 gives the panel keyboard focus; the search request lands on the
+    // next navigation pass, and WantTextInput follows one frame later.
     ImGui::NewFrame();
     ui2::aim::draw();
     ImGui::EndFrame();
+    ui2::aim::focus_search_for_test();
+    for( int settle = 0; settle < 3; ++settle ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+    REQUIRE( io.WantTextInput );
 
     // 'e' while the search box is focused: the character enters the filter,
     // nothing is queued and no hotkey is recorded.
