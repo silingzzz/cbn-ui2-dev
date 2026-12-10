@@ -1315,11 +1315,23 @@ struct aim_row_actions {
     std::string container_reason;
 };
 
+/// Inputs one row's action availability depends on. Named fields instead of a
+/// four-argument list: a swapped reference or flag cannot silently pass.
+struct aim_row_action_query {
+    avatar &you;
+    const aim_row &row;
+    const item &it;
+    bool busy = false;
+};
+
 /// `busy` is the pending/activity gate the strip applies to every action that
 /// starts a new activity; drop only opens a confirmation and stays available.
-auto aim_row_action_offers( avatar &you, const aim_row &row, const item &it,
-                            bool busy ) -> aim_row_actions
+auto aim_row_action_offers( const aim_row_action_query &query ) -> aim_row_actions
 {
+    avatar &you = query.you;
+    const aim_row &row = query.row;
+    const item &it = query.it;
+    const bool busy = query.busy;
     aim_row_actions actions;
     const bool idle_ok = !busy;
     const auto busy_reason = [busy]( bool enabled, const std::string &reason ) -> std::string {
@@ -1460,37 +1472,134 @@ auto row_action_for_hotkey( row_hotkey hotkey ) -> row_action
     return row_action::use;
 }
 
+/// Game action whose DEFAULTMODE keybinding drives a hotkey, or nullptr when
+/// the key is panel-local and cannot follow a rebind.
+auto row_hotkey_action_id( row_hotkey hotkey ) -> const char *
+{
+    switch( hotkey ) {
+        case row_hotkey::eat:
+            return "eat";
+        case row_hotkey::wear:
+            return "wear";
+        case row_hotkey::takeoff:
+            return "take_off";
+        case row_hotkey::drop:
+            return "drop";
+        case row_hotkey::use:
+        case row_hotkey::container:
+        case row_hotkey::none:
+            break;
+    }
+    return nullptr;
+}
+
+/// Built-in key used before any binding is read, and whenever the player's
+/// binding is not a single unmodified keyboard key this panel can poll.
+auto row_hotkey_fallback_key( row_hotkey hotkey ) -> int
+{
+    switch( hotkey ) {
+        case row_hotkey::use:
+            return ImGuiKey_Enter;
+        case row_hotkey::eat:
+            return ImGuiKey_E;
+        case row_hotkey::wear:
+            return ImGuiKey_W;
+        case row_hotkey::takeoff:
+            return ImGuiKey_T;
+        case row_hotkey::drop:
+            return ImGuiKey_D;
+        case row_hotkey::container:
+            return ImGuiKey_C;
+        case row_hotkey::none:
+            break;
+    }
+    return ImGuiKey_None;
+}
+
+auto row_hotkey_label( int imgui_key ) -> std::string
+{
+    if( imgui_key >= ImGuiKey_A && imgui_key <= ImGuiKey_Z ) {
+        return std::string( 1, static_cast<char>( 'A' + ( imgui_key - ImGuiKey_A ) ) );
+    }
+    if( imgui_key >= ImGuiKey_0 && imgui_key <= ImGuiKey_9 ) {
+        return std::string( 1, static_cast<char>( '0' + ( imgui_key - ImGuiKey_0 ) ) );
+    }
+    if( imgui_key == ImGuiKey_Enter || imgui_key == ImGuiKey_KeypadEnter ) {
+        return "Enter";
+    }
+    return {};
+}
+
 } // namespace
+
+auto aim_game_key_to_imgui_key( int game_key ) -> int
+{
+    // input_event keycodes for letters and digits are their ASCII values (see
+    // input_manager::init_keycode_mapping); those are the only keys a row
+    // shortcut can poll. Anything else falls back to the built-in default.
+    if( game_key >= 'a' && game_key <= 'z' ) {
+        return ImGuiKey_A + ( game_key - 'a' );
+    }
+    if( game_key >= 'A' && game_key <= 'Z' ) {
+        return ImGuiKey_A + ( game_key - 'A' );
+    }
+    if( game_key >= '0' && game_key <= '9' ) {
+        return ImGuiKey_0 + ( game_key - '0' );
+    }
+    return ImGuiKey_None;
+}
+
+auto aim_row_hotkey_key( row_hotkey hotkey ) -> int
+{
+    const int fallback = row_hotkey_fallback_key( hotkey );
+    const char *action_id = row_hotkey_action_id( hotkey );
+    if( action_id == nullptr ) {
+        // Enter and C are panel-local; nothing in the game defines them.
+        return fallback;
+    }
+    // The panel sits over gameplay, so the player's DEFAULTMODE binding is the
+    // one that should follow them here. get_input_for_action falls back to the
+    // default context on its own and returns an empty list when unbound.
+    input_context ctxt( "DEFAULTMODE" );
+    for( const input_event &event :
+         inp_mngr.get_input_for_action( action_id, ctxt.get_category() ) ) {
+        if( event.type != input_event_t::keyboard || !event.modifiers.empty() ||
+            event.sequence.size() != 1 ) {
+            continue;
+        }
+        const int mapped = aim_game_key_to_imgui_key( event.sequence.front() );
+        if( mapped != ImGuiKey_None ) {
+            return mapped;
+        }
+    }
+    return fallback;
+}
 
 auto aim_row_hotkey_for_imgui_key( int imgui_key ) -> row_hotkey
 {
-    // data/raw/keybindings: eat=E, wear=W, take_off=T, container=C, drop=D.
-    switch( static_cast<ImGuiKey>( imgui_key ) ) {
-        case ImGuiKey_E:
-            return row_hotkey::eat;
-        case ImGuiKey_W:
-            return row_hotkey::wear;
-        case ImGuiKey_T:
-            return row_hotkey::takeoff;
-        case ImGuiKey_C:
-            return row_hotkey::container;
-        case ImGuiKey_D:
-            return row_hotkey::drop;
-        case ImGuiKey_Enter:
-        case ImGuiKey_KeypadEnter:
-            return row_hotkey::use;
-        default:
-            return row_hotkey::none;
+    // Walk the same resolved table draw() polls, so a rebind moves the hint,
+    // the dispatch and this regression assertion together.
+    for( const row_hotkey hotkey : { row_hotkey::use, row_hotkey::eat, row_hotkey::wear,
+                                     row_hotkey::takeoff, row_hotkey::drop,
+                                     row_hotkey::container } ) {
+        if( aim_row_hotkey_key( hotkey ) == imgui_key ) {
+            return hotkey;
+        }
     }
+    if( imgui_key == ImGuiKey_KeypadEnter ) {
+        return row_hotkey::use;
+    }
+    return row_hotkey::none;
 }
 
-auto aim_hotkey_allowed( bool panel_open, bool row_selected, bool any_item_active,
-                         bool text_input_wanted, bool control_down ) -> bool
+auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool
 {
     // A focused search box is an active ImGui item and also wants text input;
-    // both checks are kept because a widget can report either one alone.
-    return panel_open && row_selected && !any_item_active && !text_input_wanted &&
-           !control_down;
+    // both checks are kept because a widget can report either one alone. This
+    // is the single guard the hotkey loop consults.
+    return context.panel_open && context.window_focused && !context.popup_open &&
+           context.row_selected && !context.any_item_active &&
+           !context.text_input_wanted && !context.control_down;
 }
 
 auto apply_row_hotkey( row_hotkey hotkey ) -> bool
@@ -1513,7 +1622,8 @@ auto apply_row_hotkey( row_hotkey hotkey ) -> bool
     }
     const bool busy = g_pending.kind != pending_kind::none ||
                       static_cast<bool>( you.activity );
-    const aim_row_actions actions = aim_row_action_offers( you, row, *resolution.live, busy );
+    const aim_row_actions actions = aim_row_action_offers(
+    { .you = you, .row = row, .it = *resolution.live, .busy = busy } );
     if( !row_hotkey_enabled( actions, hotkey ) ) {
         g_status = row_hotkey_reason( actions, hotkey );
         return false;
@@ -1524,7 +1634,7 @@ auto apply_row_hotkey( row_hotkey hotkey ) -> bool
         return true;
     }
     if( hotkey == row_hotkey::drop ) {
-        // Same confirmation path as the D key and the drop button.
+        // Same confirmation path as the drop button.
         g_last_hotkey.accepted = request_drop( row, *resolution.live, "hotkey_drop" );
         return g_last_hotkey.accepted;
     }
@@ -1532,9 +1642,8 @@ auto apply_row_hotkey( row_hotkey hotkey ) -> bool
     return g_last_hotkey.accepted;
 }
 
-auto hotkey_hint() -> std::string
+auto hotkey_hint( const aim_snapshot &snap ) -> std::string
 {
-    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
     if( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ) {
         return {};
     }
@@ -1546,23 +1655,28 @@ auto hotkey_hint() -> std::string
     }
     const bool busy = g_pending.kind != pending_kind::none ||
                       static_cast<bool>( you.activity );
-    const aim_row_actions actions = aim_row_action_offers( you, row, *resolution.live, busy );
+    const aim_row_actions actions = aim_row_action_offers(
+    { .you = you, .row = row, .it = *resolution.live, .busy = busy } );
     std::string hint;
-    const auto add = [&hint]( bool enabled, const char *text ) {
+    const auto add = [&hint]( bool enabled, row_hotkey hotkey, const char *name ) {
         if( !enabled ) {
+            return;
+        }
+        const std::string label = row_hotkey_label( aim_row_hotkey_key( hotkey ) );
+        if( label.empty() ) {
             return;
         }
         if( !hint.empty() ) {
             hint += "  ";
         }
-        hint += text;
+        hint += label + " " + name;
     };
-    add( actions.eat, "E 吃" );
-    add( actions.wear, "W 穿" );
-    add( actions.takeoff, "T 脱" );
-    add( actions.drop, "D 丢下" );
-    add( actions.container, "C 放入容器" );
-    add( actions.use, "Enter 使用" );
+    add( actions.eat, row_hotkey::eat, "吃" );
+    add( actions.wear, row_hotkey::wear, "穿" );
+    add( actions.takeoff, row_hotkey::takeoff, "脱" );
+    add( actions.drop, row_hotkey::drop, "丢下" );
+    add( actions.container, row_hotkey::container, "放入容器" );
+    add( actions.use, row_hotkey::use, "使用" );
     return hint;
 }
 
@@ -2001,7 +2115,8 @@ void draw()
     auto draw_action_strip = [&]( const aim_row &row, item &it, std::size_t idx,
     aim_strip_extent &extent ) {
         const std::string action_row_key = row_key( row );
-        const aim_row_actions actions = aim_row_action_offers( you, row, it, busy );
+        const aim_row_actions actions = aim_row_action_offers(
+            { .you = you, .row = row, .it = it, .busy = busy } );
 
         std::vector<std::string> disabled;
         auto action_button = [&]( const char *action_id, aim_strip_action action, const char *label,
@@ -2927,7 +3042,7 @@ void draw()
     ImGui::Separator();
     // The selection's direct keys sit above the message line: a refusal can then
     // name the reason while the row still shows the keys that do work.
-    const std::string hint = hotkey_hint();
+    const std::string hint = hotkey_hint( snap );
     if( !hint.empty() ) {
         ImGui::TextDisabled( "%s", hint.c_str() );
     }
@@ -2952,65 +3067,55 @@ void draw()
     ImGui::SameLine();
     ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品仍走旧 AIM）" );
 
-    // Row-level keyboard defaults run after every row and action strip for this
-    // frame. Return on a focused strip button belongs to that button (handled by
-    // press_button); only a focused row (or no widget focus at all) falls back to
-    // the row's default "use". This is why the handler cannot run before the
-    // strip is submitted: a merely navigation-focused button is not "active", so
-    // IsAnyItemActive() alone let Return fire both.
+    // Ctrl shortcuts keep their text-input guard: they are panel commands, not
+    // row actions, and must not fire while the search box is being edited.
     if( !ImGui::GetIO().WantTextInput &&
         ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) &&
         !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
-        const bool row_key_allowed =
-            aim_row_key_fallback_allowed( strip_button_focused, row_nav_focused,
-                                          ImGui::IsAnyItemFocused() );
-        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() && row_key_allowed &&
-            ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
-              ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
-            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
-                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
-                const aim_row_resolution resolution = resolve_aim_row( you, row );
-                if( resolution.status == aim_row_resolve_status::ambiguous ) {
-                    g_status = resolve_refusal( resolution );
-                } else if( resolution.live != nullptr &&
-                           examine_item_menu::rate_action_use( you, *resolution.live ) !=
-                           examine_item_menu::hint_rating::cant ) {
-                    queue_row_action( row, row_action::use );
-                } else {
-                    g_status = "该物品没有可用动作；请用行内按钮";
-                }
-            }
-        }
-        // Direct row hotkeys, aligned with data/raw/keybindings. D and Return
-        // keep their own handlers below; the guard here is the documented one:
-        // an active widget (the focused search box) owns its letters. The same
-        // mapping function is what a test asserts against.
-        if( aim_hotkey_allowed( g_open, g_selected >= 0, ImGui::IsAnyItemActive(),
-                                ImGui::GetIO().WantTextInput, ImGui::GetIO().KeyCtrl ) ) {
-            for( const ImGuiKey key : { ImGuiKey_E, ImGuiKey_W, ImGuiKey_T, ImGuiKey_C } ) {
-                if( ImGui::IsKeyPressed( key, false ) ) {
-                    apply_row_hotkey( aim_row_hotkey_for_imgui_key( key ) );
-                    break;
-                }
-            }
-        }
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
             select_all_visible();
             g_status = "已全选当前筛选中的背包行";
-        }        if( !ImGui::GetIO().KeyCtrl && !ImGui::IsAnyItemActive() &&
-            ImGui::IsKeyPressed( ImGuiKey_D ) ) {
-            if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
-                const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
-                const aim_row_resolution resolution = resolve_aim_row( you, row );
-                if( resolution.status != aim_row_resolve_status::ok ) {
-                    g_status = resolve_refusal( resolution );
-                } else if( resolution.live != nullptr ) {
-                    request_drop( row, *resolution.live, "key_d" );
-                }
-            }
         }
         if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_Enter ) && !g_move_pending ) {
             commit_current();
+        }
+    }
+
+    // Direct row hotkeys. One guard (aim_hotkey_allowed) decides whether the
+    // keys belong to the panel: window focus, no popup, a selected row, no
+    // active widget (the search box edits text) and no Ctrl chord. Return on a
+    // focused widget belongs to that widget, so "use" keeps the row-fallback
+    // gate; every action then runs through the same apply_row_hotkey path.
+    const aim_hotkey_context hotkey_context{
+        .panel_open = g_open,
+        .window_focused = ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ),
+        .popup_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                          ImGuiPopupFlags_AnyPopupLevel ),
+        .row_selected = g_selected >= 0,
+        .any_item_active = ImGui::IsAnyItemActive(),
+        .text_input_wanted = ImGui::GetIO().WantTextInput,
+        .control_down = ImGui::GetIO().KeyCtrl,
+    };
+    const bool row_key_allowed =
+        aim_row_key_fallback_allowed( strip_button_focused, row_nav_focused,
+                                      ImGui::IsAnyItemFocused() );
+    if( aim_hotkey_allowed( hotkey_context ) ) {
+        for( const row_hotkey hotkey : { row_hotkey::use, row_hotkey::eat, row_hotkey::wear,
+                                         row_hotkey::takeoff, row_hotkey::drop,
+                                         row_hotkey::container } ) {
+            if( hotkey == row_hotkey::use && !row_key_allowed ) {
+                continue;
+            }
+            const bool pressed =
+                hotkey == row_hotkey::use ?
+                ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
+                  ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) :
+                ImGui::IsKeyPressed( static_cast<ImGuiKey>( aim_row_hotkey_key( hotkey ) ),
+                                      false );
+            if( pressed ) {
+                apply_row_hotkey( hotkey );
+                break;
+            }
         }
     }
 

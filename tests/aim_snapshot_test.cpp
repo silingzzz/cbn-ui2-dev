@@ -16,6 +16,7 @@
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_shell.h"
+#include "input.h"
 #include "inventory.h"
 #include "item.h"
 #include "item_category.h"
@@ -2780,6 +2781,23 @@ TEST_CASE( "aim row hotkeys map E W T C D and Enter to one action each", "[aim][
     CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_KeypadEnter ) == row_hotkey::use );
     CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( ImGuiKey_Q ) == row_hotkey::none );
 
+    // E/W/T/D are the player's DEFAULTMODE bindings, converted to the key this
+    // panel polls; C and Enter are panel-local. An unbound action falls back to
+    // the built-in default instead of becoming unreachable.
+    CHECK( ui2::aim::aim_row_hotkey_key( row_hotkey::eat ) ==
+           ui2::aim::aim_game_key_to_imgui_key(
+               inp_mngr.get_first_char_for_action( "eat", "DEFAULTMODE" ) ) );
+    CHECK( ui2::aim::aim_row_hotkey_key( row_hotkey::drop ) ==
+           ui2::aim::aim_game_key_to_imgui_key(
+               inp_mngr.get_first_char_for_action( "drop", "DEFAULTMODE" ) ) );
+    CHECK( ui2::aim::aim_row_hotkey_key( row_hotkey::wear ) == ImGuiKey_W );
+    CHECK( ui2::aim::aim_row_hotkey_key( row_hotkey::takeoff ) == ImGuiKey_T );
+    CHECK( ui2::aim::aim_row_hotkey_key( row_hotkey::container ) == ImGuiKey_C );
+    CHECK( ui2::aim::aim_row_hotkey_key( row_hotkey::use ) == ImGuiKey_Enter );
+    CHECK( ui2::aim::aim_game_key_to_imgui_key( 'q' ) == ImGuiKey_Q );
+    CHECK( ui2::aim::aim_game_key_to_imgui_key( '7' ) == ImGuiKey_7 );
+    CHECK( ui2::aim::aim_game_key_to_imgui_key( 0x7f ) == ImGuiKey_None );
+
     clear_avatar();
     ui2::aim::reset_session();
     avatar &you = get_avatar();
@@ -2829,7 +2847,7 @@ TEST_CASE( "aim row hotkeys map E W T C D and Enter to one action each", "[aim][
     ui2::aim::set_open( true );
     const aim_snapshot snap = build_aim_snapshot( you );
     ui2::aim::select_row( snap, aim_row_index_of( snap, "bread" ) );
-    const std::string hint = ui2::aim::hotkey_hint();
+    const std::string hint = ui2::aim::hotkey_hint( snap );
     CHECK( hint.find( "E 吃" ) != std::string::npos );
     CHECK( hint.find( "D 丢下" ) != std::string::npos );
     CHECK( hint.find( "C 放入容器" ) != std::string::npos );
@@ -2901,7 +2919,15 @@ TEST_CASE( "aim hotkey letters stay in the focused search box and do not fire", 
     CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
     CHECK_FALSE( ui2::aim::has_deferred_action() );
     // The documented guard is false while the box is active.
-    CHECK_FALSE( ui2::aim::aim_hotkey_allowed( true, true, true, true, false ) );
+    CHECK_FALSE( ui2::aim::aim_hotkey_allowed( {
+        .panel_open = true,
+        .window_focused = true,
+        .popup_open = false,
+        .row_selected = true,
+        .any_item_active = true,
+        .text_input_wanted = true,
+        .control_down = false,
+    } ) );
 
     // Control: drop the text focus and the same key reaches the selected row.
     ui2::aim::clear_search_focus_for_test();
@@ -2949,7 +2975,7 @@ TEST_CASE( "aim hotkey refusal reports the button reason and keeps the item",
     CHECK_FALSE( ui2::aim::has_deferred_action() );
 
     // The hint never advertises the refused key, but drop still works.
-    const std::string hint = ui2::aim::hotkey_hint();
+    const std::string hint = ui2::aim::hotkey_hint( snap );
     CHECK( hint.find( "E 吃" ) == std::string::npos );
     CHECK( hint.find( "D 丢下" ) != std::string::npos );
     CHECK( count_avatar_items( you, "bottle_plastic" ) == 1 );

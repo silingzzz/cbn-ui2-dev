@@ -28,9 +28,13 @@ enum class row_action : std::uint8_t {
     drop,
 };
 
-/// One direct row hotkey, aligned with the classic data/raw/keybindings:
-/// E eat, W wear, T take off, C put into a container, D drop, Enter use.
-/// `container` opens the destination picker; the others queue a row action.
+/// One direct row hotkey. E/W/T/D poll the player's DEFAULTMODE bindings for
+/// eat/wear/take_off/drop, so a rebind moves the shortcut with it and the
+/// built-in E/W/T/D is only the fallback when no pollable binding exists.
+/// Enter keeps this panel's use key. C (put into a container) is panel-local:
+/// the game has no container keybinding to follow, so C itself is fixed.
+/// Note: the classic inventory AIM gives e/t/c to examine/category/change-side,
+/// so these are NOT the old AIM keys; they follow the gameplay bindings above.
 enum class row_hotkey : std::uint8_t {
     none,
     use,
@@ -41,15 +45,35 @@ enum class row_hotkey : std::uint8_t {
     container,
 };
 
-/// Map one ImGui key to the row hotkey it names. draw() feeds the keys it polls
-/// through this table, so a regression can assert the mapping without a frame.
+/// Everything the hotkey guard needs, as named fields. A bool list would let a
+/// swapped argument silently weaken the guard; required fields force a name.
+struct aim_hotkey_context {
+    bool panel_open = false;
+    bool window_focused = false;
+    bool popup_open = false;
+    bool row_selected = false;
+    bool any_item_active = false;
+    bool text_input_wanted = false;
+    bool control_down = false;
+};
+
+/// ImGui key the panel currently polls for `hotkey`: the DEFAULTMODE binding
+/// for E/W/T/D when it is a single unmodified keyboard key, otherwise the
+/// panel default. C and Enter are panel-local.
+auto aim_row_hotkey_key( row_hotkey hotkey ) -> int;
+
+/// Translate a keybinding keycode to the ImGui key this panel can poll. Returns
+/// ImGuiKey_None for keys a row shortcut cannot represent.
+auto aim_game_key_to_imgui_key( int game_key ) -> int;
+
+/// Map one ImGui key to the row hotkey it names. Uses the same resolved table
+/// as draw(), so a regression can assert the mapping without a frame.
 auto aim_row_hotkey_for_imgui_key( int imgui_key ) -> row_hotkey;
 
-/// Whether a direct row hotkey may run: a row must be selected, no widget may
-/// be active (a focused search box owns its letters), no text input may be
-/// wanted and Ctrl shortcuts stay with the panel.
-auto aim_hotkey_allowed( bool panel_open, bool row_selected, bool any_item_active,
-                         bool text_input_wanted, bool control_down ) -> bool;
+/// Whether a direct row hotkey may run: the panel window is focused, no popup
+/// is up, a row is selected, no widget is active (a focused search box owns its
+/// letters), no text input is wanted and Ctrl shortcuts stay with the panel.
+auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool;
 
 /// Run one hotkey against the current selection with the same availability
 /// rules as the inline buttons. Returns true when it queued an action or opened
@@ -57,8 +81,9 @@ auto aim_hotkey_allowed( bool panel_open, bool row_selected, bool any_item_activ
 auto apply_row_hotkey( row_hotkey hotkey ) -> bool;
 
 /// Footer hint for the current selection, e.g. "E 吃  W 穿  D 丢下  Enter 使用".
-/// Only the actions the selected row can use right now are listed.
-auto hotkey_hint() -> std::string;
+/// Only the actions the selected row can use right now are listed. Takes the
+/// frame's snapshot so the hint does not rebuild it.
+auto hotkey_hint( const aim_snapshot &snap ) -> std::string;
 
 /// Telemetry for the last hotkey the panel applied, refusals included.
 struct aim_hotkey_event {
