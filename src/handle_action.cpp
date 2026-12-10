@@ -2133,6 +2133,13 @@ bool game::handle_action()
         }
     }
 #if defined( TILES )
+    // Diagnostic only (no-op unless CBN_IMGUI_TRACE is set): the world layer
+    // records every action it is about to resolve, so a snapshot can separate a
+    // delivered input from something else moving the avatar. Auto-move leaves
+    // the `action` ident empty, so fall back to the resolved action id.
+    if( cata_imgui::trace_enabled() ) {
+        cata_imgui::trace_world_action( action.empty() ? action_ident( act ).c_str() : action.c_str() );
+    }
     // Space is bound to "jump" in DEFAULTMODE. The SDL event layer already
     // assigns it to ImGui while the overlay is open, but keep a narrow fallback
     // here for synthetic/replayed input: UI focus must never move the avatar.
