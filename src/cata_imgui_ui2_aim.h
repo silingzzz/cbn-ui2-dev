@@ -28,6 +28,79 @@ enum class row_action : std::uint8_t {
     drop,
 };
 
+/// One direct row hotkey. E/W/T/D poll the player's DEFAULTMODE bindings for
+/// eat/wear/take_off/drop, so a rebind moves the shortcut with it and the
+/// built-in E/W/T/D is only the fallback when no pollable binding exists.
+/// Enter keeps this panel's use key. C (put into a container) is panel-local:
+/// the game has no container keybinding to follow, so C itself is fixed.
+/// Note: the classic inventory AIM gives e/t/c to examine/category/change-side,
+/// so these are NOT the old AIM keys; they follow the gameplay bindings above.
+enum class row_hotkey : std::uint8_t {
+    none,
+    use,
+    eat,
+    wear,
+    takeoff,
+    drop,
+    container,
+};
+
+/// Everything the hotkey guard needs, as named fields. A bool list would let a
+/// swapped argument silently weaken the guard; required fields force a name.
+struct aim_hotkey_context {
+    bool panel_open = false;
+    bool window_focused = false;
+    bool popup_open = false;
+    bool row_selected = false;
+    bool any_item_active = false;
+    bool text_input_wanted = false;
+    bool control_down = false;
+};
+
+/// ImGui key the panel currently polls for `hotkey`: the DEFAULTMODE binding
+/// for E/W/T/D when it is a single unmodified keyboard key, otherwise the
+/// panel default. C and Enter are panel-local.
+auto aim_row_hotkey_key( row_hotkey hotkey ) -> int;
+
+/// Translate a keybinding keycode to the ImGui key this panel can poll. Returns
+/// ImGuiKey_None for keys a row shortcut cannot represent.
+auto aim_game_key_to_imgui_key( int game_key ) -> int;
+
+/// Map one ImGui key to the row hotkey it names. Uses the same resolved table
+/// as draw(), so a regression can assert the mapping without a frame.
+auto aim_row_hotkey_for_imgui_key( int imgui_key ) -> row_hotkey;
+
+/// Whether a direct row hotkey may run: the panel window is focused, no popup
+/// is up, a row is selected, no widget is active (a focused search box owns its
+/// letters), no text input is wanted and Ctrl shortcuts stay with the panel.
+auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool;
+
+/// Run one hotkey against the current selection with the same availability
+/// rules as the inline buttons. Returns true when it queued an action or opened
+/// the container picker; a refusal sets status_text() and returns false.
+auto apply_row_hotkey( row_hotkey hotkey ) -> bool;
+
+/// Footer hint for the current selection, e.g. "E 吃  W 穿  D 丢下  Enter 使用".
+/// Only the actions the selected row can use right now are listed. Takes the
+/// frame's snapshot so the hint does not rebuild it.
+auto hotkey_hint( const aim_snapshot &snap ) -> std::string;
+
+/// Telemetry for the last hotkey the panel applied, refusals included.
+struct aim_hotkey_event {
+    row_hotkey hotkey = row_hotkey::none;
+    std::string row_key;
+    bool accepted = false;
+};
+auto last_hotkey_event() -> aim_hotkey_event;
+
+/// Test hook: the next draw focuses the search box, so a test can type into it
+/// the way a player does instead of writing the buffer directly.
+void focus_search_for_test();
+/// Test hook: the next draw drops the active widget (the search box), so a test
+/// can compare "typing into the box" with "the same key on the selected row".
+void clear_search_focus_for_test();
+auto search_keyword() -> std::string;
+
 /// PR-2A AIM-2: real backpack view plus a one-item move command.
 /// The command only builds ACT_MOVE_ITEMS; all placement rules stay in the game.
 void draw();
@@ -47,6 +120,19 @@ auto queue_container_action( const aim_row &row, const ui2::gear::container_key 
 
 /// Last player-facing status line (queue result, refusal reason, completion).
 auto status_text() -> std::string;
+
+/// Screen-space rectangles recorded by the last drawn frame for the footer
+/// status line. `panel` is the whole AIM window, `clip` is the window's content
+/// clip rectangle and `text` is the status text's own item rect. Test telemetry:
+/// the footer used to be laid out below a fill-height child and the 560 px
+/// panel clipped it, so a regression can assert the text is really inside both.
+struct aim_status_geometry {
+    bool valid = false;
+    aim_rect panel;
+    aim_rect clip;
+    aim_rect text;
+};
+auto status_geometry() -> aim_status_geometry;
 
 /// Stable row key of the current selection, empty when nothing is selected.
 /// Test/telemetry hook: lets a regression assert that an inline action kept
