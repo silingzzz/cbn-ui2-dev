@@ -22,8 +22,11 @@
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_world.h"
+#include "avatar.h"
+#include "calendar.h"
 #include "debug.h"
 #include "filesystem.h"
+#include "game.h"
 #include "options.h"
 #include "output.h"
 #include "path_info.h"
@@ -123,6 +126,16 @@ struct trace_counters {
     unsigned long long game_mouse[4] = {};
     // KEYDOWN events captured by the overlay in this window.
     unsigned long long key_ui = 0;
+    // World-side facts, sampled only while tracing. `world_actions` counts calls
+    // that reached the action-resolution point of game::handle_action();
+    // `synth_clicks` counts the wake click injected at the delivery boundary
+    // (also folded into game_mouse[1], so gclick tells the whole story).
+    unsigned long long world_actions = 0;
+    unsigned long long synth_clicks = 0;
+    char last_action[64] = {};
+    // Frames to snapshot right after the overlay closes, so the "1st/2nd frame
+    // after close" key frames land in the log without guessing timestamps.
+    int post_close_frames = 0;
     Uint64 last_frame_tick = 0;
     Uint64 frame_gap_max_ms = 0;
     unsigned long long frame_gap_n = 0;
@@ -142,6 +155,41 @@ auto trace_on() -> bool
 {
     static const bool enabled = SDL_getenv( "CBN_IMGUI_TRACE" ) != nullptr;
     return enabled;
+}
+
+// World state as seen by the game loop, not by ImGui. Reading it only under the
+// trace switch keeps the default path free of extra game-state queries.
+struct world_sample {
+    bool valid = false;
+    int x = 0;
+    int y = 0;
+    int z = 0;
+    long long turn = 0;
+    int moves = 0;
+};
+
+auto sample_world() -> world_sample
+{
+    world_sample s;
+    if( g == nullptr ) {
+        return s;
+    }
+    const avatar &you = get_avatar();
+    const auto pos = you.bub_pos();
+    s.valid = true;
+    s.x = pos.x();
+    s.y = pos.y();
+    s.z = pos.z();
+    s.turn = to_turn<long long>( calendar::turn );
+    s.moves = you.get_moves();
+    return s;
+}
+
+auto trace_file_path() -> const char *
+{
+    const char *const trace_path = SDL_getenv( "CBN_IMGUI_TRACE" );
+    return ( trace_path != nullptr && trace_path[0] != '\0' &&
+             std::string( trace_path ) != "1" ) ? trace_path : "imgui_trace.log";
 }
 
 void trace_event( const SDL_Event &ev )
@@ -190,6 +238,14 @@ void trace_frame()
         ++g_trace.frame_gap_n;
     }
     g_trace.last_frame_tick = now;
+    if( g_trace.post_close_frames > 0 ) {
+        // Key frames requested by the acceptance script: the first and second
+        // frame after the overlay closes, before any later input can move the
+        // avatar again.
+        const char *const tag = g_trace.post_close_frames == 1 ? "after_close_2" : "after_close_1";
+        --g_trace.post_close_frames;
+        cata_imgui::trace_world_state( tag );
+    }
 }
 
 void trace_maybe_log()
@@ -225,15 +281,15 @@ void trace_maybe_log()
         want_kb = io.WantCaptureKeyboard ? 1 : 0;
     }
     // DebugLog() is buffered until shutdown, so trace goes to its own flushed file.
-    const char *const trace_path = SDL_getenv( "CBN_IMGUI_TRACE" );
-    const char *const path = ( trace_path != nullptr && trace_path[0] != '\0' &&
-                               std::string( trace_path ) != "1" ) ? trace_path : "imgui_trace.log";
+    const char *const path = trace_file_path();
+    const world_sample world = sample_world();
     if( FILE *const f = std::fopen( path, "a" ) ) {
         std::fprintf( f,
                       "IMGUI_TRACE t=%llu ev=%llu mot=%llu down=%llu up=%llu wheel=%llu f10=%llu tog=%llu proc=%llu "
                       "frames=%llu rend=%llu pres=%llu btn=%llu hover=%llu clk=%llu rel=%llu active=%08X hoverid=%08X "
                       "gapMax=%llu gapN=%llu lagMs=%.1f "
-                      "open=%d mouse=(%.0f,%.0f) wantMouse=%d wantKb=%d pxW=%d pxH=%d gmove=%llu gclick=%llu gwheel=%llu gkey=%llu kui=%llu\n",
+                      "open=%d mouse=(%.0f,%.0f) wantMouse=%d wantKb=%d pxW=%d pxH=%d gmove=%llu gclick=%llu gwheel=%llu gkey=%llu kui=%llu "
+                      "bub=(%d,%d,%d) turn=%lld moves=%d wact=%llu lastact=%s synth=%llu\n",
                       static_cast<unsigned long long>( now ), g_trace.events, g_trace.motion, g_trace.mouse_down,
                       g_trace.mouse_up, g_trace.wheel, g_trace.f10_keydown, g_trace.toggles, g_trace.process_calls,
                       g_trace.frames, g_trace.renders, g_trace.presents, g_trace.btn_clicks, g_trace.btn_hover,
@@ -241,7 +297,11 @@ void trace_maybe_log()
                       static_cast<unsigned long long>( g_trace.frame_gap_max_ms ), g_trace.frame_gap_n, lag,
                       g_open ? 1 : 0, mx, my, want_mouse, want_kb, g_dpi_win_w, g_dpi_win_h,
                       g_trace.game_mouse[0], g_trace.game_mouse[1], g_trace.game_mouse[2],
-                      g_trace.game_mouse[3], g_trace.key_ui );
+                      g_trace.game_mouse[3], g_trace.key_ui,
+                      world.valid ? world.x : -1, world.valid ? world.y : -1, world.valid ? world.z : -1,
+                      world.valid ? world.turn : -1, world.valid ? world.moves : -1,
+                      g_trace.world_actions,
+                      g_trace.last_action[0] != '\0' ? g_trace.last_action : "-", g_trace.synth_clicks );
         std::fclose( f );
     }
     g_trace.game_mouse[0] = g_trace.game_mouse[1] = g_trace.game_mouse[2] = 0;
@@ -267,19 +327,23 @@ void trace_key( const SDL_Event &ev, const char *route )
     if( !trace_on() ) {
         return;
     }
-    const char *const trace_path = SDL_getenv( "CBN_IMGUI_TRACE" );
-    const char *const path = ( trace_path != nullptr && trace_path[0] != '\0' &&
-                               std::string( trace_path ) != "1" ) ? trace_path : "imgui_trace.log";
+    const char *const path = trace_file_path();
     const char *const name = SDL_GetKeyName( ev.key.key );
+    const world_sample world = sample_world();
     if( FILE *const f = std::fopen( path, "a" ) ) {
         std::fprintf( f,
-                      "IMGUI_KEY t=%llu key=%s sym=%d sc=%d rep=%d mod=%d open=%d aim=%d text=%d popup=%d route=%s\n",
+                      "IMGUI_KEY t=%llu key=%s sym=%d sc=%d rep=%d mod=%d open=%d aim=%d text=%d popup=%d route=%s "
+                      "bub=(%d,%d,%d) turn=%lld moves=%d wact=%llu lastact=%s synth=%llu\n",
                       static_cast<unsigned long long>( SDL_GetTicks() ), name != nullptr ? name : "?",
                       static_cast<int>( ev.key.key ), static_cast<int>( ev.key.scancode ),
                       ev.key.repeat ? 1 : 0, static_cast<int>( ev.key.mod ), g_open ? 1 : 0,
                       ui2::aim::is_open() ? 1 : 0, ImGui::GetIO().WantTextInput ? 1 : 0,
                       ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
-                                          ImGuiPopupFlags_AnyPopupLevel ) ? 1 : 0, route );
+                                          ImGuiPopupFlags_AnyPopupLevel ) ? 1 : 0, route,
+                      world.valid ? world.x : -1, world.valid ? world.y : -1, world.valid ? world.z : -1,
+                      world.valid ? world.turn : -1, world.valid ? world.moves : -1,
+                      g_trace.world_actions,
+                      g_trace.last_action[0] != '\0' ? g_trace.last_action : "-", g_trace.synth_clicks );
         std::fclose( f );
     }
 }
@@ -443,6 +507,15 @@ void toggle()
     g_open = !g_open;
     if( trace_on() ) {
         ++g_trace.toggles;
+        if( g_open ) {
+            g_trace.post_close_frames = 0;
+            trace_world_state( "panel_open" );
+        } else {
+            // Snapshot the next two frames so the log has the exact world state
+            // right after the panel closes, before the next key can move it.
+            g_trace.post_close_frames = 2;
+            trace_world_state( "panel_close" );
+        }
     }
     if( g_open ) {
         // Do not enable SDL text input globally: wait until a widget reports
@@ -1001,6 +1074,17 @@ auto want_capture_mouse() -> bool
     return true;
 }
 
+auto world_mouse_allowed( const world_mouse_route &route ) -> bool
+{
+    // A wake event exists only to end the blocking input wait for a queued UI
+    // request. It carries no player intent, so no panel state can make it a
+    // world click (this used to arrive as SELECT and could start an auto-move).
+    if( route.synthetic ) {
+        return false;
+    }
+    return !( route.overlay_open && route.overlay_owns_mouse );
+}
+
 void set_mouse_passthrough( bool enabled )
 {
     g_mouse_passthrough = enabled;
@@ -1043,6 +1127,55 @@ void trace_button_click()
     if( trace_on() ) {
         ++g_trace.btn_clicks;
     }
+}
+
+auto trace_enabled() -> bool
+{
+    return trace_on();
+}
+
+void trace_world_state( const char *tag )
+{
+    if( !trace_on() ) {
+        return;
+    }
+    const char *const path = trace_file_path();
+    const world_sample world = sample_world();
+    if( FILE *const f = std::fopen( path, "a" ) ) {
+        std::fprintf( f,
+                      "IMGUI_WORLD t=%llu tag=%s open=%d aim=%d bub=(%d,%d,%d) turn=%lld moves=%d "
+                      "wact=%llu lastact=%s synth=%llu\n",
+                      static_cast<unsigned long long>( SDL_GetTicks() ), tag != nullptr ? tag : "?",
+                      g_open ? 1 : 0, ui2::aim::is_open() ? 1 : 0,
+                      world.valid ? world.x : -1, world.valid ? world.y : -1, world.valid ? world.z : -1,
+                      world.valid ? world.turn : -1, world.valid ? world.moves : -1,
+                      g_trace.world_actions,
+                      g_trace.last_action[0] != '\0' ? g_trace.last_action : "-", g_trace.synth_clicks );
+        std::fclose( f );
+    }
+}
+
+void trace_world_action( const char *ident )
+{
+    if( !trace_on() ) {
+        return;
+    }
+    ++g_trace.world_actions;
+    std::snprintf( g_trace.last_action, sizeof( g_trace.last_action ), "%s",
+                   ident != nullptr && ident[0] != '\0' ? ident : "-" );
+    trace_world_state( "action" );
+}
+
+void trace_synth_click()
+{
+    if( !trace_on() ) {
+        return;
+    }
+    // Fold into the click counter so `gclick` is truthful, and keep a separate
+    // total so a wake click is never mistaken for a player mouse release.
+    ++g_trace.synth_clicks;
+    ++g_trace.game_mouse[1];
+    trace_world_state( "synth_click=1" );
 }
 
 void trace_present()

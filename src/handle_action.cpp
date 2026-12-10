@@ -13,6 +13,7 @@
 #include "cata_imgui_ui2_vehicle.h"
 #include "cata_imgui_ui2_zone.h"
 #include "cata_imgui_ui2_world.h"
+#include "input.h"
 #include "advanced_inv.h"
 #include "animation.h"
 #include "armor_layers.h"
@@ -2133,6 +2134,29 @@ bool game::handle_action()
         }
     }
 #if defined( TILES )
+    // The overlay owns the pointer while it is open. When a focused button
+    // queues a deferred action, the platform layer fabricates a mouse wake
+    // event so the blocking input wait can end; parsing it as SELECT used to
+    // run a world click / auto-move from the button's position. Drop it here:
+    // the deferred request is taken at the top of the next handle_action.
+    // The guard runs before the diagnostic below, so a dropped wake event is
+    // never counted as a world action.
+    {
+        const auto raw = ctxt.get_raw_input();
+        if( raw.type == input_event_t::mouse &&
+            !cata_imgui::world_mouse_allowed( { .synthetic = raw.synthetic,
+                                                .overlay_open = cata_imgui::is_open(),
+                                                .overlay_owns_mouse = cata_imgui::want_capture_mouse() } ) ) {
+            return false;
+        }
+    }
+    // Diagnostic only (no-op unless CBN_IMGUI_TRACE is set): the world layer
+    // records every action it is about to resolve, so a snapshot can separate a
+    // delivered input from something else moving the avatar. Auto-move leaves
+    // the `action` ident empty, so fall back to the resolved action id.
+    if( cata_imgui::trace_enabled() ) {
+        cata_imgui::trace_world_action( action.empty() ? action_ident( act ).c_str() : action.c_str() );
+    }
     // Space is bound to "jump" in DEFAULTMODE. The SDL event layer already
     // assigns it to ImGui while the overlay is open, but keep a narrow fallback
     // here for synthetic/replayed input: UI focus must never move the avatar.
