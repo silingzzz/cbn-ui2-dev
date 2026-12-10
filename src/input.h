@@ -300,6 +300,15 @@ class input_manager
          * Defined in the respective platform wrapper, e.g. sdlcurse.cpp
          */
         input_event get_input_event();
+
+        /**
+         * Queue one event that the next get_input_event() returns instead of
+         * polling the platform. Normal play never queues anything; headless
+         * tests use it to drive the real input_context / game::handle_action
+         * path with an exact event (including its provenance flags).
+         */
+        void queue_input_event( input_event event ) { queued_input_events.push_back( event ); }
+
         /**
          * Resize & refresh if necessary, process all pending window events, and ignore keypresses
          */
@@ -354,6 +363,9 @@ class input_manager
         void load( const std::string &file_name, bool is_user_preferences );
 
         int input_timeout;
+
+        // Events injected through queue_input_event(), drained before polling.
+        std::vector<input_event> queued_input_events;
 
         t_input_event_list &get_or_create_event_list( const std::string &action_descriptor,
                 const std::string &context );
