@@ -418,11 +418,12 @@ auto anchor_after_action( Character &who, const aim_snapshot &snap,
     // The leftover stack. An in-place change keeps the reduced shape (charges,
     // contents and rot are not part of it), a removal keeps the key, but neither
     // alone names the stack: a colliding row shares the shape, and the freed key
-    // can be taken by the row that slid into the slot. Both branches therefore
-    // use the same collision criterion first - the candidate count recorded at
-    // selection time must be unchanged - and then require the exact leftover
-    // instances. Eating or using the whole selected item leaves no leftover and
-    // drops one candidate, so it clears instead of adopting the colliding row.
+    // can be taken by the row that slid into the slot. These remaining branches
+    // therefore use the same collision criterion first - the candidate count
+    // recorded at selection time must be unchanged - and then require the exact
+    // leftover instances. Eating or using the whole selected item leaves no
+    // leftover and drops one candidate, so it clears instead of adopting the
+    // colliding row.
     if( !collision_count_stable( snap, selection ) ) {
         result.status = aim_anchor_status::ambiguous;
         return result;
