@@ -390,13 +390,13 @@ auto anchor_after_action( Character &who, const aim_snapshot &snap,
     // over both the key and the collision criterion. A row that is gone (whole
     // item consumed) reports no result identity and falls through to the
     // existing rules, so it can never adopt a colliding row.
-    for( const std::string &result : expected.result_identities ) {
+    for( const std::string &result_fingerprint : expected.result_identities ) {
         int found = -1;
         int found_count = 0;
         for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
             const aim_row &row = snap.rows[i];
             if( row.source != selection.source || row.type_id != selection.type ||
-                row.identity.fingerprint != result ) {
+                row.identity.fingerprint != result_fingerprint ) {
                 continue;
             }
             found = static_cast<int>( i );
