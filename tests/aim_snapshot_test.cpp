@@ -2477,6 +2477,22 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
     CHECK( key_before != aim_row_key( *after_less ) );
     CHECK( key_before == aim_row_key( *after_more ) );
 
+    // Without the post-action fingerprint the same snapshot cannot name the row:
+    // the key now points at the collider and both rows share the reduced shape,
+    // so the per-frame rules report two candidates. This is the behaviour the
+    // action path used to hit.
+    const aim_anchor_result per_frame =
+        aim_anchor_selection( you, after, { .selection = selection } );
+    CHECK( per_frame.status == aim_anchor_status::ambiguous );
+    CHECK( per_frame.row == -1 );
+    const aim_anchor_result without_result = aim_anchor_selection(
+                                                you, after,
+                                                { .selection = selection,
+                                                  .mutations = { { .identity = selection.member_identities.front(),
+                                                                   .change = aim_member_change::changed } } } );
+    CHECK( without_result.status == aim_anchor_status::ambiguous );
+    CHECK( without_result.row == -1 );
+
     // The post-action fingerprint names the emptied bottle, so the anchor keeps
     // it even though the collider took the freed slot and the row count changed.
     const aim_anchor_result anchored = aim_anchor_selection(
