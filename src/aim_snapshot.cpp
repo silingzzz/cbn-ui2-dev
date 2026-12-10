@@ -264,6 +264,9 @@ auto collision_count_stable( const aim_snapshot &snap,
 /// stack; zero means the action touched another row.
 struct aim_expected_members {
     std::vector<std::string> identities;
+    /// Post-action fingerprints of the applied in-place changes. A survivor
+    /// names its own row even after restack moved the slot or split the stack.
+    std::vector<std::string> result_identities;
     int changed = 0;
     int applied = 0;
 };
@@ -290,6 +293,9 @@ auto expected_members_after( const aim_carried_selection &selection,
                 break;
             case aim_member_change::changed:
                 ++expected.changed;
+                if( !mutation.result_identity.empty() ) {
+                    expected.result_identities.push_back( mutation.result_identity );
+                }
                 break;
             case aim_member_change::removed:
                 break;
@@ -373,14 +379,51 @@ auto anchor_after_action( Character &who, const aim_snapshot &snap,
         return result;
     }
 
+    // An in-place change can report the instance's post-action fingerprint: the
+    // call site still held it after eating/drinking rewrote its charge or
+    // contents state. That fingerprint is the only evidence restack cannot
+    // invalidate. The slot key may now name the row that moved into the freed
+    // slot, the recorded member multiset may no longer fit because the stack was
+    // split into several rows, and the candidate count may even have changed
+    // (a split adds rows) - but the row whose front carries the changed
+    // instance's new fingerprint is still the selected stack. It therefore wins
+    // over both the key and the collision criterion. A row that is gone (whole
+    // item consumed) reports no result identity and falls through to the
+    // existing rules, so it can never adopt a colliding row.
+    for( const std::string &result_fingerprint : expected.result_identities ) {
+        int found = -1;
+        int found_count = 0;
+        for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+            const aim_row &row = snap.rows[i];
+            if( row.source != selection.source || row.type_id != selection.type ||
+                row.identity.fingerprint != result_fingerprint ) {
+                continue;
+            }
+            found = static_cast<int>( i );
+            ++found_count;
+        }
+        if( found_count > 1 ) {
+            result.status = aim_anchor_status::ambiguous;
+            return result;
+        }
+        if( found_count == 1 ) {
+            result.status = aim_anchor_status::migrated;
+            result.row = found;
+            result.selection = aim_carried_selection_from(
+                                   who, snap, snap.rows[static_cast<std::size_t>( found )] );
+            return result;
+        }
+    }
+
     // The leftover stack. An in-place change keeps the reduced shape (charges,
     // contents and rot are not part of it), a removal keeps the key, but neither
     // alone names the stack: a colliding row shares the shape, and the freed key
-    // can be taken by the row that slid into the slot. Both branches therefore
-    // use the same collision criterion first - the candidate count recorded at
-    // selection time must be unchanged - and then require the exact leftover
-    // instances. Eating or using the whole selected item leaves no leftover and
-    // drops one candidate, so it clears instead of adopting the colliding row.
+    // can be taken by the row that slid into the slot. These remaining branches
+    // therefore use the same collision criterion first - the candidate count
+    // recorded at selection time must be unchanged - and then require the exact
+    // leftover instances. Eating or using the whole selected item leaves no
+    // leftover and drops one candidate, so it clears instead of adopting the
+    // colliding row.
     if( !collision_count_stable( snap, selection ) ) {
         result.status = aim_anchor_status::ambiguous;
         return result;
