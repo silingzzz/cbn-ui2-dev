@@ -62,6 +62,12 @@ aim_carried_selection g_selected_anchor;
 int g_dest_index = 0;
 int g_move_amount = 1;
 bool g_move_pending = false;
+// What the right pane's move block drew in the last frame. The block is the
+// selected row's own control panel, so "what it showed" is a property of the
+// row, not of the last prompt: a cancelled drop confirmation must leave it
+// describing that row (or hidden for a row that cannot be moved), never a dead
+// copy of the prompt.
+ui2::aim::aim_move_panel_state g_move_panel;
 bool g_ground_open = false;
 int g_ground_target = 0;   // index into aim_move_targets()
 int g_selected_ground = -1;
@@ -1176,6 +1182,11 @@ auto status_text() -> std::string
     return g_status;
 }
 
+auto move_panel_state() -> aim_move_panel_state
+{
+    return g_move_panel;
+}
+
 auto status_geometry() -> aim_status_geometry
 {
     return g_status_geometry;
@@ -1223,6 +1234,7 @@ void reset_session()
     g_checked_keys.clear();
     g_move_pending = false;
     g_pickup_pending = false;
+    g_move_panel = {};
     g_selected_ground = -1;
     g_drop_confirm_key.clear();
     g_open_drop_confirm = false;
@@ -1725,6 +1737,10 @@ void draw()
 
     const aim_snapshot snap = build_aim_snapshot( get_avatar() );
     avatar &you = get_avatar();
+
+    // A frame that never reaches the move block leaves no record: "not drawn"
+    // and "drawn but hidden" must stay distinguishable to the frame test.
+    g_move_panel = {};
 
     // The activity owns the move from here on; once the game has consumed it the
     // button becomes available again on the next open.
@@ -2903,6 +2919,19 @@ void draw()
                 ImGui::TextDisabled( "移动活动进行中，完成后面板自动恢复。" );
             }
         }
+
+        // Recorded after the draw so the amount is the value the field really
+        // showed (post-clamp). The header above is drawn for every selection, so
+        // the block is on screen even for a row that cannot be moved.
+        g_move_panel = {
+            .valid = true,
+            .visible = true,
+            .batch = has_batch,
+            .amount = g_move_amount,
+            .amount_max = amount_max,
+            .row_key = active_row != nullptr ? row_key( *active_row ) : std::string(),
+            .row_name = active_row != nullptr ? plain_name_by_row( *active_row ) : std::string(),
+        };
     }
     ImGui::EndChild();
 

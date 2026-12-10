@@ -121,6 +121,24 @@ auto queue_container_action( const aim_row &row, const ui2::gear::container_key 
 /// Last player-facing status line (queue result, refusal reason, completion).
 auto status_text() -> std::string;
 
+/// What the right-hand detail pane's "移动 1–N 件到地图" block drew in the last
+/// drawn frame. The block belongs to the selected row: `visible` is false when
+/// the row cannot be moved to the map (worn/wielded) and nothing is batch
+/// checked, in which case only the refusal line is drawn. `amount` is the value
+/// the amount field showed, `amount_max` the cap it was clamped against and
+/// `row_name` the plain (colour-tag free) name it printed, so a regression can
+/// assert the block follows the selection instead of the last prompt.
+struct aim_move_panel_state {
+    bool valid = false;
+    bool visible = false;
+    bool batch = false;
+    int amount = 1;
+    int amount_max = 0;
+    std::string row_key;
+    std::string row_name;
+};
+auto move_panel_state() -> aim_move_panel_state;
+
 /// Screen-space rectangles recorded by the last drawn frame for the footer
 /// status line. `panel` is the whole AIM window, `clip` is the window's content
 /// clip rectangle and `text` is the status text's own item rect. Test telemetry:
