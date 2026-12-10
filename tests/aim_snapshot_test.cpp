@@ -2481,6 +2481,7 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
     // the key now points at the collider and both rows share the reduced shape,
     // so the per-frame rules report two candidates. This is the behaviour the
     // action path used to hit.
+    const std::string acted_identity = selection.member_identities.front();
     const aim_anchor_result per_frame =
         aim_anchor_selection( you, after, { .selection = selection } );
     CHECK( per_frame.status == aim_anchor_status::ambiguous );
@@ -2488,7 +2489,7 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
     const aim_anchor_result without_result = aim_anchor_selection(
                                                 you, after,
                                                 { .selection = selection,
-                                                  .mutations = { { .identity = selection.member_identities.front(),
+                                                  .mutations = { { .identity = acted_identity,
                                                                    .change = aim_member_change::changed } } } );
     CHECK( without_result.status == aim_anchor_status::ambiguous );
     CHECK( without_result.row == -1 );
@@ -2498,7 +2499,7 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
     const aim_anchor_result anchored = aim_anchor_selection(
                                            you, after,
                                            { .selection = selection,
-                                             .mutations = { { .identity = selection.member_identities.front(),
+                                             .mutations = { { .identity = acted_identity,
                                                               .result_identity = aim_item_fingerprint( *less ),
                                                               .change = aim_member_change::changed } } } );
     CHECK( anchored.status == aim_anchor_status::migrated );
