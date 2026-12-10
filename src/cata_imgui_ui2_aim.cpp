@@ -218,6 +218,10 @@ pending_action g_pending;
 bool g_activity_hold = false;
 std::string g_drop_confirm_key;
 bool g_open_drop_confirm = false;
+// The drop modal was on screen in the previous frame. A prompt can disappear
+// without running the cancel branch (ImGui-level close, panel teardown), and the
+// footer must then fall back to the selection instead of keeping the prompt.
+bool g_drop_confirm_shown = false;
 bool g_open_container_popup = false;
 // Highlighted destination in the container picker: an index into the rows that
 // can actually accept the item, so a disabled destination never receives the
@@ -345,6 +349,15 @@ void clear_selection()
     g_selected = -1;
     g_selected_key.clear();
     g_selected_anchor = {};
+}
+
+/// Put the footer back on the selected row after a dismissed prompt. Selecting a
+/// row and cancelling a modal must leave the same text, so the confirmation
+/// wording can never survive the popup that justified it. With no row left the
+/// footer is empty instead of describing an action that never happened.
+void restore_selection_status()
+{
+    g_status = g_selected >= 0 ? "已选中" : "";
 }
 
 /// Adopt, migrate or drop the selection from one anchor decision. The per-frame
@@ -1213,6 +1226,7 @@ void reset_session()
     g_selected_ground = -1;
     g_drop_confirm_key.clear();
     g_open_drop_confirm = false;
+    g_drop_confirm_shown = false;
     g_open_container_popup = false;
     g_container_cursor = -1;
     g_container_picker_visible = false;
@@ -1894,7 +1908,7 @@ void draw()
         // the strip buttons) under the pointer in the same frame. That shift is
         // how a click aimed at one strip button landed on its neighbour.
         g_scroll_to_selected = origin != aim_select_origin::mouse;
-        g_status = "已选中";
+        restore_selection_status();
     };
 
     auto select_all_visible = [&snap, &visible]() {
@@ -3011,6 +3025,7 @@ void draw()
             if( press_button( 100001, "关闭##aimdropclose", "关闭", true, ImVec2( 0.0f, 0.0f ) ) ||
                 ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
                 g_drop_confirm_key.clear();
+                restore_selection_status();
                 ImGui::CloseCurrentPopup();
             }
         } else {
@@ -3031,10 +3046,25 @@ void draw()
                               ImVec2( 80.0f, 0.0f ) ) ||
                 ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
                 g_drop_confirm_key.clear();
+                // Cancelling rejects the prompt, so the footer must fall back to
+                // the selected row's hint instead of keeping "请确认丢下 …".
+                restore_selection_status();
                 ImGui::CloseCurrentPopup();
             }
         }
         ImGui::EndPopup();
+    }
+    {
+        // A prompt can leave the screen without running either branch above
+        // (ImGui-level close, a future p_open button). Only a queued drop may
+        // keep the prompt text; every other close is a cancel.
+        const bool drop_confirm_open = ImGui::IsPopupOpen( "确认丢弃##aim" );
+        if( g_drop_confirm_shown && !drop_confirm_open &&
+            g_pending.kind != pending_kind::drop ) {
+            g_drop_confirm_key.clear();
+            restore_selection_status();
+        }
+        g_drop_confirm_shown = drop_confirm_open;
     }
 
     ImGui::Separator();
