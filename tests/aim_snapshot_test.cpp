@@ -49,6 +49,12 @@ void add_items( avatar &who, const std::string &type, int count )
     }
 }
 
+/// Restores the avatar on scope exit so a failed REQUIRE (for example the
+/// dead-avatar probe that zeroes every part) cannot leak hp=0 into later cases.
+struct avatar_reset_guard {
+    ~avatar_reset_guard() { clear_avatar(); }
+};
+
 auto find_row( const aim_snapshot &snap, const std::string &type_id ) -> const aim_row *
 {
     for( const aim_row &row : snap.rows ) {
@@ -2095,6 +2101,7 @@ TEST_CASE( "handle_action drops a queued overlay wake click", "[aim][ui][input]"
     // Headless tests have no tile context, so skip the animation redraw path.
     const auto no_animations = override_option( "ANIMATIONS", "false" );
     clear_avatar();
+    const avatar_reset_guard reset_avatar;
     avatar &you = get_avatar();
     you.clear_destination();
     ui2::aim::reset_session();
@@ -2133,7 +2140,6 @@ TEST_CASE( "handle_action drops a queued overlay wake click", "[aim][ui][input]"
     game_action_input_probe::handle_action( *g );
     CHECK( g->get_user_action_counter() == before_real + 1 );
 
-    clear_avatar();
     ui2::aim::reset_session();
     ui2::shell::reset_session();
     if( cata_imgui::is_open() != was_open ) {
@@ -3308,6 +3314,98 @@ TEST_CASE( "aim move block follows the selected row after a cancelled drop promp
         CHECK( moved.row_name.find( '<' ) == std::string::npos );
         CHECK( moved.row_name.find( "bottle" ) != std::string::npos );
     }
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim move block hidden with no selection", "[aim][ui]" )
+{
+    // With nothing selected and nothing batch checked the right pane must not
+    // draw the move block at all (it is the selected row's own control).
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+
+    const auto empty = ui2::aim::move_panel_state();
+    CHECK( empty.valid );
+    CHECK_FALSE( empty.visible );
+    CHECK_FALSE( empty.batch );
+    CHECK_FALSE( empty.active_item_line );
+    CHECK( empty.amount_max == 0 );
+    CHECK( empty.row_key.empty() );
+    CHECK( empty.row_name.empty() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim move block with worn row and batch selection", "[aim][ui]" )
+{
+    // A worn row cannot move to the map, but a batch check still makes the
+    // block visible. The block belongs to the batch then: it must not print the
+    // worn row as "当前物品", only the batch line and the per-row caps remain.
+    // The checked stack uses charges > 1 so amount_max proves the batch cap is
+    // the stack count, not a hard-coded 1.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "jeans" ), false ) );
+    add_items( you, "bandages", 2 );
+    ui2::aim::set_open( true );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int worn_idx = aim_row_index_of( snap, "jeans" );
+    REQUIRE( worn_idx >= 0 );
+    REQUIRE( aim_row_index_of( snap, "bandages" ) >= 0 );
+    int expected_batch_max = 0;
+    for( const aim_row &row : snap.rows ) {
+        if( row.source == aim_row_source::backpack ) {
+            expected_batch_max = std::max( expected_batch_max, row.count );
+        }
+    }
+    REQUIRE( expected_batch_max > 1 );
+    ui2::aim::select_row( snap, worn_idx );
+    REQUIRE( ui2::aim::selected_index() == worn_idx );
+
+    // Frame 1 takes focus; frame 2 runs the panel's own Ctrl+A select-all.
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    io.AddKeyEvent( ImGuiMod_Ctrl, true );
+    io.AddKeyEvent( ImGuiKey_A, true );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    io.AddKeyEvent( ImGuiKey_A, false );
+    io.AddKeyEvent( ImGuiMod_Ctrl, false );
+    REQUIRE( ui2::aim::status_text().find( "已全选" ) != std::string::npos );
+
+    // Frame 3 rebuilds the block from the new batch and the unchanged worn row.
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+
+    const auto state = ui2::aim::move_panel_state();
+    CHECK( state.valid );
+    CHECK( state.visible );
+    CHECK( state.batch );
+    CHECK_FALSE( state.active_item_line );
+    CHECK( state.amount_max == expected_batch_max );
+    CHECK( state.row_key == ui2::aim::selected_key() );
+    CHECK( state.amount >= 1 );
+    CHECK( state.amount <= state.amount_max );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();

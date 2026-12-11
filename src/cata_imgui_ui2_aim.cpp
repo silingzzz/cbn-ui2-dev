@@ -25,6 +25,7 @@
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_zone.h"
 #include "character.h"
+#include "debug.h"
 #include "examine_item_menu.h"
 #include "game_inventory.h"
 #include "input.h"
@@ -65,8 +66,8 @@ bool g_move_pending = false;
 // What the right pane's move block drew in the last frame. The block is the
 // selected row's own control panel, so "what it showed" is a property of the
 // row, not of the last prompt: a cancelled drop confirmation must leave it
-// describing that row (or hidden for a row that cannot be moved), never a dead
-// copy of the prompt.
+// describing that row (or hidden for a row that cannot be moved unless a batch
+// is checked), never a dead copy of the prompt.
 ui2::aim::aim_move_panel_state g_move_panel;
 bool g_ground_open = false;
 int g_ground_target = 0;   // index into aim_move_targets()
@@ -86,6 +87,10 @@ bool g_clear_search_focus_pending = false;
 // place conflict/selection-loss messages reach the player, so a frame test can
 // assert it is really inside the window instead of trusting the layout order.
 ui2::aim::aim_status_geometry g_status_geometry;
+// Whether the last drawn frame's footer fell outside the content clip. Logged
+// on the transition into overflow instead of every frame, so a layout
+// regression is visible in the log without flooding it.
+bool g_status_overflow = false;
 std::vector<std::string> g_checked_keys;
 bool g_scroll_to_selected = false;
 // Navigation captured at the SDL event layer, applied by draw() against the
@@ -1268,6 +1273,7 @@ void reset_session()
     }
     g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
     g_status_geometry = {};
+    g_status_overflow = false;
     g_last_hotkey = ui2::aim::aim_hotkey_event{};
     g_focus_search_pending = false;
     g_clear_search_focus_pending = false;
@@ -1788,8 +1794,10 @@ void draw()
     if( !ImGui::Begin( "新版 AIM（开发预览）· 背包/装备", &g_open ) ) {
         // Collapsed window: the body is skipped, so no row was laid out. Clicks
         // captured while it stays folded must not queue up for the frame that
-        // expands it again.
+        // expands it again, and last frame's footer geometry must not keep
+        // claiming a drawn frame.
         discard_pending_clicks();
+        g_status_geometry = {};
         ImGui::End();
         return;
     }
@@ -2774,6 +2782,10 @@ void draw()
     ImGui::SameLine();
     if( ImGui::BeginChild( "aim_right_panel", ImVec2( 0.0f, content_height ), true ) ) {
         const float inner_height = ImGui::GetContentRegionAvail().y;
+        // The detail scroll keeps a 120 px floor so a short window never squeezes
+        // it to nothing. Raising it would only push the fixed-height move block
+        // further past the clip; the floor is not what overflows, the window's
+        // own minimum size is, so it stays as is.
         if( ImGui::BeginChild( "aim_detail_scroll", ImVec2( 0.0f, std::max( 120.0f, inner_height - 292.0f ) ),
                                false ) ) {
             if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
@@ -2937,6 +2949,7 @@ void draw()
             .valid = true,
             .visible = block_visible,
             .batch = has_batch,
+            .active_item_line = active_movable,
             .amount = g_move_amount,
             .amount_max = block_visible ? amount_max : 0,
             .row_key = active_row != nullptr ? row_key( *active_row ) : std::string(),
@@ -3130,6 +3143,22 @@ void draw()
             .text = { .x0 = text_min.x, .y0 = text_min.y,
                       .x1 = text_max.x, .y1 = text_max.y },
         };
+    }
+    {
+        const auto &footer = g_status_geometry;
+        const auto overflow = footer.text.x0 < footer.clip.x0 ||
+                              footer.text.x1 > footer.clip.x1 ||
+                              footer.text.y0 < footer.clip.y0 ||
+                              footer.text.y1 > footer.clip.y1;
+        if( overflow && !g_status_overflow ) {
+            DebugLog( DL::Warn, DC::Main )
+                    << "AIM footer status is outside the content clip: text=("
+                    << footer.text.x0 << "," << footer.text.y0 << ")-("
+                    << footer.text.x1 << "," << footer.text.y1 << ") clip=("
+                    << footer.clip.x0 << "," << footer.clip.y0 << ")-("
+                    << footer.clip.x1 << "," << footer.clip.y1 << ")";
+        }
+        g_status_overflow = overflow;
     }
     ImGui::SameLine();
     ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品仍走旧 AIM）" );
