@@ -2196,10 +2196,13 @@ auto row_index_for_pointer( avatar &who, const aim_snapshot &snap, item *target 
 /// anything, so every "anchor is on this row" check resolves its row here.
 auto present_row_index( avatar &who, const aim_snapshot &snap, item *target ) -> int
 {
+    // Resolve first, report second: a destroyed instance is the usual reason its
+    // row is missing, and reading it for the diagnostic would dereference it
+    // before REQUIRE ever gets to say that the row must exist.
     const int row = row_index_for_pointer( who, snap, target );
-    INFO( "target row must exist: "
-          << ( target != nullptr ? target->typeId().str() : std::string( "<null>" ) ) );
     REQUIRE( row >= 0 );
+    INFO( "target row " << row << " is "
+          << ( target != nullptr ? target->typeId().str() : std::string( "<null>" ) ) );
     return row;
 }
 
@@ -3561,7 +3564,7 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     ui2::aim::reset_session();
 }
 
-TEST_CASE( "aim selected and checked row consumed whole reports the identity refusal last",
+TEST_CASE( "aim selected and checked row consumed whole: refusal beats the same-frame batch notice",
            "[aim][ui][gear]" )
 {
     clear_avatar();
@@ -3605,7 +3608,10 @@ TEST_CASE( "aim selected and checked row consumed whole reports the identity ref
     // summary (that summary only reports a dropped check). The batch notice must
     // still follow once the refusal's hold runs out.
     const std::string refusal = ui2::aim::status_text();
-    CHECK( refusal.find( "已清除选择" ) != std::string::npos );
+    // The wording of the reason depends on the identity rule's branch (an
+    // ambiguous collision or a vanished instance); assert the meaning both
+    // share instead of pinning this case to one branch.
+    CHECK( refusal.find( "已清除" ) != std::string::npos );
     CHECK( refusal.find( "勾选" ) == std::string::npos );
     CHECK( refusal.find( "已食用" ) == std::string::npos );
     CHECK( refusal.find( "进食已开始" ) == std::string::npos );
@@ -3626,6 +3632,93 @@ TEST_CASE( "aim selected and checked row consumed whole reports the identity ref
     const std::string notice = ui2::aim::status_text();
     CHECK( notice.find( "勾选" ) != std::string::npos );
     CHECK( notice.find( "已清除选择" ) == std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim second action inside one hold window keeps both batch notices",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // First action eats this checked stack whole and drops its check.
+    auto eaten_item = item::spawn( "bread" );
+    eaten_item->charges = 1;
+    item *eaten = &you.i_add( std::move( eaten_item ) );
+    // Two more checks the test removes by hand after the first action, so the
+    // second action drops two checks. Its summary therefore differs from the
+    // first one's (conflict line vs batch line) and both must reach the footer.
+    item *knife = add_tagged_item( you, "pockknife", "gone-later" );
+    item *rag = add_tagged_item( you, "rag", "gone-later" );
+    REQUIRE( eaten != nullptr );
+    REQUIRE( knife != nullptr );
+    REQUIRE( rag != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, eaten ) ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, knife ) ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, rag ) ) );
+    REQUIRE( ui2::aim::checked_count() == 3 );
+    const std::optional<aim_row> eaten_row = row_for_pointer( you, snap, eaten );
+    REQUIRE( eaten_row );
+
+    REQUIRE( ui2::aim::queue_row_action( *eaten_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    CHECK( ui2::aim::checked_count() == 2 );
+
+    // No frame is drawn between the two actions: the second one runs inside the
+    // first line's hold window, which is where the single notice slot used to
+    // overwrite the first summary without a trace. The second action eats an
+    // unchecked stack whole, so only the batch summary reports anything.
+    const auto detached_knife = you.inv_remove_item( knife );
+    const auto detached_rag = you.inv_remove_item( rag );
+    REQUIRE( detached_knife );
+    REQUIRE( detached_rag );
+    auto snack_item = item::spawn( "bread" );
+    snack_item->charges = 1;
+    item *snack = &you.i_add( std::move( snack_item ) );
+    REQUIRE( snack != nullptr );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> snack_row = row_for_pointer( you, after, snack );
+    REQUIRE( snack_row );
+    REQUIRE( ui2::aim::queue_row_action( *snack_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    CHECK( ui2::aim::checked_count() == 0 );
+
+    // Policy: the summaries queue and each gets its own hold window, oldest
+    // first, so the second action cannot silently swallow the first one's
+    // report. The first action's line is the identity-conflict summary (the
+    // checked stack vanished, changing its candidate count); the second action
+    // drops two checks and reports the batch line.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    std::vector<std::string> seen;
+    for( int frame = 0; frame < status_flush_frame_budget; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+        if( seen.empty() || seen.back() != ui2::aim::status_text() ) {
+            seen.push_back( ui2::aim::status_text() );
+        }
+    }
+    const auto first_notice = std::ranges::find_if( seen, []( const std::string &text ) {
+        return text.find( "同型物品指纹冲突" ) != std::string::npos;
+    } );
+    const auto second_notice = std::ranges::find_if( seen, []( const std::string &text ) {
+        return text.find( "批量勾选：2 行" ) != std::string::npos;
+    } );
+    REQUIRE( first_notice != seen.end() );
+    REQUIRE( second_notice != seen.end() );
+    CHECK( second_notice > first_notice );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
