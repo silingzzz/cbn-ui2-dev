@@ -485,10 +485,12 @@ auto item_still_carried( Character &who, const item *target ) -> bool
 /// knows); the same anchor function the frame uses turns that into "which row
 /// still holds the leftovers" without re-identifying a row by slot.
 ///
-/// `had_selection` is whether a row was really selected before the action. A
-/// refusal only means something then: acting on an unchecked, unselected row is
-/// how that row becomes selected, and if it vanished there is no selection to
-/// clear, so the action's own success line stays in the footer.
+/// `had_selection` is whether the acted row itself was the selected one before
+/// the action. A refusal only means something then: acting on an unchecked,
+/// unselected row is how that row becomes selected, and if it vanished there is
+/// no selection to clear, so the action's own success line stays in the footer.
+/// Callers never run this for an action on a different row, so that selection
+/// stays untouched.
 struct aim_selection_refresh {
     const aim_snapshot &snap;
     const aim_carried_selection &selection;
@@ -940,7 +942,13 @@ void apply_pending_action()
                     break;
                 }
             }
-            const bool had_selection = g_selected >= 0;
+            // The selection belongs to one row. An action on a different row
+            // must not re-resolve (or clear) it: `acted_row == g_selected` is the
+            // only case where the acted anchor speaks for the selection. With no
+            // selection at all the action still selects the acted row, which is
+            // the panel's existing "act to focus" behaviour.
+            const bool selection_was_acted = acted_row >= 0 && acted_row == g_selected;
+            const bool selection_may_refresh = selection_was_acted || g_selected < 0;
             bool action_completed = false;
             switch( pending.kind ) {
                 case pending_kind::use:
@@ -1056,11 +1064,11 @@ void apply_pending_action()
                 // One post-action snapshot for both anchors: the selected row
                 // and the checked batch must judge the same live state.
                 const aim_snapshot after = build_aim_snapshot( you );
-                if( !acted_anchor.key.empty() ) {
+                if( selection_may_refresh && !acted_anchor.key.empty() ) {
                     keep_selection_after_action( { .snap = after,
                                                    .selection = acted_anchor,
                                                    .mutations = mutations,
-                                                   .had_selection = had_selection } );
+                                                   .had_selection = selection_was_acted } );
                 }
                 if( !g_checked_anchors.empty() ) {
                     // The check the action really ran on gets the same member
