@@ -3090,6 +3090,142 @@ TEST_CASE( "aim batch keeps checks across a filter change", "[aim][ui]" )
     ui2::aim::reset_session();
 }
 
+// ---------------------------------------------------------------------------
+// 0.3.7: the checked batch gets the same post-action mutation evidence the
+// selected row gets, and an action's success line survives the next frame's
+// derived batch notice.
+// ---------------------------------------------------------------------------
+
+TEST_CASE( "aim batch keeps the check when an action consumes part of a colliding stack",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // Two bread stacks whose reduced selection fingerprints collide (charges
+    // dropped). `burnt` keeps the game from merging them and is not part of the
+    // fingerprint, so only the charge counts tell the full identities apart.
+    auto consumed_item = item::spawn( "bread" );
+    consumed_item->charges = 3;
+    item *consumed = &you.i_add( std::move( consumed_item ) );
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 1;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    REQUIRE( consumed != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const std::optional<aim_row> consumed_row = row_for_pointer( you, snap, consumed );
+    const std::optional<aim_row> collider_row = row_for_pointer( you, snap, collider );
+    REQUIRE( consumed_row );
+    REQUIRE( collider_row );
+    CHECK( consumed_row->selection_fingerprint == collider_row->selection_fingerprint );
+    CHECK( consumed_row->identity.fingerprint != collider_row->identity.fingerprint );
+
+    const int consumed_index = row_index_for_pointer( you, snap, consumed );
+    REQUIRE( consumed_index >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, consumed_index ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    // Eat one charge out of the checked three-charge stack. The instance stays
+    // in place with a new full identity, but the reduced shape still collides
+    // with the neighbour and the collision count is unchanged.
+    REQUIRE( ui2::aim::queue_row_action( *consumed_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    REQUIRE( consumed->charges == 2 );
+    CHECK( collider->charges == 1 );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 2 );
+    const std::optional<aim_row> after_consumed = row_for_pointer( you, after, consumed );
+    REQUIRE( after_consumed );
+    // The old batch ran the per-frame rule alone: both rows still carry the
+    // recorded reduced shape, so that rule cannot tell them apart and drops the
+    // check. This is the behaviour this case pins.
+    const aim_carried_selection per_frame_anchor =
+        aim_carried_selection_from( you, snap, *consumed_row );
+    const aim_anchor_result per_frame =
+        aim_anchor_selection( you, after, { .selection = per_frame_anchor } );
+    CHECK( per_frame.status == aim_anchor_status::ambiguous );
+    CHECK( per_frame.row == -1 );
+
+    // The panel answered the action with the member evidence, so the check
+    // followed the consumed stack to its new identity instead of being dropped.
+    ui2::aim::revalidate_checks( after );
+    CHECK( ui2::aim::checked_count() == 1 );
+    REQUIRE( ui2::aim::checked_keys().size() == 1 );
+    CHECK( ui2::aim::checked_keys().front() == aim_row_key( *after_consumed ) );
+    CHECK( ui2::aim::status_text().find( "冲突" ) == std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch status keeps the action message", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // The checked stack is eaten whole, so the batch necessarily drops its check
+    // and wants to report that. The report must not hide what just happened.
+    auto eaten_item = item::spawn( "bread" );
+    eaten_item->charges = 1;
+    item *eaten = &you.i_add( std::move( eaten_item ) );
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 2;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    REQUIRE( eaten != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const int eaten_index = row_index_for_pointer( you, snap, eaten );
+    REQUIRE( eaten_index >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, eaten_index ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    REQUIRE( ui2::aim::queue_row_action( snap.rows[static_cast<std::size_t>( eaten_index )],
+                                        ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    // The success line is the eat result (an activity began, so the panel says
+    // so) and stays the footer text for the first frame after the action.
+    const std::string success = ui2::aim::status_text();
+    REQUIRE( ( success.find( "已食用" ) != std::string::npos ||
+               success.find( "进食已开始" ) != std::string::npos ) );
+    CHECK( ui2::aim::checked_count() == 0 );
+
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    CHECK( ui2::aim::status_text() == success );
+
+    // The hold is short: once it runs out the deferred batch notice is shown,
+    // so the success line is protected, not permanently silencing the footer.
+    for( int frame = 0; frame < 32; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+    CHECK( ui2::aim::status_text().find( "勾选" ) != std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim row hotkeys map E W T C D and Enter to one action each", "[aim][ui]" )
 {
     using ui2::aim::row_hotkey;
