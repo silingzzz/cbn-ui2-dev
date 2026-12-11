@@ -485,6 +485,24 @@ auto shift_backpack_slot( avatar &who, item *sibling, const std::string &type ) 
     return add_tagged_item( who, type, "decoy" );
 }
 
+/// Row the checked anchor currently names, resolved through the same identity
+/// rule the panel runs; -1 when it names no live row. Tests assert "same row"
+/// this way instead of comparing row-key strings, because a backpack key is only
+/// slot + type and cannot tell two instances apart.
+auto anchored_row( avatar &who, const aim_snapshot &snap,
+                   const aim_carried_selection &anchor ) -> int
+{
+    const aim_anchor_result anchored =
+        aim_anchor_selection( who, snap, { .selection = anchor } );
+    return anchored.status == aim_anchor_status::kept ||
+           anchored.status == aim_anchor_status::migrated ? anchored.row : -1;
+}
+
+/// Drawn frames a regression may take to flush a held status line. Generous
+/// relative to the hold itself, so tests wait for the real transition instead of
+/// pinning the implementation's frame count.
+constexpr int status_flush_frame_budget = 120;
+
 } // namespace
 
 TEST_CASE( "aim inline wear keeps the selection on the same instance",
@@ -3197,9 +3215,13 @@ TEST_CASE( "aim batch status keeps the action message", "[aim][ui][gear]" )
     REQUIRE( ui2::aim::queue_row_action( snap.rows[static_cast<std::size_t>( eaten_index )],
                                         ui2::aim::row_action::eat ) );
     REQUIRE( ui2::aim::take_deferred_action() );
+    // Bread is consumed in place: the immediate path has no activity to hold the
+    // overlay, so the deferred notice is flushed by the drawn hold alone.
+    CHECK_FALSE( you.activity );
     finish_activity( you );
-    // The success line is the eat result (an activity began, so the panel says
-    // so) and stays the footer text for the first frame after the action.
+    // The success line is the eat result (the immediate consume path, so the
+    // panel says so) and stays the footer text for the first frame after the
+    // action.
     const std::string success = ui2::aim::status_text();
     REQUIRE( ( success.find( "已食用" ) != std::string::npos ||
                success.find( "进食已开始" ) != std::string::npos ) );
@@ -3215,11 +3237,82 @@ TEST_CASE( "aim batch status keeps the action message", "[aim][ui][gear]" )
 
     // The hold is short: once it runs out the deferred batch notice is shown,
     // so the success line is protected, not permanently silencing the footer.
-    for( int frame = 0; frame < 32; ++frame ) {
+    // Draw until the footer changes instead of assuming the hold's frame count.
+    int frames = 0;
+    while( ui2::aim::status_text() == success && frames < status_flush_frame_budget ) {
         ImGui::NewFrame();
         ui2::aim::draw();
         ImGui::EndFrame();
+        ++frames;
     }
+    CHECK( frames < status_flush_frame_budget );
+    CHECK( ui2::aim::status_text().find( "勾选" ) != std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch notice survives the activity hold", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // A use that starts a real activity: the hand-crank charger is a TOOL whose
+    // HAND_CRANK actor assigns ACT_HAND_CRANK while its rechargeable magazine is
+    // not full.
+    auto crank_item = item::spawn( "hand_crank_charger" );
+    // Rechargeable magazine not full so HAND_CRANK assigns the activity; the
+    // charge level itself does not matter because the test zeroes its moves.
+    crank_item->ammo_set( itype_id( "battery" ), 99 );
+    item *crank = &you.i_add( std::move( crank_item ) );
+    item *checked = add_tagged_item( you, "rag", "checked" );
+    REQUIRE( crank != nullptr );
+    REQUIRE( checked != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int crank_index = row_index_for_pointer( you, snap, crank );
+    const int checked_index = row_index_for_pointer( you, snap, checked );
+    REQUIRE( crank_index >= 0 );
+    REQUIRE( checked_index >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, checked_index ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    // The checked stack leaves before the use runs, so the action's post-action
+    // refresh has to report it. That notice lands behind the use success line,
+    // which is exactly the state the activity completion path used to discard.
+    auto removed = you.inv_remove_item( checked );
+    REQUIRE( removed );
+
+    REQUIRE( ui2::aim::queue_row_action( snap.rows[static_cast<std::size_t>( crank_index )],
+                                        ui2::aim::row_action::use ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    REQUIRE( you.activity );
+    CHECK( ui2::aim::checked_count() == 0 );
+    CHECK( ui2::aim::status_text().find( "使用已开始" ) != std::string::npos );
+
+    // Skip the charge interval: a zero-move activity finishes on the next turn,
+    // which is the same completion path poll_activity_hold waits for.
+    you.activity->moves_left = 0;
+    finish_activity( you );
+    REQUIRE_FALSE( you.activity );
+    REQUIRE( ui2::aim::poll_activity_hold() );
+    const std::string completed = ui2::aim::status_text();
+    REQUIRE( completed.find( "活动已完成" ) != std::string::npos );
+
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    // Draw until the completion line changes: the batch summary it replaced must
+    // still reach the player after the activity finished.
+    int frames = 0;
+    while( ui2::aim::status_text() == completed && frames < status_flush_frame_budget ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+        ++frames;
+    }
+    CHECK( frames < status_flush_frame_budget );
     CHECK( ui2::aim::status_text().find( "勾选" ) != std::string::npos );
 
     ui2::aim::set_open( false );
@@ -3284,14 +3377,78 @@ TEST_CASE( "aim batch action on one checked row leaves the other check alone",
 
     ui2::aim::revalidate_checks( after );
     CHECK( ui2::aim::checked_count() == 2 );
-    REQUIRE( ui2::aim::checked_keys().size() == 2 );
-    // The acted check follows its stack to the new identity.
-    CHECK( ui2::aim::checked_keys()[1] == aim_row_key( *after_consumed ) );
-    // The unrelated check still names the knife instance; a restack may move its
-    // slot, which the key reflects, but it is never retargeted at the bread.
-    CHECK( ui2::aim::checked_keys()[0] == aim_row_key( *after_knife ) );
-    CHECK( ui2::aim::checked_keys()[0] != aim_row_key( *after_consumed ) );
-    CHECK( aim_row_key( *after_consumed ) != aim_row_key( *after_knife ) );
+    const std::vector<aim_carried_selection> checks = ui2::aim::checked_anchors();
+    REQUIRE( checks.size() == 2 );
+    // Identity, not key strings: the acted check follows the bread instance that
+    // lost a charge, and the unrelated check still names the knife.
+    CHECK( anchored_row( you, after, checks[1] ) ==
+           row_index_for_pointer( you, after, consumed ) );
+    CHECK( anchored_row( you, after, checks[0] ) ==
+           row_index_for_pointer( you, after, knife ) );
+    CHECK( row_index_for_pointer( you, after, knife ) !=
+           row_index_for_pointer( you, after, consumed ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch evidence reaches the middle check of three", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // Three checked rows with the acted one in the middle: a dispatcher that
+    // sends the action evidence to the first or last entry, or to a fixed slot,
+    // cannot pass this case.
+    item *first = add_tagged_item( you, "pockknife", "first" );
+    auto consumed_item = item::spawn( "bread" );
+    consumed_item->charges = 3;
+    item *consumed = &you.i_add( std::move( consumed_item ) );
+    item *last = add_tagged_item( you, "rag", "last" );
+    // A colliding bread forces the per-frame rule to be ambiguous, so the middle
+    // check can only survive through the action's member evidence.
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 1;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    REQUIRE( first != nullptr );
+    REQUIRE( consumed != nullptr );
+    REQUIRE( last != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 4 );
+    const std::optional<aim_row> consumed_row = row_for_pointer( you, snap, consumed );
+    REQUIRE( consumed_row );
+    const int consumed_index = row_index_for_pointer( you, snap, consumed );
+    REQUIRE( consumed_index >= 0 );
+
+    REQUIRE( ui2::aim::toggle_checked_row(
+                 snap, row_index_for_pointer( you, snap, first ) ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, consumed_index ) );
+    REQUIRE( ui2::aim::toggle_checked_row(
+                 snap, row_index_for_pointer( you, snap, last ) ) );
+    REQUIRE( ui2::aim::checked_count() == 3 );
+
+    REQUIRE( ui2::aim::queue_row_action( *consumed_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    REQUIRE( consumed->charges == 2 );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 4 );
+    ui2::aim::revalidate_checks( after );
+    CHECK( ui2::aim::checked_count() == 3 );
+    const std::vector<aim_carried_selection> checks = ui2::aim::checked_anchors();
+    REQUIRE( checks.size() == 3 );
+    CHECK( anchored_row( you, after, checks[0] ) ==
+           row_index_for_pointer( you, after, first ) );
+    CHECK( anchored_row( you, after, checks[1] ) ==
+           row_index_for_pointer( you, after, consumed ) );
+    CHECK( anchored_row( you, after, checks[2] ) ==
+           row_index_for_pointer( you, after, last ) );
     ui2::aim::reset_session();
 }
 
@@ -3365,12 +3522,16 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     ui2::aim::revalidate_selection( after );
     ui2::aim::revalidate_checks( after );
     CHECK( ui2::aim::checked_count() == 2 );
-    REQUIRE( ui2::aim::checked_keys().size() == 2 );
-    // Both checks still name their own instance (a restack may move the slot, so
-    // compare the post-action row keys) and neither moved onto another row.
-    CHECK( ui2::aim::checked_keys()[0] == aim_row_key( *after_bread ) );
-    CHECK( ui2::aim::checked_keys()[1] == aim_row_key( *after_knife ) );
-    CHECK( ui2::aim::checked_keys()[0] != aim_row_key( *after_hammer ) );
+    const std::vector<aim_carried_selection> checks = ui2::aim::checked_anchors();
+    REQUIRE( checks.size() == 2 );
+    // Both checks still name their own instance, resolved through the anchor
+    // identity rule; neither moved onto the acted or selected row.
+    CHECK( anchored_row( you, after, checks[0] ) ==
+           row_index_for_pointer( you, after, checked_bread ) );
+    CHECK( anchored_row( you, after, checks[1] ) ==
+           row_index_for_pointer( you, after, knife ) );
+    CHECK( anchored_row( you, after, checks[0] ) !=
+           row_index_for_pointer( you, after, hammer ) );
     CHECK( ui2::aim::selected_key() == aim_row_key( *after_hammer ) );
     CHECK( ui2::aim::status_text().find( "已清除" ) == std::string::npos );
     CHECK( ui2::aim::status_text().find( "冲突" ) == std::string::npos );
@@ -3428,11 +3589,17 @@ TEST_CASE( "aim selected and checked row consumed whole reports the identity ref
     aim_imgui_test_context imgui;
     REQUIRE( imgui.valid() );
     ui2::aim::set_open( true );
-    for( int frame = 0; frame < 32; ++frame ) {
+    // The refusal ends the hold, so it must not change on any drawn frame: loop
+    // until it would change, bounded by the flush budget instead of a magic
+    // frame count.
+    int frames = 0;
+    while( ui2::aim::status_text() == refusal && frames < status_flush_frame_budget ) {
         ImGui::NewFrame();
         ui2::aim::draw();
         ImGui::EndFrame();
+        ++frames;
     }
+    CHECK( frames == status_flush_frame_budget );
     CHECK( ui2::aim::status_text() == refusal );
 
     ui2::aim::set_open( false );
