@@ -91,7 +91,11 @@ ui2::aim::aim_status_geometry g_status_geometry;
 // on the transition into overflow instead of every frame, so a layout
 // regression is visible in the log without flooding it.
 bool g_status_overflow = false;
-std::vector<std::string> g_checked_keys;
+// Checked rows. Each entry is the same carried-selection anchor the selected
+// row keeps (key + member fingerprints), so a restack that shifts a stack's
+// slot keeps the check while a colliding same-type stack that takes the slot is
+// never adopted. Re-validated once per frame, like the selection.
+std::vector<aim_carried_selection> g_checked_anchors;
 bool g_scroll_to_selected = false;
 // Navigation captured at the SDL event layer, applied by draw() against the
 // current filter. Keeping it out of ImGui's key state makes it independent of
@@ -527,18 +531,80 @@ auto find_row_index( const aim_snapshot &snap, const std::string &key ) -> int
     return -1;
 }
 
-auto is_checked( const std::string &key ) -> bool
+auto is_checked( const aim_row &row ) -> bool
 {
-    return std::find( g_checked_keys.begin(), g_checked_keys.end(), key ) != g_checked_keys.end();
+    const std::string key = row_key( row );
+    return std::ranges::any_of( g_checked_anchors,
+                                [&key]( const aim_carried_selection &anchor ) {
+        return anchor.key == key;
+    } );
 }
 
-void toggle_checked( const std::string &key )
+/// Add or remove `row`'s check. The anchor captures the stack's members now, so
+/// a later restack can keep the check on the same stack instead of on its slot.
+auto toggle_checked( const aim_snapshot &snap, std::size_t index ) -> bool
 {
-    const auto it = std::find( g_checked_keys.begin(), g_checked_keys.end(), key );
-    if( it == g_checked_keys.end() ) {
-        g_checked_keys.push_back( key );
-    } else {
-        g_checked_keys.erase( it );
+    const aim_row &row = snap.rows[index];
+    const std::string key = row_key( row );
+    const auto it = std::ranges::find_if( g_checked_anchors,
+                                          [&key]( const aim_carried_selection &anchor ) {
+        return anchor.key == key;
+    } );
+    if( it != g_checked_anchors.end() ) {
+        g_checked_anchors.erase( it );
+        return false;
+    }
+    g_checked_anchors.push_back( aim_carried_selection_from( get_avatar(), snap, row ) );
+    return true;
+}
+
+/// Re-run the selected-row identity rule for every checked row. A check whose
+/// stack shifted slots follows it, a vanished row drops out, and an ambiguous
+/// fingerprint collision drops only that entry: the batch never guesses. Two
+/// checks that restack merged onto one row collapse to one.
+auto refresh_checked_anchors( const aim_snapshot &snap ) -> void
+{
+    if( g_checked_anchors.empty() ) {
+        return;
+    }
+    std::vector<aim_carried_selection> kept;
+    kept.reserve( g_checked_anchors.size() );
+    int gone = 0;
+    int ambiguous = 0;
+    for( const aim_carried_selection &anchor : g_checked_anchors ) {
+        aim_anchor_result anchored =
+            aim_anchor_selection( get_avatar(), snap, { .selection = anchor } );
+        switch( anchored.status ) {
+            case aim_anchor_status::kept:
+            case aim_anchor_status::migrated: {
+                const bool duplicate = std::ranges::any_of(
+                                           kept, [&anchored]( const aim_carried_selection &other ) {
+                    return other.key == anchored.selection.key;
+                } );
+                if( !duplicate ) {
+                    kept.push_back( std::move( anchored.selection ) );
+                }
+                break;
+            }
+            case aim_anchor_status::ambiguous:
+                ++ambiguous;
+                break;
+            case aim_anchor_status::gone:
+            case aim_anchor_status::none:
+                ++gone;
+                break;
+        }
+    }
+    g_checked_anchors = std::move( kept );
+    if( ambiguous > 0 ) {
+        char msg[128];
+        std::snprintf( msg, sizeof( msg ),
+                       "同型物品指纹冲突：%d 行勾选无法唯一确定，已取消该行勾选", ambiguous );
+        g_status = msg;
+    } else if( gone > 0 ) {
+        char msg[128];
+        std::snprintf( msg, sizeof( msg ), "批量勾选：%d 行物品已变化，已取消勾选", gone );
+        g_status = msg;
     }
 }
 
@@ -546,9 +612,9 @@ auto build_checked_requests( const aim_snapshot &snap, int amount ) ->
 std::vector<aim_move_request>
 {
     std::vector<aim_move_request> requests;
-    requests.reserve( g_checked_keys.size() );
-    for( const std::string &key : g_checked_keys ) {
-        const int idx = find_row_index( snap, key );
+    requests.reserve( g_checked_anchors.size() );
+    for( const aim_carried_selection &anchor : g_checked_anchors ) {
+        const int idx = find_row_index( snap, anchor.key );
         if( idx < 0 ) {
             continue;
         }
@@ -710,7 +776,7 @@ void apply_pending_action()
             } else {
                 cata_imgui::end_legacy_popup();
                 clear_selection();
-                g_checked_keys.clear();
+                g_checked_anchors.clear();
                 g_status = "背包已变化：批量选择已清除，请重新选择";
             }
             break;
@@ -1236,7 +1302,7 @@ void reset_session()
     clear_search();
     g_pending = {};
     clear_selection();
-    g_checked_keys.clear();
+    g_checked_anchors.clear();
     g_move_pending = false;
     g_pickup_pending = false;
     g_move_panel = {};
@@ -1324,6 +1390,34 @@ void revalidate_selection( const aim_snapshot &snap )
 auto selected_index() -> int
 {
     return g_selected;
+}
+
+void revalidate_checks( const aim_snapshot &snap )
+{
+    refresh_checked_anchors( snap );
+}
+
+auto toggle_checked_row( const aim_snapshot &snap, int index ) -> bool
+{
+    if( index < 0 || index >= static_cast<int>( snap.rows.size() ) ) {
+        return false;
+    }
+    return toggle_checked( snap, static_cast<std::size_t>( index ) );
+}
+
+auto checked_keys() -> std::vector<std::string>
+{
+    std::vector<std::string> keys;
+    keys.reserve( g_checked_anchors.size() );
+    for( const aim_carried_selection &anchor : g_checked_anchors ) {
+        keys.push_back( anchor.key );
+    }
+    return keys;
+}
+
+auto checked_count() -> int
+{
+    return static_cast<int>( g_checked_anchors.size() );
 }
 
 namespace
@@ -1736,8 +1830,9 @@ void draw()
         // Closed: nothing will be laid out, so the clicks of this frame die here.
         discard_pending_clicks();
         // The title-bar X also lands here on the next frame; a closed panel must
-        // not keep the selection or the anchor that described it.
+        // not keep the selection, the anchor or the batch that described it.
         clear_selection();
+        g_checked_anchors.clear();
         return;
     }
 
@@ -1763,23 +1858,19 @@ void draw()
     // locates the row; the recorded members and structure decide whether that
     // row is still the same stack.
     revalidate_selection( snap );
+    // The checked batch uses the same identity rule. Restack shifts a checked
+    // stack's slot; a vanished or ambiguous row drops only its own check.
+    revalidate_checks( snap );
     if( !g_drop_confirm_key.empty() &&
         ( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ||
           row_key( snap.rows[static_cast<std::size_t>( g_selected )] ) != g_drop_confirm_key ) ) {
         g_drop_confirm_key.clear();
     }
 
-    // Batch identity is also (source, type, stack slot). Drop keys whose stack
-    // disappeared, and clear the batch when the filter changes so hidden rows
-    // cannot be moved by accident.
-    for( auto it = g_checked_keys.begin(); it != g_checked_keys.end(); ) {
-        if( find_row_index( snap, *it ) < 0 ) {
-            it = g_checked_keys.erase( it );
-        } else {
-            ++it;
-        }
-    }
-
+    // Batch identity is also (source, type, stack slot) but anchored by the
+    // checked row's members, so a restack migration already ran above. Nothing
+    // here clears checks on a filter change: hidden rows stay checked, as the
+    // count line below reports.
     const auto &targets = aim_move_targets();
 
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
@@ -1819,12 +1910,12 @@ void draw()
     // Text label, not a glyph: "✕" is outside the default font's range and was
     // drawn as a question mark.
     if( ImGui::Button( "清空##aim_clear_search" ) && clear_search() ) {
-        if( g_checked_keys.empty() ) {
+        if( g_checked_anchors.empty() ) {
             g_status = "已清空搜索：显示全部物品";
         } else {
             char msg[128];
             std::snprintf( msg, sizeof( msg ), "已清空搜索：显示全部物品，保留 %d 项勾选",
-                           static_cast<int>( g_checked_keys.size() ) );
+                           static_cast<int>( g_checked_anchors.size() ) );
             g_status = msg;
         }
     }
@@ -1882,7 +1973,7 @@ void draw()
     // change: a keyword the user just cleared must widen the list on this
     // frame, not on the next one. An empty keyword is the whole snapshot, so a
     // cleared box can never sit on a remembered "no match" result.
-    // A filter change keeps the checked batch: the keys identify instances, and
+    // A filter change keeps the checked batch: the anchors identify stacks, and
     // clearing the search used to look like it had also unchecked everything.
     // Rows the filter hides stay checked, so the count line below names how many
     // of them a batch action would move without being on screen.
@@ -1891,16 +1982,17 @@ void draw()
 
     int visible_checked = 0;
     for( const std::size_t idx : visible ) {
-        if( is_checked( row_key( snap.rows[idx] ) ) ) {
+        if( is_checked( snap.rows[idx] ) ) {
             ++visible_checked;
         }
     }
-    const int hidden_checked = static_cast<int>( g_checked_keys.size() ) - visible_checked;
+    const int hidden_checked =
+        static_cast<int>( g_checked_anchors.size() ) - visible_checked;
     if( hidden_checked > 0 ) {
         ImGui::TextDisabled( "批量：勾选 %d 行（其中 %d 行被筛选隐藏，批量操作仍会包含）",
-                             static_cast<int>( g_checked_keys.size() ), hidden_checked );
+                             static_cast<int>( g_checked_anchors.size() ), hidden_checked );
     } else {
-        ImGui::TextDisabled( "批量：勾选 %d 行", static_cast<int>( g_checked_keys.size() ) );
+        ImGui::TextDisabled( "批量：勾选 %d 行", static_cast<int>( g_checked_anchors.size() ) );
     }
     ImGui::SameLine();
     if( ImGui::SmallButton( "全选当前筛选" ) ) {
@@ -1908,16 +2000,15 @@ void draw()
             if( snap.rows[idx].source != aim_row_source::backpack ) {
                 continue;
             }
-            const std::string key = row_key( snap.rows[idx] );
-            if( !is_checked( key ) ) {
-                g_checked_keys.push_back( key );
+            if( !is_checked( snap.rows[idx] ) ) {
+                toggle_checked( snap, idx );
             }
         }
         g_status = "已全选当前筛选中的背包行";
     }
     ImGui::SameLine();
     if( ImGui::SmallButton( "清空勾选" ) ) {
-        g_checked_keys.clear();
+        g_checked_anchors.clear();
         g_status = "已清空批量勾选";
     }
     ImGui::SameLine();
@@ -1940,15 +2031,14 @@ void draw()
             if( snap.rows[idx].source != aim_row_source::backpack ) {
                 continue;
             }
-            const std::string key = row_key( snap.rows[idx] );
-            if( !is_checked( key ) ) {
-                g_checked_keys.push_back( key );
+            if( !is_checked( snap.rows[idx] ) ) {
+                toggle_checked( snap, idx );
             }
         }
     };
 
     auto commit_current = [&snap, &targets]() -> aim_move_result {
-        if( !g_checked_keys.empty() ) {
+        if( !g_checked_anchors.empty() ) {
             const std::vector<aim_move_request> requests =
                 build_checked_requests( snap, g_move_amount );
             int total = 0;
@@ -2337,7 +2427,7 @@ void draw()
                 }
                 const bool movable = row.source == aim_row_source::backpack;
                 const std::string key = row_key( row );
-                bool checked = is_checked( key );
+                bool checked = is_checked( row );
                 const ImVec2 row_start = ImGui::GetCursorScreenPos();
                 const float band_top = row_start.y;
                 // Checkbox first so it keeps its own hover and clicks without an
@@ -2348,8 +2438,8 @@ void draw()
                     char chk_id[64];
                     std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
                     if( ImGui::Checkbox( chk_id, &checked ) ) {
-                        toggle_checked( key );
-                        if( checked ) {
+                        const bool now_checked = toggle_checked( snap, idx );
+                        if( now_checked ) {
                             select_row_at( idx, aim_select_origin::mouse );
                         }
                     }
@@ -2823,15 +2913,15 @@ void draw()
                                     active_row->source == aim_row_source::backpack;
 
         int batch_max = 0;
-        for( const std::string &key : g_checked_keys ) {
-            const int idx = find_row_index( snap, key );
+        for( const aim_carried_selection &anchor : g_checked_anchors ) {
+            const int idx = find_row_index( snap, anchor.key );
             if( idx >= 0 && snap.rows[static_cast<std::size_t>( idx )].source ==
                 aim_row_source::backpack ) {
                 batch_max = std::max( batch_max,
                                       snap.rows[static_cast<std::size_t>( idx )].count );
             }
         }
-        const bool has_batch = !g_checked_keys.empty() && batch_max > 0;
+        const bool has_batch = !g_checked_anchors.empty() && batch_max > 0;
         const int amount_max = std::max( batch_max, active_movable ? active_row->count : 0 );
         const bool block_visible = active_movable || has_batch;
 
@@ -2845,7 +2935,7 @@ void draw()
             }
             if( has_batch ) {
                 ImGui::Text( "批量勾选：%d 行（按行各自上限，最多到 %d）",
-                             static_cast<int>( g_checked_keys.size() ), batch_max );
+                             static_cast<int>( g_checked_anchors.size() ), batch_max );
             }
 
             // 3x3 ground grid around the player. Clicking a cell only selects the

@@ -174,6 +174,25 @@ void select_row( const aim_snapshot &snap, int index );
 /// without laying out a window.
 void revalidate_selection( const aim_snapshot &snap );
 
+/// Add or remove `index` from the checked batch through the list's own path,
+/// recording the same carried-selection anchor a selected row keeps. Returns
+/// whether the row is checked afterwards. `draw()` calls the same toggle from
+/// the row checkbox and select-all, so a test drives the real identity record.
+auto toggle_checked_row( const aim_snapshot &snap, int index ) -> bool;
+
+/// Re-run the per-frame identity check of every checked row against `snap`: a
+/// shifted stack keeps its check, a vanished or ambiguous one drops only that
+/// entry. `draw()` calls this once per frame; exposing it lets a test assert the
+/// restack/collision behaviour without laying out a window.
+void revalidate_checks( const aim_snapshot &snap );
+
+/// Stable row keys of the checked batch after the last re-validation, in the
+/// order the rows were checked. Test/telemetry hook for batch anchoring.
+auto checked_keys() -> std::vector<std::string>;
+
+/// Number of checked rows after the last re-validation.
+auto checked_count() -> int;
+
 /// True when the panel queued the legacy inventory fallback.
 bool has_deferred_action();
 
