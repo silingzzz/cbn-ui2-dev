@@ -425,30 +425,26 @@ void post_status_notice( std::string msg )
     g_status_hold.notices.push_back( std::move( msg ) );
 }
 
-/// Show the oldest queued notice. Each one gets its own hold window so two
-/// actions inside one window cannot swallow each other's summary. Notices that
-/// did not fit the queue are folded into the last line as an explicit count.
+/// Show the oldest queued notice. Each one, the last included, gets its own hold
+/// window so a notice arriving afterwards cannot swallow it. Notices that did
+/// not fit the queue are folded into the last line as an explicit count before
+/// that line is shown, so the suffix gets the same window.
 void show_next_status_notice()
 {
     if( g_status_hold.notices.empty() ) {
         g_status_hold = {};
         return;
     }
-    std::string notice = std::move( g_status_hold.notices.front() );
+    auto notice = std::move( g_status_hold.notices.front() );
     g_status_hold.notices.pop_front();
-    if( !g_status_hold.notices.empty() ) {
-        g_status_hold.text = notice;
-        g_status_hold.frames = status_hold_frames;
-        g_status = std::move( notice );
-        return;
-    }
-    if( g_status_hold.dropped_notices > 0 ) {
+    if( g_status_hold.notices.empty() && g_status_hold.dropped_notices > 0 ) {
         char suffix[64];
         std::snprintf( suffix, sizeof( suffix ), "（另有 %zu 条已省略）",
                        g_status_hold.dropped_notices );
         notice += suffix;
     }
-    g_status_hold = {};
+    g_status_hold.text = notice;
+    g_status_hold.frames = status_hold_frames;
     g_status = std::move( notice );
 }
 
@@ -1488,7 +1484,7 @@ auto poll_activity_hold() -> bool
     // still queued behind that line describe checks the action dropped, so they
     // are re-posted rather than silently dropped with the old hold: hold the
     // completion line, then let each queued notice follow it in order.
-    aim_status_hold held = std::move( g_status_hold );
+    auto held = std::move( g_status_hold );
     g_status_hold = {};
     g_status = "活动已完成，面板已恢复。";
     if( !held.notices.empty() || held.dropped_notices > 0 ) {
@@ -1864,6 +1860,39 @@ auto row_hotkey_label( int imgui_key ) -> std::string
         return "Enter";
     }
     return {};
+}
+
+/// Byte length of the UTF-8 code point starting at `at`.
+auto utf8_codepoint_length( const std::string &text, std::size_t at ) -> std::size_t
+{
+    const auto lead = static_cast<unsigned char>( text[at] );
+    const std::size_t length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+    return std::min( length, text.size() - at );
+}
+
+/// Fit one footer line into `width` pixels. The footer keeps a fixed height (one
+/// hotkey hint line plus one status line), so wrapping would move the list;
+/// truncate at a code-point boundary instead and mark the cut. The 900 px panel
+/// then keeps a long notice, including the omitted-count suffix, inside its clip
+/// instead of clipping it mid-glyph at the window edge.
+auto fit_status_line( const std::string &text, float width ) -> std::string
+{
+    if( width <= 0.0f || ImGui::CalcTextSize( text.c_str() ).x <= width ) {
+        return text;
+    }
+    const float ellipsis_width = ImGui::CalcTextSize( "…" ).x;
+    std::string shown;
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const std::size_t next = at + utf8_codepoint_length( text, at );
+        if( ImGui::CalcTextSize( text.substr( 0, next ).c_str() ).x + ellipsis_width > width ) {
+            break;
+        }
+        shown = text.substr( 0, next );
+        at = next;
+    }
+    shown += "…";
+    return shown;
 }
 
 } // namespace
@@ -3446,7 +3475,11 @@ void draw()
     if( !hint.empty() ) {
         ImGui::TextDisabled( "%s", hint.c_str() );
     }
-    ImGui::TextDisabled( "%s", g_status.c_str() );
+    // One clipped line inside the fixed footer band: truncate it to the panel
+    // width at a code-point boundary so a long notice and its omitted-count
+    // suffix stay inside the 900 px clip instead of vanishing at the edge.
+    const std::string status = fit_status_line( g_status, ImGui::GetContentRegionAvail().x );
+    ImGui::TextDisabled( "%s", status.c_str() );
     {
         const ImVec2 text_min = ImGui::GetItemRectMin();
         const ImVec2 text_max = ImGui::GetItemRectMax();
