@@ -2797,7 +2797,13 @@ void draw()
         ImGui::EndChild();
 
         ImGui::Separator();
-        ImGui::TextDisabled( "移动 1–N 件到地图" );
+        // This block is the selected row's own move control, not a copy of the
+        // last prompt: everything it shows is derived from the current frame's
+        // selection. That is why a cancelled drop confirmation used to leave a
+        // dead "移动 1–N 件到地图" block behind — the block never tracked the
+        // prompt at all, it was drawn for every selection and every empty one.
+        // Now only a row that can actually move to the map (backpack) or a batch
+        // check draws it; anything else keeps just its refusal line.
         const bool has_active = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() );
         const aim_row *active_row = has_active ?
                                     &snap.rows[static_cast<std::size_t>( g_selected )] : nullptr;
@@ -2815,14 +2821,14 @@ void draw()
         }
         const bool has_batch = !g_checked_keys.empty() && batch_max > 0;
         const int amount_max = std::max( batch_max, active_movable ? active_row->count : 0 );
+        const bool block_visible = active_movable || has_batch;
 
-        if( !has_active && !has_batch ) {
-            ImGui::TextDisabled( "先选中左侧物品，或勾选若干行。" );
-        } else if( !active_movable && !has_batch ) {
-            ImGui::TextDisabled( "穿戴/持握中的物品不能直接移动；先用行内按钮脱下/收起。" );
-        } else {
-            if( active_row != nullptr ) {
-                ImGui::Text( "当前物品：%s（最多 %d 件）", active_row->name.c_str(),
+        if( block_visible ) {
+            ImGui::TextDisabled( "移动 1–N 件到地图" );
+            // Plain name: the block must name the row the list shows, not
+            // item::tname()'s colour tags (they leaked and were cut off).
+            if( active_movable ) {
+                ImGui::Text( "当前物品：%s（最多 %d 件）", plain_name_by_row( *active_row ).c_str(),
                              active_row->count );
             }
             if( has_batch ) {
@@ -2918,17 +2924,21 @@ void draw()
             if( g_move_pending ) {
                 ImGui::TextDisabled( "移动活动进行中，完成后面板自动恢复。" );
             }
+        } else if( has_active ) {
+            ImGui::TextDisabled( "穿戴/持握中的物品不能直接移动；先用行内按钮脱下/收起。" );
+        } else {
+            ImGui::TextDisabled( "先选中左侧物品，或勾选若干行。" );
         }
 
         // Recorded after the draw so the amount is the value the field really
-        // showed (post-clamp). The header above is drawn for every selection, so
-        // the block is on screen even for a row that cannot be moved.
+        // showed (post-clamp). The row key/name come from the same selection the
+        // block was built from, never from a cached prompt.
         g_move_panel = {
             .valid = true,
-            .visible = true,
+            .visible = block_visible,
             .batch = has_batch,
             .amount = g_move_amount,
-            .amount_max = amount_max,
+            .amount_max = block_visible ? amount_max : 0,
             .row_key = active_row != nullptr ? row_key( *active_row ) : std::string(),
             .row_name = active_row != nullptr ? plain_name_by_row( *active_row ) : std::string(),
         };
