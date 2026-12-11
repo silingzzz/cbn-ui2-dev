@@ -446,6 +446,9 @@ void show_next_status_notice()
         std::snprintf( suffix, sizeof( suffix ), "（另有 %zu 条已省略）",
                        g_status_hold.dropped_notices );
         notice += suffix;
+        // The count is now part of this line. Clearing it keeps the count from
+        // riding on a notice that arrives later, which was never dropped.
+        g_status_hold.dropped_notices = 0;
     }
     g_status_hold.text = notice;
     g_status_hold.frames = status_hold_frames;
