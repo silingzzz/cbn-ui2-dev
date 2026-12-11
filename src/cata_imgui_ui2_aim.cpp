@@ -107,6 +107,10 @@ bool g_clear_search_focus_pending = false;
 // place conflict/selection-loss messages reach the player, so a frame test can
 // assert it is really inside the window instead of trusting the layout order.
 ui2::aim::aim_status_geometry g_status_geometry;
+// The fitted status line exactly as the last drawn frame rendered it. A long
+// notice is truncated before drawing, so a regression can assert the cut really
+// ends in the ellipsis instead of only checking the item rectangle.
+std::string g_status_shown;
 // Whether the last drawn frame's footer fell outside the content clip. Logged
 // on the transition into overflow instead of every frame, so a layout
 // regression is visible in the log without flooding it.
@@ -1451,6 +1455,16 @@ auto status_geometry() -> aim_status_geometry
     return g_status_geometry;
 }
 
+auto status_shown_text() -> std::string
+{
+    return g_status_shown;
+}
+
+auto status_hold_frames_for_test() -> int
+{
+    return status_hold_frames;
+}
+
 auto selected_key() -> std::string
 {
     return g_selected_key;
@@ -1504,6 +1518,7 @@ void reset_session()
     clear_selection();
     g_checked_anchors.clear();
     g_status_hold = {};
+    g_status_shown.clear();
     g_move_pending = false;
     g_pickup_pending = false;
     g_move_panel = {};
@@ -2087,6 +2102,7 @@ void draw()
         clear_selection();
         g_checked_anchors.clear();
         g_status_hold = {};
+        g_status_shown.clear();
         return;
     }
 
@@ -3479,6 +3495,7 @@ void draw()
     // width at a code-point boundary so a long notice and its omitted-count
     // suffix stay inside the 900 px clip instead of vanishing at the edge.
     const std::string status = fit_status_line( g_status, ImGui::GetContentRegionAvail().x );
+    g_status_shown = status;
     ImGui::TextDisabled( "%s", status.c_str() );
     {
         const ImVec2 text_min = ImGui::GetItemRectMin();
