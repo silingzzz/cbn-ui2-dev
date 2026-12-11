@@ -3287,10 +3287,11 @@ TEST_CASE( "aim batch action on one checked row leaves the other check alone",
     REQUIRE( ui2::aim::checked_keys().size() == 2 );
     // The acted check follows its stack to the new identity.
     CHECK( ui2::aim::checked_keys()[1] == aim_row_key( *after_consumed ) );
-    // The unrelated check is untouched: same key, same instance, same row.
-    CHECK( ui2::aim::checked_keys()[0] == knife_key );
-    CHECK( knife_key == aim_row_key( *after_knife ) );
-    CHECK( aim_row_key( *after_consumed ) != knife_key );
+    // The unrelated check still names the knife instance; a restack may move its
+    // slot, which the key reflects, but it is never retargeted at the bread.
+    CHECK( ui2::aim::checked_keys()[0] == aim_row_key( *after_knife ) );
+    CHECK( ui2::aim::checked_keys()[0] != aim_row_key( *after_consumed ) );
+    CHECK( aim_row_key( *after_consumed ) != aim_row_key( *after_knife ) );
     ui2::aim::reset_session();
 }
 
@@ -3336,7 +3337,6 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     REQUIRE( ui2::aim::toggle_checked_row( snap, row_index_for_pointer( you, snap, checked_bread ) ) );
     REQUIRE( ui2::aim::toggle_checked_row( snap, row_index_for_pointer( you, snap, knife ) ) );
     REQUIRE( ui2::aim::checked_count() == 2 );
-    const std::vector<std::string> checks_before = ui2::aim::checked_keys();
     ui2::aim::select_row( snap, hammer_index );
     const std::string selected_before = ui2::aim::selected_key();
     REQUIRE( selected_before == aim_row_key( *hammer_row ) );
@@ -3351,11 +3351,20 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     const aim_snapshot after = build_aim_snapshot( you );
     REQUIRE( after.rows.size() == 3 );
     const std::optional<aim_row> after_hammer = row_for_pointer( you, after, hammer );
+    const std::optional<aim_row> after_bread = row_for_pointer( you, after, checked_bread );
+    const std::optional<aim_row> after_knife = row_for_pointer( you, after, knife );
     REQUIRE( after_hammer );
+    REQUIRE( after_bread );
+    REQUIRE( after_knife );
 
     ui2::aim::revalidate_checks( after );
     CHECK( ui2::aim::checked_count() == 2 );
-    CHECK( ui2::aim::checked_keys() == checks_before );
+    REQUIRE( ui2::aim::checked_keys().size() == 2 );
+    // Both checks still name their own instance (a restack may move the slot, so
+    // compare the post-action row keys) and neither moved onto another row.
+    CHECK( ui2::aim::checked_keys()[0] == aim_row_key( *after_bread ) );
+    CHECK( ui2::aim::checked_keys()[1] == aim_row_key( *after_knife ) );
+    CHECK( ui2::aim::checked_keys()[0] != aim_row_key( *after_hammer ) );
     CHECK( ui2::aim::selected_key() == selected_before );
     CHECK( ui2::aim::selected_key() == aim_row_key( *after_hammer ) );
     CHECK( ui2::aim::status_text().find( "已清除" ) == std::string::npos );
