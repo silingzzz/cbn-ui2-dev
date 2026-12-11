@@ -3357,6 +3357,11 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     REQUIRE( after_bread );
     REQUIRE( after_knife );
 
+    // The action on another row left the selection record completely alone: it
+    // still names the hammer with its pre-action key (a restack may move the
+    // slot; the frame path then migrates it, below).
+    CHECK( ui2::aim::selected_key() == selected_before );
+    ui2::aim::revalidate_selection( after );
     ui2::aim::revalidate_checks( after );
     CHECK( ui2::aim::checked_count() == 2 );
     REQUIRE( ui2::aim::checked_keys().size() == 2 );
@@ -3365,7 +3370,6 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     CHECK( ui2::aim::checked_keys()[0] == aim_row_key( *after_bread ) );
     CHECK( ui2::aim::checked_keys()[1] == aim_row_key( *after_knife ) );
     CHECK( ui2::aim::checked_keys()[0] != aim_row_key( *after_hammer ) );
-    CHECK( ui2::aim::selected_key() == selected_before );
     CHECK( ui2::aim::selected_key() == aim_row_key( *after_hammer ) );
     CHECK( ui2::aim::status_text().find( "已清除" ) == std::string::npos );
     CHECK( ui2::aim::status_text().find( "冲突" ) == std::string::npos );
