@@ -125,13 +125,15 @@ auto status_text() -> std::string;
 /// drawn frame. The block belongs to the selected row: `visible` is false when
 /// the row cannot be moved to the map (worn/wielded) and nothing is batch
 /// checked, in which case only the refusal line is drawn. `amount` is the value
-/// the amount field showed, `amount_max` the cap it was clamped against and
-/// `row_name` the plain (colour-tag free) name it printed, so a regression can
+/// the amount field showed, `amount_max` the cap it was clamped against,
+/// `row_name` the plain (colour-tag free) name it printed and `active_item_line`
+/// whether the "当前物品：" line was actually submitted, so a regression can
 /// assert the block follows the selection instead of the last prompt.
 struct aim_move_panel_state {
     bool valid = false;
     bool visible = false;
     bool batch = false;
+    bool active_item_line = false;
     int amount = 1;
     int amount_max = 0;
     std::string row_key;
