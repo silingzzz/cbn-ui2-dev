@@ -3146,7 +3146,7 @@ void draw()
     }
     {
         const auto &footer = g_status_geometry;
-        const bool overflow = footer.text.x0 < footer.clip.x0 ||
+        const auto overflow = footer.text.x0 < footer.clip.x0 ||
                               footer.text.x1 > footer.clip.x1 ||
                               footer.text.y0 < footer.clip.y0 ||
                               footer.text.y1 > footer.clip.y1;
