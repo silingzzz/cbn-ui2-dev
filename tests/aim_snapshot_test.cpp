@@ -2162,6 +2162,17 @@ auto contains_fingerprint( const std::vector<std::string> &members,
     return std::ranges::find( members, fingerprint ) != members.end();
 }
 
+/// Snapshot index of the row that resolves to `target`, -1 when it has no row.
+auto row_index_for_pointer( avatar &who, const aim_snapshot &snap, item *target ) -> int
+{
+    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+        if( aim_row_item( who, snap.rows[i] ) == target ) {
+            return static_cast<int>( i );
+        }
+    }
+    return -1;
+}
+
 } // namespace
 
 TEST_CASE( "aim partial move keeps the row anchored when the front leaves",
@@ -2943,6 +2954,141 @@ struct aim_imgui_test_context {
 };
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// 0.3.2 stage 2: the checked batch is anchored by the stack's member
+// fingerprints, exactly like the selected row, so a restack shift keeps the
+// check while a colliding stack sliding into the freed slot is never adopted.
+// ---------------------------------------------------------------------------
+
+TEST_CASE( "aim batch checks survive a restack shift", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    item *removed = add_tagged_item( you, "pockknife", "removed" );
+    item *kept = add_tagged_item( you, "pockknife", "kept" );
+    REQUIRE( removed != nullptr );
+    REQUIRE( kept != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int kept_idx = row_index_for_pointer( you, snap, kept );
+    REQUIRE( kept_idx >= 0 );
+    // The checked stack is behind the one that will disappear, so restack really
+    // shifts its slot: this is a migration, not a key hit.
+    REQUIRE( snap.rows[static_cast<std::size_t>( kept_idx )].stack_index == 1 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, kept_idx ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+    const std::string key_before = ui2::aim::checked_keys().front();
+
+    CHECK( you.inv_remove_item( removed ) );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const int kept_after = row_index_for_pointer( you, after, kept );
+    REQUIRE( kept_after >= 0 );
+    CHECK( after.rows[static_cast<std::size_t>( kept_after )].stack_index == 0 );
+    const std::string key_after = aim_row_key( after.rows[static_cast<std::size_t>( kept_after )] );
+    CHECK( key_after != key_before );
+
+    ui2::aim::revalidate_checks( after );
+    // The check followed the stack to its new slot instead of being dropped.
+    CHECK( ui2::aim::checked_count() == 1 );
+    REQUIRE( ui2::aim::checked_keys().size() == 1 );
+    CHECK( ui2::aim::checked_keys().front() == key_after );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch does not adopt a colliding stack", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // An empty and a filled bottle share the reduced selection fingerprint
+    // (contents are dropped), so the second row is a real collision candidate
+    // for the checked one, not just another stack of the same type.
+    auto empty_item = item::spawn( "bottle_plastic" );
+    empty_item->set_birthday( calendar::turn );
+    item *empty = &you.i_add( std::move( empty_item ) );
+    auto filled_item = item::spawn( "bottle_plastic" );
+    filled_item->set_birthday( calendar::turn );
+    filled_item->put_in( item::spawn( "water", calendar::start_of_cataclysm, 2 ) );
+    item *collider = &you.i_add( std::move( filled_item ) );
+    REQUIRE( empty != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int checked_idx = row_index_for_pointer( you, snap, empty );
+    REQUIRE( checked_idx >= 0 );
+    CHECK( snap.rows[static_cast<std::size_t>( checked_idx )].stack_index == 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, checked_idx ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+    const std::string checked_key = ui2::aim::checked_keys().front();
+
+    CHECK( you.inv_remove_item( empty ) );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const int collider_idx = row_index_for_pointer( you, after, collider );
+    REQUIRE( collider_idx >= 0 );
+    // The collider slid into the freed slot and its reduced fingerprint matches
+    // the checked member, so a key-only batch would keep it checked.
+    CHECK( after.rows[static_cast<std::size_t>( collider_idx )].stack_index == 0 );
+    CHECK( aim_row_key( after.rows[static_cast<std::size_t>( collider_idx )] ) == checked_key );
+
+    ui2::aim::revalidate_checks( after );
+    CHECK( ui2::aim::checked_count() == 0 );
+    CHECK( ui2::aim::status_text().find( "冲突" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch keeps checks across a filter change", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    add_items( you, "bandages", 1 );
+    add_items( you, "hammer", 1 );
+    ui2::aim::set_open( true );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int bandage_idx = aim_row_index_of( snap, "bandages" );
+    const int hammer_idx = aim_row_index_of( snap, "hammer" );
+    REQUIRE( bandage_idx >= 0 );
+    REQUIRE( hammer_idx >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, bandage_idx ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, hammer_idx ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+    const std::vector<std::string> keys_before = ui2::aim::checked_keys();
+
+    // Type into the real search box so the filter change runs through draw().
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    ui2::aim::focus_search_for_test();
+    for( int settle = 0; settle < 3; ++settle ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+    REQUIRE( io.WantTextInput );
+    io.AddInputCharactersUTF8( "bandage" );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+
+    REQUIRE( ui2::aim::search_keyword() == "bandage" );
+    const aim_snapshot filtered = build_aim_snapshot( you );
+    CHECK( aim_filter_rows( filtered, "", ui2::aim::search_keyword() ).rows.size() == 1 );
+    // The hidden hammer row stays checked: a filter change never clears the batch.
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::checked_keys() == keys_before );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
 
 TEST_CASE( "aim row hotkeys map E W T C D and Enter to one action each", "[aim][ui]" )
 {
