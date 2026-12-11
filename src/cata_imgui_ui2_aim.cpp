@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -77,14 +78,19 @@ std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回
 // An inline action's success line is held for a few drawn frames so the next
 // frame's derived batch notice cannot hide what just happened. Only notices
 // queue behind it (`post_status_notice`); any other writer ends the hold, and
-// the queued notice is then dropped rather than replacing that newer message.
+// the queued notices are then dropped rather than replacing that newer message.
 // The frame count is drawn overlay frames: long enough to read (about half a
 // second at 60 fps), short enough that a refusal still appears quickly.
 constexpr int status_hold_frames = 30;
+// Notices that may wait behind one held line. A hold outlives a single action
+// (two actions can run inside one window), so a FIFO keeps each summary and
+// each gets its own window; the oldest is dropped past this limit and counted.
+constexpr std::size_t status_notice_limit = 4;
 struct aim_status_hold {
     std::string text;
     int frames = 0;
-    std::string deferred_notice;
+    std::deque<std::string> notices;
+    std::size_t dropped_notices = 0;
 };
 aim_status_hold g_status_hold;
 
@@ -391,26 +397,58 @@ void restore_selection_status()
 
 /// Remember an action's success line and protect it from derived notices for a
 /// few frames. Captures the text so a notice can tell "still the held line" from
-/// "a newer message replaced it".
+/// "a newer message replaced it". Notices already queued stay queued: a second
+/// action inside the same window replaces the line, not the summaries behind it.
 void hold_status( const std::string &text )
 {
-    g_status_hold = { .text = text, .frames = status_hold_frames };
+    g_status_hold.text = text;
+    g_status_hold.frames = status_hold_frames;
 }
 
 /// A derived, per-frame notice (a batch check dropping, etc.). While an action
 /// success line is held it is queued instead of overwriting it; the queue is
-/// flushed when the hold runs out. A message written by anything else ends the
-/// hold, and the queued notice is dropped so it cannot resurface over newer text.
+/// flushed one hold window at a time when the hold runs out. A message written
+/// by anything else ends the hold, and the queued notices are dropped so they
+/// cannot resurface over newer text.
 void post_status_notice( std::string msg )
 {
     if( g_status_hold.frames <= 0 || g_status != g_status_hold.text ) {
         g_status = std::move( msg );
         return;
     }
-    g_status_hold.deferred_notice = std::move( msg );
+    if( g_status_hold.notices.size() >= status_notice_limit ) {
+        // Never grow without bound: keep the newest summaries and remember how
+        // many older ones were skipped, so the flush can say so.
+        g_status_hold.notices.pop_front();
+        ++g_status_hold.dropped_notices;
+    }
+    g_status_hold.notices.push_back( std::move( msg ) );
 }
 
-/// One drawn frame of the hold. Flushes the notice queued behind it on expiry.
+/// Show the oldest queued notice. Each one, the last included, gets its own hold
+/// window so a notice arriving afterwards cannot swallow it. Notices that did
+/// not fit the queue are folded into the last line as an explicit count before
+/// that line is shown, so the suffix gets the same window.
+void show_next_status_notice()
+{
+    if( g_status_hold.notices.empty() ) {
+        g_status_hold = {};
+        return;
+    }
+    auto notice = std::move( g_status_hold.notices.front() );
+    g_status_hold.notices.pop_front();
+    if( g_status_hold.notices.empty() && g_status_hold.dropped_notices > 0 ) {
+        char suffix[64];
+        std::snprintf( suffix, sizeof( suffix ), "（另有 %zu 条已省略）",
+                       g_status_hold.dropped_notices );
+        notice += suffix;
+    }
+    g_status_hold.text = notice;
+    g_status_hold.frames = status_hold_frames;
+    g_status = std::move( notice );
+}
+
+/// One drawn frame of the hold. Flushes the next queued notice on expiry.
 void tick_status_hold()
 {
     if( g_status_hold.frames <= 0 ) {
@@ -424,11 +462,7 @@ void tick_status_hold()
     if( --g_status_hold.frames > 0 ) {
         return;
     }
-    std::string notice = std::move( g_status_hold.deferred_notice );
-    g_status_hold = {};
-    if( !notice.empty() ) {
-        g_status = std::move( notice );
-    }
+    show_next_status_notice();
 }
 
 /// Adopt, migrate or drop the selection from one anchor decision. The per-frame
@@ -1446,16 +1480,18 @@ auto poll_activity_hold() -> bool
     }
     g_activity_hold = false;
     cata_imgui::end_legacy_popup();
-    // The completion line replaces the action's held success line. A batch
-    // notice still queued behind that line describes a check the action dropped,
-    // so it must be re-posted rather than silently dropped with the old hold:
-    // hold the completion line, then let the notice follow it.
-    const std::string notice = std::move( g_status_hold.deferred_notice );
+    // The completion line replaces the action's held success line. Batch notices
+    // still queued behind that line describe checks the action dropped, so they
+    // are re-posted rather than silently dropped with the old hold: hold the
+    // completion line, then let each queued notice follow it in order.
+    auto held = std::move( g_status_hold );
     g_status_hold = {};
     g_status = "活动已完成，面板已恢复。";
-    if( !notice.empty() ) {
-        hold_status( g_status );
-        post_status_notice( notice );
+    if( !held.notices.empty() || held.dropped_notices > 0 ) {
+        g_status_hold.text = g_status;
+        g_status_hold.frames = status_hold_frames;
+        g_status_hold.notices = std::move( held.notices );
+        g_status_hold.dropped_notices = held.dropped_notices;
     }
     return true;
 }
@@ -1826,6 +1862,39 @@ auto row_hotkey_label( int imgui_key ) -> std::string
     return {};
 }
 
+/// Byte length of the UTF-8 code point starting at `at`.
+auto utf8_codepoint_length( const std::string &text, std::size_t at ) -> std::size_t
+{
+    const auto lead = static_cast<unsigned char>( text[at] );
+    const std::size_t length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+    return std::min( length, text.size() - at );
+}
+
+/// Fit one footer line into `width` pixels. The footer keeps a fixed height (one
+/// hotkey hint line plus one status line), so wrapping would move the list;
+/// truncate at a code-point boundary instead and mark the cut. The 900 px panel
+/// then keeps a long notice, including the omitted-count suffix, inside its clip
+/// instead of clipping it mid-glyph at the window edge.
+auto fit_status_line( const std::string &text, float width ) -> std::string
+{
+    if( width <= 0.0f || ImGui::CalcTextSize( text.c_str() ).x <= width ) {
+        return text;
+    }
+    const float ellipsis_width = ImGui::CalcTextSize( "…" ).x;
+    std::string shown;
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const std::size_t next = at + utf8_codepoint_length( text, at );
+        if( ImGui::CalcTextSize( text.substr( 0, next ).c_str() ).x + ellipsis_width > width ) {
+            break;
+        }
+        shown = text.substr( 0, next );
+        at = next;
+    }
+    shown += "…";
+    return shown;
+}
+
 } // namespace
 
 auto aim_game_key_to_imgui_key( int game_key ) -> int
@@ -1982,6 +2051,20 @@ auto last_hotkey_event() -> aim_hotkey_event
 void focus_search_for_test()
 {
     g_focus_search_pending = true;
+}
+
+void hold_status_for_test( const std::string &text, std::vector<std::string> notices )
+{
+    g_status = text;
+    hold_status( text );
+    for( auto &notice : notices ) {
+        post_status_notice( std::move( notice ) );
+    }
+}
+
+void post_status_notice_for_test( const std::string &msg )
+{
+    post_status_notice( msg );
 }
 
 void clear_search_focus_for_test()
@@ -3392,7 +3475,11 @@ void draw()
     if( !hint.empty() ) {
         ImGui::TextDisabled( "%s", hint.c_str() );
     }
-    ImGui::TextDisabled( "%s", g_status.c_str() );
+    // One clipped line inside the fixed footer band: truncate it to the panel
+    // width at a code-point boundary so a long notice and its omitted-count
+    // suffix stay inside the 900 px clip instead of vanishing at the edge.
+    const std::string status = fit_status_line( g_status, ImGui::GetContentRegionAvail().x );
+    ImGui::TextDisabled( "%s", status.c_str() );
     {
         const ImVec2 text_min = ImGui::GetItemRectMin();
         const ImVec2 text_max = ImGui::GetItemRectMax();
