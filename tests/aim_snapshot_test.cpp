@@ -2191,6 +2191,18 @@ auto row_index_for_pointer( avatar &who, const aim_snapshot &snap, item *target 
     return -1;
 }
 
+/// Row index of `target`, required to exist. An anchor row compared against a
+/// missing row would make `-1 == -1` pass without proving the anchor names
+/// anything, so every "anchor is on this row" check resolves its row here.
+auto present_row_index( avatar &who, const aim_snapshot &snap, item *target ) -> int
+{
+    const int row = row_index_for_pointer( who, snap, target );
+    INFO( "target row must exist: "
+          << ( target != nullptr ? target->typeId().str() : std::string( "<null>" ) ) );
+    REQUIRE( row >= 0 );
+    return row;
+}
+
 } // namespace
 
 TEST_CASE( "aim partial move keeps the row anchored when the front leaves",
@@ -3380,13 +3392,13 @@ TEST_CASE( "aim batch action on one checked row leaves the other check alone",
     const std::vector<aim_carried_selection> checks = ui2::aim::checked_anchors();
     REQUIRE( checks.size() == 2 );
     // Identity, not key strings: the acted check follows the bread instance that
-    // lost a charge, and the unrelated check still names the knife.
-    CHECK( anchored_row( you, after, checks[1] ) ==
-           row_index_for_pointer( you, after, consumed ) );
-    CHECK( anchored_row( you, after, checks[0] ) ==
-           row_index_for_pointer( you, after, knife ) );
-    CHECK( row_index_for_pointer( you, after, knife ) !=
-           row_index_for_pointer( you, after, consumed ) );
+    // lost a charge, and the unrelated check still names the knife. Resolve the
+    // pointer rows first so two misses (-1 == -1) cannot pass.
+    const int consumed_after = present_row_index( you, after, consumed );
+    const int knife_after = present_row_index( you, after, knife );
+    CHECK( anchored_row( you, after, checks[1] ) == consumed_after );
+    CHECK( anchored_row( you, after, checks[0] ) == knife_after );
+    CHECK( knife_after != consumed_after );
     ui2::aim::reset_session();
 }
 
@@ -3424,6 +3436,16 @@ TEST_CASE( "aim batch evidence reaches the middle check of three", "[aim][ui][ge
     REQUIRE( consumed_row );
     const int consumed_index = row_index_for_pointer( you, snap, consumed );
     REQUIRE( consumed_index >= 0 );
+    // The collision is the premise of this case: without it the per-frame rule
+    // would keep the middle check on its own and the action evidence would go
+    // untested. Charges/rot differ so the full identity still tells the two
+    // stacks apart, while the reduced selection fingerprint deliberately matches.
+    const std::optional<aim_row> collider_row = row_for_pointer( you, snap, collider );
+    REQUIRE( collider_row );
+    INFO( "collision premise: two bread stacks must share the selection fingerprint" );
+    REQUIRE( collider_row->selection_fingerprint == consumed_row->selection_fingerprint );
+    REQUIRE( collider_row->identity.fingerprint != consumed_row->identity.fingerprint );
+    REQUIRE( row_index_for_pointer( you, snap, collider ) != consumed_index );
 
     REQUIRE( ui2::aim::toggle_checked_row(
                  snap, row_index_for_pointer( you, snap, first ) ) );
@@ -3443,12 +3465,12 @@ TEST_CASE( "aim batch evidence reaches the middle check of three", "[aim][ui][ge
     CHECK( ui2::aim::checked_count() == 3 );
     const std::vector<aim_carried_selection> checks = ui2::aim::checked_anchors();
     REQUIRE( checks.size() == 3 );
-    CHECK( anchored_row( you, after, checks[0] ) ==
-           row_index_for_pointer( you, after, first ) );
-    CHECK( anchored_row( you, after, checks[1] ) ==
-           row_index_for_pointer( you, after, consumed ) );
-    CHECK( anchored_row( you, after, checks[2] ) ==
-           row_index_for_pointer( you, after, last ) );
+    const int first_after = present_row_index( you, after, first );
+    const int consumed_after = present_row_index( you, after, consumed );
+    const int last_after = present_row_index( you, after, last );
+    CHECK( anchored_row( you, after, checks[0] ) == first_after );
+    CHECK( anchored_row( you, after, checks[1] ) == consumed_after );
+    CHECK( anchored_row( you, after, checks[2] ) == last_after );
     ui2::aim::reset_session();
 }
 
@@ -3525,13 +3547,14 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     const std::vector<aim_carried_selection> checks = ui2::aim::checked_anchors();
     REQUIRE( checks.size() == 2 );
     // Both checks still name their own instance, resolved through the anchor
-    // identity rule; neither moved onto the acted or selected row.
-    CHECK( anchored_row( you, after, checks[0] ) ==
-           row_index_for_pointer( you, after, checked_bread ) );
-    CHECK( anchored_row( you, after, checks[1] ) ==
-           row_index_for_pointer( you, after, knife ) );
-    CHECK( anchored_row( you, after, checks[0] ) !=
-           row_index_for_pointer( you, after, hammer ) );
+    // identity rule; neither moved onto the acted or selected row. The pointer
+    // row is required first so a pair of misses cannot compare equal.
+    const int bread_after = present_row_index( you, after, checked_bread );
+    const int knife_after = present_row_index( you, after, knife );
+    const int hammer_after = present_row_index( you, after, hammer );
+    CHECK( anchored_row( you, after, checks[0] ) == bread_after );
+    CHECK( anchored_row( you, after, checks[1] ) == knife_after );
+    CHECK( anchored_row( you, after, checks[0] ) != hammer_after );
     CHECK( ui2::aim::selected_key() == aim_row_key( *after_hammer ) );
     CHECK( ui2::aim::status_text().find( "已清除" ) == std::string::npos );
     CHECK( ui2::aim::status_text().find( "冲突" ) == std::string::npos );
@@ -3577,21 +3600,21 @@ TEST_CASE( "aim selected and checked row consumed whole reports the identity ref
     CHECK( ui2::aim::checked_count() == 0 );
     CHECK( ui2::aim::selected_key().empty() );
 
-    // Documented priority: when the selected+checked instance is consumed whole,
-    // the identity refusal (selection cleared, check dropped) outranks the
-    // success line, because it changes what the player can act on. The eat text
-    // must not survive and the deferred batch notice must not replace it later.
+    // Documented priority: the identity refusal explains why the selected row is
+    // gone, so it outranks both the eat success line and the same-frame batch
+    // summary (that summary only reports a dropped check). The batch notice must
+    // still follow once the refusal's hold runs out.
     const std::string refusal = ui2::aim::status_text();
-    CHECK( refusal.find( "冲突" ) != std::string::npos );
+    CHECK( refusal.find( "已清除选择" ) != std::string::npos );
+    CHECK( refusal.find( "勾选" ) == std::string::npos );
     CHECK( refusal.find( "已食用" ) == std::string::npos );
     CHECK( refusal.find( "进食已开始" ) == std::string::npos );
 
     aim_imgui_test_context imgui;
     REQUIRE( imgui.valid() );
     ui2::aim::set_open( true );
-    // The refusal ends the hold, so it must not change on any drawn frame: loop
-    // until it would change, bounded by the flush budget instead of a magic
-    // frame count.
+    // The refusal is held first; draw until the queued batch summary replaces
+    // it, bounded by the flush budget instead of a magic frame count.
     int frames = 0;
     while( ui2::aim::status_text() == refusal && frames < status_flush_frame_budget ) {
         ImGui::NewFrame();
@@ -3599,8 +3622,10 @@ TEST_CASE( "aim selected and checked row consumed whole reports the identity ref
         ImGui::EndFrame();
         ++frames;
     }
-    CHECK( frames == status_flush_frame_budget );
-    CHECK( ui2::aim::status_text() == refusal );
+    CHECK( frames < status_flush_frame_budget );
+    const std::string notice = ui2::aim::status_text();
+    CHECK( notice.find( "勾选" ) != std::string::npos );
+    CHECK( notice.find( "已清除选择" ) == std::string::npos );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();

@@ -498,20 +498,26 @@ struct aim_selection_refresh {
     bool had_selection = false;
 };
 
-void keep_selection_after_action( const aim_selection_refresh &refresh )
+/// Returns true when a selection refusal was written (the acted row could not be
+/// kept). The caller holds that line so a batch summary posted in the same frame
+/// queues behind it: the refusal says why the player's row is gone, the summary
+/// only counts dropped checks.
+auto keep_selection_after_action( const aim_selection_refresh &refresh ) -> bool
 {
     const aim_anchor_result anchored = aim_anchor_selection(
                                            get_avatar(), refresh.snap,
                                            { .selection = refresh.selection,
                                              .mutations = refresh.mutations } );
-    if( !refresh.had_selection && anchored.status != aim_anchor_status::kept &&
-        anchored.status != aim_anchor_status::migrated ) {
-        return;
+    const bool refused = anchored.status != aim_anchor_status::kept &&
+                         anchored.status != aim_anchor_status::migrated;
+    if( !refresh.had_selection && refused ) {
+        return false;
     }
     apply_anchor_result( anchored );
     if( g_selected >= 0 ) {
         g_scroll_to_selected = true;
     }
+    return refused;
 }
 
 /// What a finished inline action did to the acted instance. The action path
@@ -1044,9 +1050,7 @@ void apply_pending_action()
             }
             if( action_completed ) {
                 // Protect the success line from the identity refresh below: a
-                // batch notice queues behind it (`post_status_notice`), while a
-                // selection refusal writes its own newer text and ends the hold
-                // (that refusal must win, see the consumed-whole case).
+                // batch notice queues behind it (`post_status_notice`).
                 hold_status( g_status );
                 std::vector<aim_member_mutation> mutations =
                     member_mutations_after( pending.kind, acted_identity );
@@ -1066,11 +1070,20 @@ void apply_pending_action()
                 // One post-action snapshot for both anchors: the selected row
                 // and the checked batch must judge the same live state.
                 const aim_snapshot after = build_aim_snapshot( you );
+                bool selection_refused = false;
                 if( selection_may_refresh && !acted_anchor.key.empty() ) {
-                    keep_selection_after_action( { .snap = after,
-                                                   .selection = acted_anchor,
-                                                   .mutations = mutations,
-                                                   .had_selection = selection_was_acted } );
+                    selection_refused =
+                        keep_selection_after_action( { .snap = after,
+                                                       .selection = acted_anchor,
+                                                       .mutations = mutations,
+                                                       .had_selection = selection_was_acted } );
+                }
+                if( selection_refused ) {
+                    // The refusal replaced the success line and explains why the
+                    // selected row is gone, so it must stay the footer text: a
+                    // check the same action dropped is only a summary and queues
+                    // behind it (see the consumed-whole case).
+                    hold_status( g_status );
                 }
                 if( !g_checked_anchors.empty() ) {
                     // The check the action really ran on gets the same member
