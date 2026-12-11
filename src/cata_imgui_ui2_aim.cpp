@@ -74,6 +74,20 @@ int g_ground_target = 0;   // index into aim_move_targets()
 int g_selected_ground = -1;
 bool g_pickup_pending = false;
 std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
+// An inline action's success line is held for a few drawn frames so the next
+// frame's derived batch notice cannot hide what just happened. Only notices
+// queue behind it (`post_status_notice`); any other writer ends the hold, and
+// the queued notice is then dropped rather than replacing that newer message.
+// The frame count is drawn overlay frames: long enough to read (about half a
+// second at 60 fps), short enough that a refusal still appears quickly.
+constexpr int status_hold_frames = 30;
+struct aim_status_hold {
+    std::string text;
+    int frames = 0;
+    std::string deferred_notice;
+};
+aim_status_hold g_status_hold;
+
 // Last direct hotkey a frame applied, refusal included. Test telemetry: a
 // regression can assert which action a key resolved to without running it.
 ui2::aim::aim_hotkey_event g_last_hotkey;
@@ -375,6 +389,48 @@ void restore_selection_status()
     g_status = g_selected >= 0 ? "已选中" : "";
 }
 
+/// Remember an action's success line and protect it from derived notices for a
+/// few frames. Captures the text so a notice can tell "still the held line" from
+/// "a newer message replaced it".
+void hold_status( const std::string &text )
+{
+    g_status_hold = { .text = text, .frames = status_hold_frames };
+}
+
+/// A derived, per-frame notice (a batch check dropping, etc.). While an action
+/// success line is held it is queued instead of overwriting it; the queue is
+/// flushed when the hold runs out. A message written by anything else ends the
+/// hold, and the queued notice is dropped so it cannot resurface over newer text.
+void post_status_notice( std::string msg )
+{
+    if( g_status_hold.frames <= 0 || g_status != g_status_hold.text ) {
+        g_status = std::move( msg );
+        return;
+    }
+    g_status_hold.deferred_notice = std::move( msg );
+}
+
+/// One drawn frame of the hold. Flushes the notice queued behind it on expiry.
+void tick_status_hold()
+{
+    if( g_status_hold.frames <= 0 ) {
+        return;
+    }
+    if( g_status != g_status_hold.text ) {
+        // Another writer replaced the success line: its message wins.
+        g_status_hold = {};
+        return;
+    }
+    if( --g_status_hold.frames > 0 ) {
+        return;
+    }
+    std::string notice = std::move( g_status_hold.deferred_notice );
+    g_status_hold = {};
+    if( !notice.empty() ) {
+        g_status = std::move( notice );
+    }
+}
+
 /// Adopt, migrate or drop the selection from one anchor decision. The per-frame
 /// re-validation and the post-action refresh both end here, so they can never
 /// disagree about which live row is the selected one. Takes the decision by
@@ -428,13 +484,31 @@ auto item_still_carried( Character &who, const item *target ) -> bool
 /// action did to its members (the call site held the live instance, so it
 /// knows); the same anchor function the frame uses turns that into "which row
 /// still holds the leftovers" without re-identifying a row by slot.
-void keep_selection_after_action( const aim_carried_selection &selection,
-                                  const std::vector<aim_member_mutation> &mutations )
+///
+/// `had_selection` is whether the acted row itself was the selected one before
+/// the action. A refusal only means something then: acting on an unchecked,
+/// unselected row is how that row becomes selected, and if it vanished there is
+/// no selection to clear, so the action's own success line stays in the footer.
+/// Callers never run this for an action on a different row, so that selection
+/// stays untouched.
+struct aim_selection_refresh {
+    const aim_snapshot &snap;
+    const aim_carried_selection &selection;
+    const std::vector<aim_member_mutation> &mutations;
+    bool had_selection = false;
+};
+
+void keep_selection_after_action( const aim_selection_refresh &refresh )
 {
-    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
-    apply_anchor_result( aim_anchor_selection(
-                             get_avatar(), snap,
-                             { .selection = selection, .mutations = mutations } ) );
+    const aim_anchor_result anchored = aim_anchor_selection(
+                                           get_avatar(), refresh.snap,
+                                           { .selection = refresh.selection,
+                                             .mutations = refresh.mutations } );
+    if( !refresh.had_selection && anchored.status != aim_anchor_status::kept &&
+        anchored.status != aim_anchor_status::migrated ) {
+        return;
+    }
+    apply_anchor_result( anchored );
     if( g_selected >= 0 ) {
         g_scroll_to_selected = true;
     }
@@ -558,11 +632,42 @@ auto toggle_checked( const aim_snapshot &snap, std::size_t index ) -> bool
     return true;
 }
 
+/// Extra evidence for one checked row: the inline action that just ran, keyed by
+/// its index in `g_checked_anchors` (-1 when the action touched an unchecked
+/// row). The per-frame refresh passes none.
+struct aim_check_refresh {
+    int acted = -1;
+    std::vector<aim_member_mutation> mutations;
+};
+
+/// Index in `g_checked_anchors` of the check that named `row` of `before` (the
+/// snapshot captured immediately before the action), -1 when the acted row was
+/// not checked. Uses the same per-frame identity rule instead of comparing keys,
+/// so a check that had already migrated onto that row still counts.
+auto checked_anchor_for_row( Character &who, const aim_snapshot &before, int row ) -> int
+{
+    if( row < 0 ) {
+        return -1;
+    }
+    for( std::size_t i = 0; i < g_checked_anchors.size(); ++i ) {
+        const aim_anchor_result probe =
+            aim_anchor_selection( who, before, { .selection = g_checked_anchors[i] } );
+        if( probe.row == row && ( probe.status == aim_anchor_status::kept ||
+                                  probe.status == aim_anchor_status::migrated ) ) {
+            return static_cast<int>( i );
+        }
+    }
+    return -1;
+}
+
 /// Re-run the selected-row identity rule for every checked row. A check whose
 /// stack shifted slots follows it, a vanished row drops out, and an ambiguous
 /// fingerprint collision drops only that entry: the batch never guesses. Two
-/// checks that restack merged onto one row collapse to one.
-auto refresh_checked_anchors( const aim_snapshot &snap ) -> void
+/// checks that restack merged onto one row collapse to one. `refresh` carries
+/// the action's member evidence for the one check the action ran on, so
+/// consuming part of a checked stack keeps it instead of looking ambiguous.
+auto refresh_checked_anchors( const aim_snapshot &snap,
+                              const aim_check_refresh &refresh = {} ) -> void
 {
     if( g_checked_anchors.empty() ) {
         return;
@@ -571,9 +676,13 @@ auto refresh_checked_anchors( const aim_snapshot &snap ) -> void
     kept.reserve( g_checked_anchors.size() );
     int gone = 0;
     int ambiguous = 0;
-    for( const aim_carried_selection &anchor : g_checked_anchors ) {
+    for( std::size_t i = 0; i < g_checked_anchors.size(); ++i ) {
+        aim_anchor_request request{ .selection = g_checked_anchors[i] };
+        if( refresh.acted >= 0 && static_cast<std::size_t>( refresh.acted ) == i ) {
+            request.mutations = refresh.mutations;
+        }
         aim_anchor_result anchored =
-            aim_anchor_selection( get_avatar(), snap, { .selection = anchor } );
+            aim_anchor_selection( get_avatar(), snap, request );
         switch( anchored.status ) {
             case aim_anchor_status::kept:
             case aim_anchor_status::migrated: {
@@ -600,11 +709,11 @@ auto refresh_checked_anchors( const aim_snapshot &snap ) -> void
         char msg[128];
         std::snprintf( msg, sizeof( msg ),
                        "同型物品指纹冲突：%d 行勾选无法唯一确定，已取消该行勾选", ambiguous );
-        g_status = msg;
+        post_status_notice( msg );
     } else if( gone > 0 ) {
         char msg[128];
         std::snprintf( msg, sizeof( msg ), "批量勾选：%d 行物品已变化，已取消勾选", gone );
-        g_status = msg;
+        post_status_notice( msg );
     }
 }
 
@@ -823,13 +932,23 @@ void apply_pending_action()
             // is still intact. Its members cannot be recovered afterwards.
             const aim_snapshot before = build_aim_snapshot( you );
             aim_carried_selection acted_anchor;
-            for( const aim_row &row : before.rows ) {
+            int acted_row = -1;
+            for( std::size_t i = 0; i < before.rows.size(); ++i ) {
+                const aim_row &row = before.rows[i];
                 if( row.identity.source == pending.row.identity.source &&
                     row.identity.fingerprint == pending.row.identity.fingerprint ) {
                     acted_anchor = aim_carried_selection_from( you, before, row );
+                    acted_row = static_cast<int>( i );
                     break;
                 }
             }
+            // The selection belongs to one row. An action on a different row
+            // must not re-resolve (or clear) it: `acted_row == g_selected` is the
+            // only case where the acted anchor speaks for the selection. With no
+            // selection at all the action still selects the acted row, which is
+            // the panel's existing "act to focus" behaviour.
+            const bool selection_was_acted = acted_row >= 0 && acted_row == g_selected;
+            const bool selection_may_refresh = selection_was_acted || g_selected < 0;
             bool action_completed = false;
             switch( pending.kind ) {
                 case pending_kind::use:
@@ -923,7 +1042,10 @@ void apply_pending_action()
                 default:
                     break;
             }
-            if( action_completed && !acted_anchor.key.empty() ) {
+            if( action_completed ) {
+                // The success line is what the player must see; the identity
+                // refreshes below only queue a notice behind it.
+                hold_status( g_status );
                 std::vector<aim_member_mutation> mutations =
                     member_mutations_after( pending.kind, acted_identity );
                 // `use`/`eat` consume by rewriting the instance in place (one
@@ -939,7 +1061,24 @@ void apply_pending_action()
                     item_still_carried( you, it ) ) {
                     mutations.front().result_identity = aim_item_fingerprint( *it );
                 }
-                keep_selection_after_action( acted_anchor, mutations );
+                // One post-action snapshot for both anchors: the selected row
+                // and the checked batch must judge the same live state.
+                const aim_snapshot after = build_aim_snapshot( you );
+                if( selection_may_refresh && !acted_anchor.key.empty() ) {
+                    keep_selection_after_action( { .snap = after,
+                                                   .selection = acted_anchor,
+                                                   .mutations = mutations,
+                                                   .had_selection = selection_was_acted } );
+                }
+                if( !g_checked_anchors.empty() ) {
+                    // The check the action really ran on gets the same member
+                    // evidence as the selection, so consuming part of a checked
+                    // colliding stack keeps the check instead of looking
+                    // ambiguous. Every other check runs the per-frame rule.
+                    refresh_checked_anchors(
+                        after, { .acted = checked_anchor_for_row( you, before, acted_row ),
+                                 .mutations = mutations } );
+                }
             }
             break;
         }
@@ -1303,6 +1442,7 @@ void reset_session()
     g_pending = {};
     clear_selection();
     g_checked_anchors.clear();
+    g_status_hold = {};
     g_move_pending = false;
     g_pickup_pending = false;
     g_move_panel = {};
@@ -1833,8 +1973,14 @@ void draw()
         // not keep the selection, the anchor or the batch that described it.
         clear_selection();
         g_checked_anchors.clear();
+        g_status_hold = {};
         return;
     }
+
+    // Age the action success line once per drawn frame. A notice queued behind
+    // it is flushed when the hold expires, which is how the batch loss still
+    // reaches the footer after the success message had its moment.
+    tick_status_hold();
 
     const aim_snapshot snap = build_aim_snapshot( get_avatar() );
     avatar &you = get_avatar();

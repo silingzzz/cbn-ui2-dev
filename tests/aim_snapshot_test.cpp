@@ -3090,6 +3090,355 @@ TEST_CASE( "aim batch keeps checks across a filter change", "[aim][ui]" )
     ui2::aim::reset_session();
 }
 
+// ---------------------------------------------------------------------------
+// 0.3.7: the checked batch gets the same post-action mutation evidence the
+// selected row gets, and an action's success line survives the next frame's
+// derived batch notice.
+// ---------------------------------------------------------------------------
+
+TEST_CASE( "aim batch keeps the check when an action consumes part of a colliding stack",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // Two bread stacks whose reduced selection fingerprints collide (charges
+    // dropped). `burnt` keeps the game from merging them and is not part of the
+    // fingerprint, so only the charge counts tell the full identities apart.
+    auto consumed_item = item::spawn( "bread" );
+    consumed_item->charges = 3;
+    item *consumed = &you.i_add( std::move( consumed_item ) );
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 1;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    REQUIRE( consumed != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const std::optional<aim_row> consumed_row = row_for_pointer( you, snap, consumed );
+    const std::optional<aim_row> collider_row = row_for_pointer( you, snap, collider );
+    REQUIRE( consumed_row );
+    REQUIRE( collider_row );
+    CHECK( consumed_row->selection_fingerprint == collider_row->selection_fingerprint );
+    CHECK( consumed_row->identity.fingerprint != collider_row->identity.fingerprint );
+
+    const int consumed_index = row_index_for_pointer( you, snap, consumed );
+    REQUIRE( consumed_index >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, consumed_index ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    // Eat one charge out of the checked three-charge stack. The instance stays
+    // in place with a new full identity, but the reduced shape still collides
+    // with the neighbour and the collision count is unchanged.
+    REQUIRE( ui2::aim::queue_row_action( *consumed_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    REQUIRE( consumed->charges == 2 );
+    CHECK( collider->charges == 1 );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 2 );
+    const std::optional<aim_row> after_consumed = row_for_pointer( you, after, consumed );
+    REQUIRE( after_consumed );
+    // The old batch ran the per-frame rule alone: both rows still carry the
+    // recorded reduced shape, so that rule cannot tell them apart and drops the
+    // check. This is the behaviour this case pins.
+    const aim_carried_selection per_frame_anchor =
+        aim_carried_selection_from( you, snap, *consumed_row );
+    const aim_anchor_result per_frame =
+        aim_anchor_selection( you, after, { .selection = per_frame_anchor } );
+    CHECK( per_frame.status == aim_anchor_status::ambiguous );
+    CHECK( per_frame.row == -1 );
+
+    // The panel answered the action with the member evidence, so the check
+    // followed the consumed stack to its new identity instead of being dropped.
+    ui2::aim::revalidate_checks( after );
+    CHECK( ui2::aim::checked_count() == 1 );
+    REQUIRE( ui2::aim::checked_keys().size() == 1 );
+    CHECK( ui2::aim::checked_keys().front() == aim_row_key( *after_consumed ) );
+    CHECK( ui2::aim::status_text().find( "冲突" ) == std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch status keeps the action message", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // The checked stack is eaten whole, so the batch necessarily drops its check
+    // and wants to report that. The report must not hide what just happened.
+    auto eaten_item = item::spawn( "bread" );
+    eaten_item->charges = 1;
+    item *eaten = &you.i_add( std::move( eaten_item ) );
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 2;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    REQUIRE( eaten != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const int eaten_index = row_index_for_pointer( you, snap, eaten );
+    REQUIRE( eaten_index >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, eaten_index ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    REQUIRE( ui2::aim::queue_row_action( snap.rows[static_cast<std::size_t>( eaten_index )],
+                                        ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    // The success line is the eat result (an activity began, so the panel says
+    // so) and stays the footer text for the first frame after the action.
+    const std::string success = ui2::aim::status_text();
+    REQUIRE( ( success.find( "已食用" ) != std::string::npos ||
+               success.find( "进食已开始" ) != std::string::npos ) );
+    CHECK( ui2::aim::checked_count() == 0 );
+
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    CHECK( ui2::aim::status_text() == success );
+
+    // The hold is short: once it runs out the deferred batch notice is shown,
+    // so the success line is protected, not permanently silencing the footer.
+    for( int frame = 0; frame < 32; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+    CHECK( ui2::aim::status_text().find( "勾选" ) != std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch action on one checked row leaves the other check alone",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    auto consumed_item = item::spawn( "bread" );
+    consumed_item->charges = 3;
+    item *consumed = &you.i_add( std::move( consumed_item ) );
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 1;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    item *knife = add_tagged_item( you, "pockknife", "other" );
+    REQUIRE( consumed != nullptr );
+    REQUIRE( collider != nullptr );
+    REQUIRE( knife != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 3 );
+    const std::optional<aim_row> consumed_row = row_for_pointer( you, snap, consumed );
+    const std::optional<aim_row> knife_row = row_for_pointer( you, snap, knife );
+    REQUIRE( consumed_row );
+    REQUIRE( knife_row );
+    const int consumed_index = row_index_for_pointer( you, snap, consumed );
+    const int knife_index = row_index_for_pointer( you, snap, knife );
+    REQUIRE( consumed_index >= 0 );
+    REQUIRE( knife_index >= 0 );
+
+    // The acted check is deliberately the second one, so an implementation that
+    // sends the action evidence to the wrong entry (or to slot 0) cannot pass.
+    REQUIRE( ui2::aim::toggle_checked_row( snap, knife_index ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, consumed_index ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+    const std::string knife_key = aim_row_key( *knife_row );
+    const std::string consumed_key_before = aim_row_key( *consumed_row );
+    REQUIRE( ui2::aim::checked_keys().size() == 2 );
+    CHECK( ui2::aim::checked_keys()[0] == knife_key );
+    CHECK( ui2::aim::checked_keys()[1] == consumed_key_before );
+
+    REQUIRE( ui2::aim::queue_row_action( *consumed_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    REQUIRE( consumed->charges == 2 );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 3 );
+    const std::optional<aim_row> after_consumed = row_for_pointer( you, after, consumed );
+    const std::optional<aim_row> after_knife = row_for_pointer( you, after, knife );
+    REQUIRE( after_consumed );
+    REQUIRE( after_knife );
+
+    ui2::aim::revalidate_checks( after );
+    CHECK( ui2::aim::checked_count() == 2 );
+    REQUIRE( ui2::aim::checked_keys().size() == 2 );
+    // The acted check follows its stack to the new identity.
+    CHECK( ui2::aim::checked_keys()[1] == aim_row_key( *after_consumed ) );
+    // The unrelated check still names the knife instance; a restack may move its
+    // slot, which the key reflects, but it is never retargeted at the bread.
+    CHECK( ui2::aim::checked_keys()[0] == aim_row_key( *after_knife ) );
+    CHECK( ui2::aim::checked_keys()[0] != aim_row_key( *after_consumed ) );
+    CHECK( aim_row_key( *after_consumed ) != aim_row_key( *after_knife ) );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // Checked: a bread stack and a knife. Selected: a hammer. Acted on: the
+    // unchecked one-charge bread that collides with the checked stack.
+    auto checked_bread_item = item::spawn( "bread" );
+    checked_bread_item->charges = 3;
+    item *checked_bread = &you.i_add( std::move( checked_bread_item ) );
+    auto acted_item = item::spawn( "bread" );
+    acted_item->charges = 1;
+    acted_item->burnt = 1;
+    item *acted = &you.i_add( std::move( acted_item ) );
+    item *knife = add_tagged_item( you, "pockknife", "other" );
+    item *hammer = add_tagged_item( you, "hammer", "selected" );
+    REQUIRE( checked_bread != nullptr );
+    REQUIRE( acted != nullptr );
+    REQUIRE( knife != nullptr );
+    REQUIRE( hammer != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 4 );
+    const std::optional<aim_row> acted_row = row_for_pointer( you, snap, acted );
+    const std::optional<aim_row> checked_row = row_for_pointer( you, snap, checked_bread );
+    const std::optional<aim_row> hammer_row = row_for_pointer( you, snap, hammer );
+    REQUIRE( acted_row );
+    REQUIRE( checked_row );
+    REQUIRE( hammer_row );
+    const int acted_index = row_index_for_pointer( you, snap, acted );
+    const int hammer_index = row_index_for_pointer( you, snap, hammer );
+    REQUIRE( acted_index >= 0 );
+    REQUIRE( hammer_index >= 0 );
+
+    REQUIRE( ui2::aim::toggle_checked_row(
+                 snap, row_index_for_pointer( you, snap, checked_bread ) ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, row_index_for_pointer( you, snap, knife ) ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+    ui2::aim::select_row( snap, hammer_index );
+    const std::string selected_before = ui2::aim::selected_key();
+    REQUIRE( selected_before == aim_row_key( *hammer_row ) );
+
+    // The acted row is neither selected nor checked, and eating it away drops a
+    // colliding candidate for the checked bread. Neither may disturb the
+    // unrelated selection or the two checks.
+    REQUIRE( ui2::aim::queue_row_action( *acted_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 3 );
+    const std::optional<aim_row> after_hammer = row_for_pointer( you, after, hammer );
+    const std::optional<aim_row> after_bread = row_for_pointer( you, after, checked_bread );
+    const std::optional<aim_row> after_knife = row_for_pointer( you, after, knife );
+    REQUIRE( after_hammer );
+    REQUIRE( after_bread );
+    REQUIRE( after_knife );
+
+    // The action on another row left the selection record completely alone: it
+    // still names the hammer with its pre-action key (a restack may move the
+    // slot; the frame path then migrates it, below).
+    CHECK( ui2::aim::selected_key() == selected_before );
+    ui2::aim::revalidate_selection( after );
+    ui2::aim::revalidate_checks( after );
+    CHECK( ui2::aim::checked_count() == 2 );
+    REQUIRE( ui2::aim::checked_keys().size() == 2 );
+    // Both checks still name their own instance (a restack may move the slot, so
+    // compare the post-action row keys) and neither moved onto another row.
+    CHECK( ui2::aim::checked_keys()[0] == aim_row_key( *after_bread ) );
+    CHECK( ui2::aim::checked_keys()[1] == aim_row_key( *after_knife ) );
+    CHECK( ui2::aim::checked_keys()[0] != aim_row_key( *after_hammer ) );
+    CHECK( ui2::aim::selected_key() == aim_row_key( *after_hammer ) );
+    CHECK( ui2::aim::status_text().find( "已清除" ) == std::string::npos );
+    CHECK( ui2::aim::status_text().find( "冲突" ) == std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim selected and checked row consumed whole reports the identity refusal last",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    auto eaten_item = item::spawn( "bread" );
+    eaten_item->charges = 1;
+    item *eaten = &you.i_add( std::move( eaten_item ) );
+    auto collider_item = item::spawn( "bread" );
+    collider_item->charges = 2;
+    collider_item->burnt = 1;
+    item *collider = &you.i_add( std::move( collider_item ) );
+    REQUIRE( eaten != nullptr );
+    REQUIRE( collider != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const int eaten_index = row_index_for_pointer( you, snap, eaten );
+    REQUIRE( eaten_index >= 0 );
+    const std::optional<aim_row> eaten_row = row_for_pointer( you, snap, eaten );
+    REQUIRE( eaten_row );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, eaten_index ) );
+    ui2::aim::select_row( snap, eaten_index );
+    REQUIRE( ui2::aim::selected_key() == aim_row_key( *eaten_row ) );
+
+    REQUIRE( ui2::aim::queue_row_action( *eaten_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    REQUIRE( after.rows.size() == 1 );
+    CHECK( ui2::aim::checked_count() == 0 );
+    CHECK( ui2::aim::selected_key().empty() );
+
+    // Documented priority: when the selected+checked instance is consumed whole,
+    // the identity refusal (selection cleared, check dropped) outranks the
+    // success line, because it changes what the player can act on. The eat text
+    // must not survive and the deferred batch notice must not replace it later.
+    const std::string refusal = ui2::aim::status_text();
+    CHECK( refusal.find( "冲突" ) != std::string::npos );
+    CHECK( refusal.find( "已食用" ) == std::string::npos );
+    CHECK( refusal.find( "进食已开始" ) == std::string::npos );
+
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    for( int frame = 0; frame < 32; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+    CHECK( ui2::aim::status_text() == refusal );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim row hotkeys map E W T C D and Enter to one action each", "[aim][ui]" )
 {
     using ui2::aim::row_hotkey;
