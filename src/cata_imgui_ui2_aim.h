@@ -154,6 +154,15 @@ struct aim_status_geometry {
 };
 auto status_geometry() -> aim_status_geometry;
 
+/// The footer status line exactly as the last drawn frame rendered it, after
+/// fitting it to the panel width. Empty until a frame draws the footer. Test
+/// telemetry: a truncated line can be asserted to end in the ellipsis.
+auto status_shown_text() -> std::string;
+
+/// Test hook: how many drawn frames a held line stays on screen. Tests derive
+/// their pump bounds from this instead of embedding the frame count.
+auto status_hold_frames_for_test() -> int;
+
 /// Test hook: hold `text` and queue `notices` behind it exactly as several
 /// actions inside one drawn frame would, so the FIFO, its overflow count and the
 /// close/reset path can be asserted without one real action per notice.

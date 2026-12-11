@@ -3763,7 +3763,9 @@ TEST_CASE( "aim notice queue keeps the newest four and reports the dropped count
                                               "notice-4", "notice-5" } );
 
     std::vector<std::string> seen;
-    for( int frame = 0; frame < status_flush_frame_budget * 2; ++frame ) {
+    // Four queued notices each own one hold window, so pump for a bound derived
+    // from the advertised hold length instead of assuming 30 frames per line.
+    for( int frame = 0; frame < ui2::aim::status_hold_frames_for_test() * 8; ++frame ) {
         ImGui::NewFrame();
         ui2::aim::draw();
         ImGui::EndFrame();
@@ -3785,6 +3787,57 @@ TEST_CASE( "aim notice queue keeps the newest four and reports the dropped count
     REQUIRE_FALSE( seen.empty() );
     // The omitted count rides on the last line shown, text included.
     CHECK( seen.back() == "notice-5（另有 1 条已省略）" );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim omitted count is reported once and not repeated on a later notice",
+           "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    ui2::aim::hold_status_for_test( "held", { "notice-1", "notice-2", "notice-3",
+                                              "notice-4", "notice-5" } );
+
+    std::vector<std::string> seen;
+    const auto draw_frame = [&seen]() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+        if( seen.empty() || seen.back() != ui2::aim::status_text() ) {
+            seen.push_back( ui2::aim::status_text() );
+        }
+    };
+    const int hold_frames = ui2::aim::status_hold_frames_for_test();
+    const auto pump_until = [&draw_frame, hold_frames]( const std::string &wanted, int windows ) {
+        for( int frame = 0; frame < hold_frames * windows &&
+             ui2::aim::status_text() != wanted; ++frame ) {
+            draw_frame();
+        }
+    };
+
+    // The dropped count is folded into the last queued line, which owns the
+    // final window. Four notices behind one held line means four windows.
+    const std::string last = "notice-5（另有 1 条已省略）";
+    pump_until( last, 8 );
+    REQUIRE( ui2::aim::status_text() == last );
+
+    // A notice arriving inside that final window was not dropped; it must show
+    // its own text without repeating the count already reported once.
+    ui2::aim::post_status_notice_for_test( "late-notice" );
+    draw_frame();
+    CHECK( ui2::aim::status_text() == last );
+    pump_until( "late-notice", 2 );
+    CHECK( ui2::aim::status_text() == "late-notice" );
+    CHECK( ui2::aim::status_text().find( "已省略" ) == std::string::npos );
+    const auto suffixed = std::ranges::count_if( seen, []( const std::string &text ) {
+        return text.find( "已省略" ) != std::string::npos;
+    } );
+    CHECK( suffixed == 1 );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
@@ -3888,11 +3941,23 @@ TEST_CASE( "aim omitted-count suffix stays inside the 900 px status line",
     ui2::aim::hold_status_for_test( "held", { "notice-a", "notice-b", "notice-c",
                                               "notice-d", long_notice } );
 
-    for( int frame = 0; frame < status_flush_frame_budget * 2; ++frame ) {
+    for( int frame = 0; frame < ui2::aim::status_hold_frames_for_test() * 8; ++frame ) {
         ImGui::NewFrame();
         ui2::aim::draw();
         ImGui::EndFrame();
     }
+    // The final line must carry the omitted-count suffix, and the drawn line is
+    // the fitted one: the cut ends in the ellipsis and keeps only whole leading
+    // code points, so the visible text is shorter than the source line.
+    const std::string full = long_notice + "（另有 1 条已省略）";
+    REQUIRE( ui2::aim::status_text() == full );
+    const std::string shown = ui2::aim::status_shown_text();
+    const std::string ellipsis = "…";
+    REQUIRE( !shown.empty() );
+    CHECK( shown.ends_with( ellipsis ) );
+    CHECK( shown.size() < full.size() );
+    CHECK( full.starts_with( shown.substr( 0, shown.size() - ellipsis.size() ) ) );
+
     const ui2::aim::aim_status_geometry status = ui2::aim::status_geometry();
     REQUIRE( status.valid );
     CHECK( status.panel.x1 - status.panel.x0 == Approx( 900.0f ).margin( 1.0f ) );
