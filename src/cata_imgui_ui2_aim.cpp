@@ -2024,6 +2024,20 @@ void focus_search_for_test()
     g_focus_search_pending = true;
 }
 
+void hold_status_for_test( const std::string &text, std::vector<std::string> notices )
+{
+    g_status = text;
+    hold_status( text );
+    for( auto &notice : notices ) {
+        post_status_notice( std::move( notice ) );
+    }
+}
+
+void post_status_notice_for_test( const std::string &msg )
+{
+    post_status_notice( msg );
+}
+
 void clear_search_focus_for_test()
 {
     g_clear_search_focus_pending = true;

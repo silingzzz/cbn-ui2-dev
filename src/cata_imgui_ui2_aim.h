@@ -154,6 +154,15 @@ struct aim_status_geometry {
 };
 auto status_geometry() -> aim_status_geometry;
 
+/// Test hook: hold `text` and queue `notices` behind it exactly as several
+/// actions inside one drawn frame would, so the FIFO, its overflow count and the
+/// close/reset path can be asserted without one real action per notice.
+void hold_status_for_test( const std::string &text, std::vector<std::string> notices );
+
+/// Test hook: post one derived notice through the same path a per-frame batch
+/// notice takes, so a test can assert what arrives while a notice is on screen.
+void post_status_notice_for_test( const std::string &msg );
+
 /// Stable row key of the current selection, empty when nothing is selected.
 /// Test/telemetry hook: lets a regression assert that an inline action kept
 /// the same instance selected instead of falling back to the old key.

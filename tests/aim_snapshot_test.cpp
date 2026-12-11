@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <utility>
@@ -2191,18 +2192,44 @@ auto row_index_for_pointer( avatar &who, const aim_snapshot &snap, item *target 
     return -1;
 }
 
+/// Diagnostic label for `target` that is safe even when the action already
+/// destroyed the instance: the type id is read only while the pointer is still
+/// one of the character's items, otherwise only the address is printed. Reading
+/// a destroyed instance would be UB in exactly the "row is missing" case this
+/// label exists to explain.
+auto safe_item_label( avatar &who, item *target ) -> std::string
+{
+    if( target == nullptr ) {
+        return "<null>";
+    }
+    const location_inventory &inv = who.get_inv();
+    for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
+        const std::vector<item *> &stack = inv.const_stack( i );
+        if( std::ranges::find( stack, target ) != stack.end() ) {
+            return target->typeId().str();
+        }
+    }
+    const std::vector<item *> &worn = who.worn.as_vector();
+    const std::vector<item *> wielded = who.wielded_items();
+    if( std::ranges::find( worn, target ) != worn.end() ||
+        std::ranges::find( wielded, target ) != wielded.end() ) {
+        return target->typeId().str();
+    }
+    char address[32];
+    std::snprintf( address, sizeof( address ), "%p", static_cast<const void *>( target ) );
+    return std::string( "<not carried: " ) + address + ">";
+}
+
 /// Row index of `target`, required to exist. An anchor row compared against a
 /// missing row would make `-1 == -1` pass without proving the anchor names
 /// anything, so every "anchor is on this row" check resolves its row here.
 auto present_row_index( avatar &who, const aim_snapshot &snap, item *target ) -> int
 {
-    // Resolve first, report second: a destroyed instance is the usual reason its
-    // row is missing, and reading it for the diagnostic would dereference it
-    // before REQUIRE ever gets to say that the row must exist.
     const int row = row_index_for_pointer( who, snap, target );
+    // INFO must be live for the REQUIRE below, so build it first; the label
+    // avoids dereferencing a destroyed instance while still naming the target.
+    INFO( "target row must exist: " << safe_item_label( who, target ) );
     REQUIRE( row >= 0 );
-    INFO( "target row " << row << " is "
-          << ( target != nullptr ? target->typeId().str() : std::string( "<null>" ) ) );
     return row;
 }
 
@@ -3719,6 +3746,159 @@ TEST_CASE( "aim second action inside one hold window keeps both batch notices",
     REQUIRE( first_notice != seen.end() );
     REQUIRE( second_notice != seen.end() );
     CHECK( second_notice > first_notice );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim notice queue keeps the newest four and reports the dropped count",
+           "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    ui2::aim::hold_status_for_test( "held", { "notice-1", "notice-2", "notice-3",
+                                              "notice-4", "notice-5" } );
+
+    std::vector<std::string> seen;
+    for( int frame = 0; frame < status_flush_frame_budget * 2; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+        if( seen.empty() || seen.back() != ui2::aim::status_text() ) {
+            seen.push_back( ui2::aim::status_text() );
+        }
+    }
+
+    // Five notices offered behind one line: the queue keeps the newest four and
+    // counts the dropped oldest one instead of silently losing track of it.
+    const auto notice_count = std::ranges::count_if( seen, []( const std::string &text ) {
+        return text.starts_with( "notice-" );
+    } );
+    CHECK( notice_count == 4 );
+    CHECK( std::ranges::find( seen, "notice-1" ) == seen.end() );
+    for( int i = 2; i <= 4; ++i ) {
+        CHECK( std::ranges::find( seen, "notice-" + std::to_string( i ) ) != seen.end() );
+    }
+    REQUIRE_FALSE( seen.empty() );
+    // The omitted count rides on the last line shown, text included.
+    CHECK( seen.back() == "notice-5（另有 1 条已省略）" );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim last queued notice keeps its window before a later notice",
+           "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    ui2::aim::hold_status_for_test( "held", { "only-notice" } );
+
+    const std::string notice = "only-notice";
+    int frames = 0;
+    while( ui2::aim::status_text() != notice && frames < status_flush_frame_budget ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+        ++frames;
+    }
+    REQUIRE( ui2::aim::status_text() == notice );
+
+    // A notice arriving right after the last queue entry became visible must
+    // wait for that entry's window instead of replacing it on the next frame.
+    ui2::aim::post_status_notice_for_test( "later-notice" );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    CHECK( ui2::aim::status_text() == notice );
+
+    int waited = 0;
+    while( ui2::aim::status_text() != "later-notice" && waited < status_flush_frame_budget ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+        ++waited;
+    }
+    CHECK( waited < status_flush_frame_budget );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim close and reset clear queued notices", "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    const auto observe = []( int count ) {
+        bool saw_queued = false;
+        for( int frame = 0; frame < count; ++frame ) {
+            ImGui::NewFrame();
+            ui2::aim::draw();
+            ImGui::EndFrame();
+            saw_queued = saw_queued || ui2::aim::status_text().starts_with( "queued-" );
+        }
+        return saw_queued;
+    };
+
+    // Closing the panel drops the hold and every notice waiting behind it; a
+    // reopened panel must not replay an action that happened before it closed.
+    ui2::aim::set_open( true );
+    ui2::aim::hold_status_for_test( "held", { "queued-a", "queued-b" } );
+    ui2::aim::set_open( false );
+    observe( 1 );
+    ui2::aim::set_open( true );
+    CHECK_FALSE( observe( status_flush_frame_budget ) );
+
+    // reset_session() is the save/new-game path and gives the same guarantee.
+    ui2::aim::hold_status_for_test( "held-again", { "queued-c", "queued-d" } );
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    CHECK_FALSE( observe( status_flush_frame_budget ) );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim omitted-count suffix stays inside the 900 px status line",
+           "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    // A long final notice plus the omitted-count suffix is the widest line the
+    // footer can be asked to show; it must be truncated inside the panel, not
+    // clipped mid-glyph at the 900 px edge.
+    const std::string long_notice =
+        "同型物品指纹冲突：大量行勾选无法唯一确定，已取消这些行的勾选；"
+        "批量勾选：大量行物品已变化，已取消勾选；请重新选择后再试。"
+        "选中行已被消耗或移动，背包顺序也已重新排列，请重新查看后再决定。"
+        "物品已变化：选择已清除；请重新选择目标行后再执行动作。"
+        "活动已完成，面板已恢复；背包列表也已按照新的顺序重新排列。";
+    ui2::aim::hold_status_for_test( "held", { "notice-a", "notice-b", "notice-c",
+                                              "notice-d", long_notice } );
+
+    for( int frame = 0; frame < status_flush_frame_budget * 2; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+    const ui2::aim::aim_status_geometry status = ui2::aim::status_geometry();
+    REQUIRE( status.valid );
+    CHECK( status.panel.x1 - status.panel.x0 == Approx( 900.0f ).margin( 1.0f ) );
+    REQUIRE_FALSE( aim_rect_is_empty( status.text ) );
+    CHECK( status.text.x0 >= status.clip.x0 );
+    CHECK( status.text.x1 <= status.clip.x1 );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
