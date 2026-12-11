@@ -190,6 +190,11 @@ void revalidate_checks( const aim_snapshot &snap );
 /// order the rows were checked. Test/telemetry hook for batch anchoring.
 auto checked_keys() -> std::vector<std::string>;
 
+/// Carried-selection records of the checked batch, in check order. Test hook for
+/// "same row" assertions: a backpack key is slot + type only, so identity has to
+/// come from the anchor, not from comparing key strings.
+auto checked_anchors() -> std::vector<aim_carried_selection>;
+
 /// Number of checked rows after the last re-validation.
 auto checked_count() -> int;
 

@@ -1043,8 +1043,10 @@ void apply_pending_action()
                     break;
             }
             if( action_completed ) {
-                // The success line is what the player must see; the identity
-                // refreshes below only queue a notice behind it.
+                // Protect the success line from the identity refresh below: a
+                // batch notice queues behind it (`post_status_notice`), while a
+                // selection refusal writes its own newer text and ends the hold
+                // (that refusal must win, see the consumed-whole case).
                 hold_status( g_status );
                 std::vector<aim_member_mutation> mutations =
                     member_mutations_after( pending.kind, acted_identity );
@@ -1553,6 +1555,11 @@ auto checked_keys() -> std::vector<std::string>
         keys.push_back( anchor.key );
     }
     return keys;
+}
+
+auto checked_anchors() -> std::vector<aim_carried_selection>
+{
+    return g_checked_anchors;
 }
 
 auto checked_count() -> int
