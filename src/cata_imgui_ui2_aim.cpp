@@ -292,33 +292,39 @@ auto plain_name_by_row( const aim_row &row ) -> std::string
     return remove_color_tags( row.name );
 }
 
-/// Fit a display name into `max_width` pixels, appending an ellipsis instead of
-/// letting it run into the count/weight columns on the same line. UTF-8
-/// continuation bytes are never cut: only whole code points are kept.
+/// Byte length of the UTF-8 code point starting at `at`, clamped to the string.
+auto utf8_codepoint_length( const std::string &text, std::size_t at ) -> std::size_t
+{
+    const auto lead = static_cast<unsigned char>( text[at] );
+    const std::size_t length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+    return std::min( length, text.size() - at );
+}
+
+/// Fit one display string into `max_width` pixels, appending an ellipsis instead
+/// of letting it run past the edge. Used for row names (so they cannot run into
+/// the count/weight columns) and for the footer status line (so a long notice
+/// and its omitted-count suffix stay inside the panel clip instead of vanishing
+/// mid-glyph). UTF-8 continuation bytes are never cut: only whole code points
+/// are kept. A non-positive width leaves the text alone; the caller has no room
+/// to draw either string, and the footer keeps its existing behaviour there.
 auto ellipsize_to_width( const std::string &text, float max_width ) -> std::string
 {
-    if( text.empty() || ImGui::CalcTextSize( text.c_str() ).x <= max_width ) {
+    if( text.empty() || max_width <= 0.0f ||
+        ImGui::CalcTextSize( text.c_str() ).x <= max_width ) {
         return text;
     }
     constexpr const char *ellipsis = "…";
     const float ellipsis_width = ImGui::CalcTextSize( ellipsis ).x;
     std::size_t cut = 0;
-    for( std::size_t i = 0; i < text.size(); ) {
-        const unsigned char lead = static_cast<unsigned char>( text[i] );
-        std::size_t step = 1;
-        if( ( lead & 0xE0 ) == 0xC0 ) {
-            step = 2;
-        } else if( ( lead & 0xF0 ) == 0xE0 ) {
-            step = 3;
-        } else if( ( lead & 0xF8 ) == 0xF0 ) {
-            step = 4;
-        }
-        i = std::min( text.size(), i + step );
-        if( ImGui::CalcTextSize( text.c_str(), text.c_str() + i ).x + ellipsis_width >
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const std::size_t next = at + utf8_codepoint_length( text, at );
+        if( ImGui::CalcTextSize( text.c_str(), text.c_str() + next ).x + ellipsis_width >
             max_width ) {
             break;
         }
-        cut = i;
+        cut = next;
+        at = next;
     }
     return text.substr( 0, cut ) + ellipsis;
 }
@@ -1878,39 +1884,6 @@ auto row_hotkey_label( int imgui_key ) -> std::string
         return "Enter";
     }
     return {};
-}
-
-/// Byte length of the UTF-8 code point starting at `at`.
-auto utf8_codepoint_length( const std::string &text, std::size_t at ) -> std::size_t
-{
-    const auto lead = static_cast<unsigned char>( text[at] );
-    const std::size_t length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-    return std::min( length, text.size() - at );
-}
-
-/// Fit one footer line into `width` pixels. The footer keeps a fixed height (one
-/// hotkey hint line plus one status line), so wrapping would move the list;
-/// truncate at a code-point boundary instead and mark the cut. The 900 px panel
-/// then keeps a long notice, including the omitted-count suffix, inside its clip
-/// instead of clipping it mid-glyph at the window edge.
-auto fit_status_line( const std::string &text, float width ) -> std::string
-{
-    if( width <= 0.0f || ImGui::CalcTextSize( text.c_str() ).x <= width ) {
-        return text;
-    }
-    const float ellipsis_width = ImGui::CalcTextSize( "…" ).x;
-    std::string shown;
-    std::size_t at = 0;
-    while( at < text.size() ) {
-        const std::size_t next = at + utf8_codepoint_length( text, at );
-        if( ImGui::CalcTextSize( text.substr( 0, next ).c_str() ).x + ellipsis_width > width ) {
-            break;
-        }
-        shown = text.substr( 0, next );
-        at = next;
-    }
-    shown += "…";
-    return shown;
 }
 
 } // namespace
@@ -3497,7 +3470,7 @@ void draw()
     // One clipped line inside the fixed footer band: truncate it to the panel
     // width at a code-point boundary so a long notice and its omitted-count
     // suffix stay inside the 900 px clip instead of vanishing at the edge.
-    const std::string status = fit_status_line( g_status, ImGui::GetContentRegionAvail().x );
+    const std::string status = ellipsize_to_width( g_status, ImGui::GetContentRegionAvail().x );
     g_status_shown = status;
     ImGui::TextDisabled( "%s", status.c_str() );
     {
