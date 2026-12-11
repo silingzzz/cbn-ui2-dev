@@ -1433,7 +1433,17 @@ auto poll_activity_hold() -> bool
     }
     g_activity_hold = false;
     cata_imgui::end_legacy_popup();
+    // The completion line replaces the action's held success line. A batch
+    // notice still queued behind that line describes a check the action dropped,
+    // so it must be re-posted rather than silently dropped with the old hold:
+    // hold the completion line, then let the notice follow it.
+    const std::string notice = std::move( g_status_hold.deferred_notice );
+    g_status_hold = {};
     g_status = "活动已完成，面板已恢复。";
+    if( !notice.empty() ) {
+        hold_status( g_status );
+        post_status_notice( notice );
+    }
     return true;
 }
 
