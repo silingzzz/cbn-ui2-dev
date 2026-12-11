@@ -4168,19 +4168,10 @@ void input_manager::pump_events()
 
 // This is how we're actually going to handle input events, SDL getch
 // is simply a wrapper around this.
-input_event input_manager::get_input_event()
+input_event input_manager::poll_input_event()
 {
     ZoneScopedN( "sdl_input_get_input_event" );
     previously_pressed_key = 0;
-
-    if( !queued_input_events.empty() ) {
-        last_input = queued_input_events.front();
-        queued_input_events.erase( queued_input_events.begin() );
-        if( last_input.type == input_event_t::keyboard ) {
-            previously_pressed_key = last_input.get_first_input();
-        }
-        return last_input;
-    }
 
     // standards note: getch is sometimes required to call refresh
     // see, e.g., http://linux.die.net/man/3/getch

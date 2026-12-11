@@ -343,16 +343,8 @@ void input_manager::pump_events()
     previously_pressed_key = 0;
 }
 
-input_event input_manager::get_input_event()
+input_event input_manager::poll_input_event()
 {
-    if( !queued_input_events.empty() ) {
-        input_event rval = queued_input_events.front();
-        queued_input_events.erase( queued_input_events.begin() );
-        if( rval.type == input_event_t::keyboard ) {
-            previously_pressed_key = rval.get_first_input();
-        }
-        return rval;
-    }
     int key = ERR;
     input_event rval;
     do {

@@ -5,7 +5,7 @@ set(RESOURCE_RC ${CMAKE_SOURCE_DIR}/src/resource.rc)
 file(GLOB_RECURSE CATACLYSM_BN_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 list(FILTER CATACLYSM_BN_SOURCES EXCLUDE REGEX "/src/(lua|sol|third-party)/")
 
-list(REMOVE_ITEM CATACLYSM_BN_SOURCES ${MAIN_CPP} ${MESSAGES_CPP})
+list(REMOVE_ITEM CATACLYSM_BN_SOURCES ${MAIN_CPP} ${MESSAGES_CPP} ${CMAKE_SOURCE_DIR}/src/input_event_dispatch.cpp)
 
 # Lua binding translation units are template-heavy and primarily run at startup;
 # compile them with no optimization to reduce build times.
@@ -147,6 +147,8 @@ if (TILES)
                 ${MESSAGES_CPP})
     endif ()
 
+    target_sources(cataclysm-bn-tiles PRIVATE ${CMAKE_SOURCE_DIR}/src/input_event_dispatch.cpp)
+
     setup_common_target_properties(cataclysm-bn-tiles-common)
 
     # Tiles-specific setup
@@ -225,6 +227,8 @@ if (CURSES)
                 ${MAIN_CPP}
                 ${MESSAGES_CPP})
     endif ()
+
+    target_sources(cataclysm-bn PRIVATE ${CMAKE_SOURCE_DIR}/src/input_event_dispatch.cpp)
 
     setup_common_target_properties(cataclysm-bn-common)
 

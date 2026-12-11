@@ -297,17 +297,23 @@ class input_manager
         /**
          * curses getch() replacement.
          *
-         * Defined in the respective platform wrapper, e.g. sdlcurse.cpp
+         * Defined in input_event_dispatch.cpp, which forwards to the platform
+         * wrapper (e.g. sdlcurse.cpp). Only the test build compiles the queued
+         * event probe into that forwarder.
          */
         input_event get_input_event();
 
+#ifdef CBN_TEST_INPUT_PROBE
         /**
          * Queue one event that the next get_input_event() returns instead of
-         * polling the platform. Normal play never queues anything; headless
-         * tests use it to drive the real input_context / game::handle_action
-         * path with an exact event (including its provenance flags).
+         * polling the platform. Defined only in builds compiled with
+         * CBN_TEST_INPUT_PROBE (the test executables): tests use it to drive
+         * the real input_context / game::handle_action path with an exact
+         * event, provenance flags included. The production exe has neither
+         * this symbol nor the queue behind it.
          */
-        void queue_input_event( input_event event ) { queued_input_events.push_back( event ); }
+        void queue_input_event( input_event event );
+#endif
 
         /**
          * Resize & refresh if necessary, process all pending window events, and ignore keypresses
@@ -364,8 +370,9 @@ class input_manager
 
         int input_timeout;
 
-        // Events injected through queue_input_event(), drained before polling.
-        std::vector<input_event> queued_input_events;
+        /// Poll the platform backend. get_input_event() calls this after the
+        /// test-only probe queue is checked, so the backends carry no test code.
+        input_event poll_input_event();
 
         t_input_event_list &get_or_create_event_list( const std::string &action_descriptor,
                 const std::string &context );
