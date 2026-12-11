@@ -3334,7 +3334,8 @@ TEST_CASE( "aim action on an unchecked row keeps the selection and every check",
     REQUIRE( acted_index >= 0 );
     REQUIRE( hammer_index >= 0 );
 
-    REQUIRE( ui2::aim::toggle_checked_row( snap, row_index_for_pointer( you, snap, checked_bread ) ) );
+    REQUIRE( ui2::aim::toggle_checked_row(
+                 snap, row_index_for_pointer( you, snap, checked_bread ) ) );
     REQUIRE( ui2::aim::toggle_checked_row( snap, row_index_for_pointer( you, snap, knife ) ) );
     REQUIRE( ui2::aim::checked_count() == 2 );
     ui2::aim::select_row( snap, hammer_index );
