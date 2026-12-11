@@ -3209,4 +3209,108 @@ TEST_CASE( "aim drop confirmation cancel restores the selected row status", "[ai
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim move block follows the selected row after a cancelled drop prompt",
+           "[aim][ui]" )
+{
+    // r15b: D opened the drop confirmation, Escape cancelled it and the footer
+    // came back — but the right pane still showed "移动 1–N 件到地图", because
+    // that block was drawn for every selection (and every empty one) instead of
+    // being derived from the selected row. It is the row's own control panel, so
+    // a worn row, which cannot be moved to the map, must not draw it at all.
+    // ImGui::IsPopupOpen( name ) needs a current window, so the frame checks ask
+    // for any popup: only the drop modal is submitted here.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "jeans" ), false ) );
+    REQUIRE( add_tagged_item( you, "bottle_plastic", "empty_bottle" ) != nullptr );
+    ui2::aim::set_open( true );
+
+    // --- worn row: D is offered (the drop performs the take-off), moving is not.
+    {
+        const aim_snapshot snap = build_aim_snapshot( you );
+        const int idx = aim_row_index_of( snap, "jeans" );
+        REQUIRE( idx >= 0 );
+        ui2::aim::select_row( snap, idx );
+        REQUIRE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::drop ) );
+        REQUIRE( ui2::aim::status_text().find( "请确认丢下" ) != std::string::npos );
+
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        const bool opened = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                ImGuiPopupFlags_AnyPopupLevel );
+        ImGui::EndFrame();
+        REQUIRE( opened );
+
+        io.AddKeyEvent( ImGuiKey_Escape, true );
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        const bool still_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                    ImGuiPopupFlags_AnyPopupLevel );
+        ImGui::EndFrame();
+        io.AddKeyEvent( ImGuiKey_Escape, false );
+
+        REQUIRE_FALSE( still_open );
+        CHECK( ui2::aim::status_text() == "已选中" );
+        CHECK( ui2::aim::selected_index() == idx );
+        CHECK( count_avatar_items( you, "jeans" ) == 1 );
+
+        const ui2::aim::aim_move_panel_state worn = ui2::aim::move_panel_state();
+        CHECK( worn.valid );
+        CHECK_FALSE( worn.visible );
+        CHECK_FALSE( worn.batch );
+        CHECK( worn.amount_max == 0 );
+        CHECK( worn.row_key == ui2::aim::selected_key() );
+    }
+
+    // --- backpack row: the block is back and describes this row, not the prompt.
+    {
+        const aim_snapshot snap = build_aim_snapshot( you );
+        const int idx = aim_row_index_of( snap, "bottle_plastic" );
+        REQUIRE( idx >= 0 );
+        ui2::aim::select_row( snap, idx );
+        REQUIRE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::drop ) );
+        REQUIRE( ui2::aim::status_text().find( "请确认丢下" ) != std::string::npos );
+
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        const bool opened = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                ImGuiPopupFlags_AnyPopupLevel );
+        ImGui::EndFrame();
+        REQUIRE( opened );
+
+        io.AddKeyEvent( ImGuiKey_Escape, true );
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        const bool still_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                    ImGuiPopupFlags_AnyPopupLevel );
+        ImGui::EndFrame();
+        io.AddKeyEvent( ImGuiKey_Escape, false );
+
+        REQUIRE_FALSE( still_open );
+        CHECK( ui2::aim::status_text() == "已选中" );
+        CHECK( count_avatar_items( you, "bottle_plastic" ) == 1 );
+
+        const ui2::aim::aim_move_panel_state moved = ui2::aim::move_panel_state();
+        CHECK( moved.valid );
+        CHECK( moved.visible );
+        CHECK_FALSE( moved.batch );
+        CHECK( moved.row_key == ui2::aim::selected_key() );
+        // The cap is the row's own count, never the prompt's leftovers.
+        CHECK( moved.amount_max == snap.rows[static_cast<std::size_t>( idx )].count );
+        CHECK( moved.amount >= 1 );
+        CHECK( moved.amount <= moved.amount_max );
+        // The block prints the plain name the list shows, not tname()'s tags.
+        CHECK( moved.row_name.find( '<' ) == std::string::npos );
+        CHECK( moved.row_name.find( "bottle" ) != std::string::npos );
+    }
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 #endif // TILES
