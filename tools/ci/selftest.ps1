@@ -354,6 +354,45 @@ $run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-Expec
 Assert-Case "marker-only-red-proof-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof") `
     ("exit={0}; a FAILED line without a following REQUIRE/CHECK must not prove red" -f $run.Code)
 
+# 5c. the compact reporter prints `path(line): failed: <expression>` on one line
+#     (lowercase marker, expression on the same line); merge-pipeline runs Catch2
+#     with that reporter, so its own red logs must satisfy red-proof.
+$compactRedLog = New-FixtureLog "red-compact.log" @"
+commit=$ancestor built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+D:\fake\tests\aim_snapshot_test.cpp(6099): failed: has_lighter for: false
+D:\fake\tests\aim_snapshot_test.cpp(6100): failed: !(has_rag) for: !true
+Failed 2 test cases, failed 3 assertions.
+
+exit_code=3
+TEST_EXIT=3
+TEST_SUMMARY=fail
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $baselineLog, "-ProofLog", $compactRedLog, "-LogDir", $tempRoot)
+Assert-Case "compact-red-proof-accepted" ($run.Output -match "PASS red-proof") `
+    ("compact 'path(line): failed: <expression>' must satisfy red-proof; exit={0}" -f $run.Code)
+
+# 5d. a forged red log with a failing summary but no `failed:` assertion line must
+#     not prove red.
+$summaryOnlyLog = New-FixtureLog "red-summary-only.log" @"
+commit=$ancestor built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+Failed 2 test cases, failed 3 assertions.
+
+exit_code=3
+TEST_EXIT=3
+TEST_SUMMARY=fail
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $baselineLog, "-ProofLog", $summaryOnlyLog, "-LogDir", $tempRoot)
+Assert-Case "summary-only-red-proof-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof") `
+    ("exit={0}; a failed summary with no 'failed:' assertion line must not prove red" -f $run.Code)
+
 # 6. wiring: merge-pipeline must run self-check after tests. With -ProofLog all
 #    12 checks pass; without it red-proof fails, the pipeline exits non-zero and
 #    prints how to supply the proof instead of suggesting a push.

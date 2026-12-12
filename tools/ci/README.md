@@ -89,11 +89,12 @@ command line lacks `--rng-seed` or uses `0` (see "Reproducible seed" above).
 A green log must also hold a Catch2 summary line (`All tests passed (...)`,
 `Passed all N test cases with M assertions` or `Passed N test cases with M
 assertions`); the `test cases:` / `assertions:` table alone is not a summary. A
-red proof accepts real Catch2
-output: `path(line): FAILED:` with `REQUIRE(`/`CHECK(` on the same line or
-within the next three lines, plus a failed summary (`Failed X test cases`,
-`test cases: N | M passed | K failed` or `test cases: N | M failed`) and a
-non-zero `TEST_EXIT`.
+red proof accepts both real Catch2 reporter formats: the console/header
+two-line form `path(line): FAILED:` with `REQUIRE(`/`CHECK(` on the same line or
+within the next three lines, and the compact single-line form
+`path(line): failed: <expression>` (case-insensitive marker). Either one needs a
+failed summary (`Failed X test cases`, `test cases: N | M passed | K failed` or
+`test cases: N | M failed`) and a non-zero `TEST_EXIT`.
 
 `selftest.ps1` runs the regression cases for these checks without a build:
 
