@@ -34,6 +34,12 @@ include(${CMAKE_SOURCE_DIR}/build-scripts/VsDevCmd.cmake)
 # terminal builds (cmake --build --preset ...) outside of the VS IDE.
 # Subsequent configure runs leave the file alone so user customizations survive.
 # @_MSVC_DEVENV@ may be empty (e.g. when running from VS IDE); that is fine.
+# BUILD_PRESET_NAME is passed by the configure preset as ${presetName}
+# (see CMakePresets.json), so the generated build preset always carries the
+# preset it was configured with instead of an empty name.
+if("${BUILD_PRESET_NAME}" STREQUAL "")
+    get_filename_component(BUILD_PRESET_NAME "${CMAKE_PROJECT_INCLUDE_BEFORE}" NAME_WE)
+endif()
 set(CONFIGURE_PRESET "windows-tiles-sounds-x64-msvc")
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/CMakeUserPresets.json")
     configure_file(
