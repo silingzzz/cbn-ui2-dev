@@ -2550,6 +2550,10 @@ void draw()
     // default "use".
     bool strip_button_focused = false;
     bool row_nav_focused = false;
+    // The focused row's Selectable activation for this frame, already routed
+    // through the row hotkey path. The hotkey loop below must not run the same
+    // use again on the Enter frame.
+    bool row_nav_use_fired = false;
 
     // One click source for the panel's buttons. ImGui still draws and hit-tests
     // the button, so hover, disabled state and the reason tooltip are unchanged;
@@ -2876,7 +2880,25 @@ void draw()
                 if( movable ) {
                     char chk_id[64];
                     std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
-                    if( ImGui::Checkbox( chk_id, &checked ) ) {
+                    const bool checkbox_pressed = ImGui::Checkbox( chk_id, &checked );
+                    const bool checkbox_focused = ImGui::IsItemFocused();
+                    if( checkbox_focused ) {
+                        // The nav cursor is the focus ring ImGui draws for this
+                        // item. It is one state: making it visible here keeps the
+                        // ring and the Enter/Space target on the same item after
+                        // a mouse click hid the cursor.
+                        ImGui::SetNavCursorVisible( true );
+                    }
+                    // ImGui only routes Enter/Space to a focused checkbox while
+                    // its nav cursor is visible. A checkbox the player focused
+                    // by mouse still owns those keys, so accept them here too;
+                    // when ImGui already activated the item the same press is
+                    // not repeated.
+                    const bool checkbox_key = checkbox_focused &&
+                                              ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                                                ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
+                                                ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
+                    if( checkbox_pressed || checkbox_key ) {
                         const bool now_checked = toggle_checked( snap, idx );
                         if( now_checked ) {
                             select_row_at( idx, aim_select_origin::mouse );
@@ -2907,9 +2929,10 @@ void draw()
                 std::snprintf( sel_id, sizeof( sel_id ), "##aim_row%zu", idx );
                 const float row_base = ImGui::GetStyle().FramePadding.y;
                 ImGui::SetCursorScreenPos( ImVec2( text_start.x, band_top - row_base ) );
-                ImGui::Selectable( sel_id, g_selected == static_cast<int>( idx ),
-                                   ImGuiSelectableFlags_AllowDoubleClick,
-                                   ImVec2( ImGui::GetContentRegionAvail().x, row_height ) );
+                const bool row_activated =
+                    ImGui::Selectable( sel_id, g_selected == static_cast<int>( idx ),
+                                       ImGuiSelectableFlags_AllowDoubleClick,
+                                       ImVec2( ImGui::GetContentRegionAvail().x, row_height ) );
                 // Row rect before the inline action strip grows the layout: the
                 // scroll decision below must compare the row, not the strip.
                 const ImVec2 row_min = ImGui::GetItemRectMin();
@@ -2929,6 +2952,20 @@ void draw()
                 const bool row_hovered = ImGui::IsItemHovered();
                 if( ImGui::IsItemFocused() ) {
                     row_nav_focused = true;
+                    // Same single focus state as the checkbox: keep the ring on
+                    // the row that actually owns Enter/Space.
+                    ImGui::SetNavCursorVisible( true );
+                    // The Selectable's activation was dropped before this frame:
+                    // Enter/Space on a focused row returned true and nothing used
+                    // it. Route that activation through the row hotkey path (the
+                    // same path the fallback below uses) instead of a new action,
+                    // and accept the keys even when a mouse click hid the cursor.
+                    const bool row_use_key = ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                                             ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
+                                             ImGui::IsKeyPressed( ImGuiKey_Space, false );
+                    if( row_use_key && ( row_activated || row_nav_focused ) ) {
+                        row_nav_use_fired = true;
+                    }
                 }
                 if( row_hovered ) {
                     hovered_row = static_cast<int>( idx );
@@ -3307,6 +3344,13 @@ void draw()
         }
     }
     ImGui::EndChild();
+
+    // A focused row's Selectable activation (Enter/Space) was the dropped return
+    // value this panel's row "use" used to lose. It runs through the same row
+    // hotkey path as the fallback below, once the list layout is finished.
+    if( row_nav_use_fired ) {
+        apply_row_hotkey( row_hotkey::use );
+    }
 
     ImGui::SameLine();
     if( ImGui::BeginChild( "aim_right_panel", ImVec2( 0.0f, content_height ), true ) ) {
@@ -3737,7 +3781,7 @@ void draw()
         for( const row_hotkey hotkey : { row_hotkey::use, row_hotkey::eat, row_hotkey::wear,
                                          row_hotkey::takeoff, row_hotkey::drop,
                                          row_hotkey::container } ) {
-            if( hotkey == row_hotkey::use && !row_key_allowed ) {
+            if( hotkey == row_hotkey::use && ( !row_key_allowed || row_nav_use_fired ) ) {
                 continue;
             }
             const bool pressed =
