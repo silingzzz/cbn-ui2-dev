@@ -159,15 +159,18 @@ struct aim_member_mutation {
     /// Full `aim_item_fingerprint` taken before the action.
     std::string identity;
     /// Full `aim_item_fingerprint` taken after the action, when the instance is
-    /// still carried and only its charge/contents/rot state changed. Empty when
-    /// the instance left (whole-item consumption, drop, container transfer), so
-    /// it can never claim a row the action really removed.
+    /// still carried and only its charge/contents/rot state or its itype changed.
+    /// Empty when the instance left (whole-item consumption, drop, container
+    /// transfer), so it can never claim a row the action really removed.
     ///
     /// This is the one piece of evidence restack cannot invalidate: eating or
     /// drinking rewrites the instance in place, then `inv.restack` re-sorts the
     /// whole inventory and may even split the stack into two rows. The slot key
     /// then names another row and the recorded member multiset no longer finds
     /// the split one, but the changed instance's new fingerprint still names it.
+    /// A transform use action (`smart_phone` -> `smart_phone_flashlight`) also
+    /// rewrites the itype of the same instance, so the anchor matches this
+    /// fingerprint without requiring the type recorded before the action.
     std::string result_identity;
     aim_member_change change = aim_member_change::removed;
     /// Row source the instance moved to; only read for `moved`.
