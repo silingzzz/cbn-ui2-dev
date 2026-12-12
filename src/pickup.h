@@ -1,5 +1,6 @@
 #pragma once
 
+#include <list>
 #include <optional>
 #include <string>
 #include <vector>
@@ -23,6 +24,8 @@ namespace pickup
 struct pick_drop_selection;
 struct pickup_pick_value;
 
+enum class pickup_source : int;
+
 /// Register the 18 PICKUP actions on a fresh input context. The legacy window
 /// and the ImGui panel call this one function so their action set cannot drift.
 auto register_actions( input_context &ctxt ) -> void;
@@ -32,6 +35,24 @@ auto all_hotkey_chars() -> const std::string &;
 
 /// True when the ImGui pickup panel can take over the legacy window.
 auto uses_imgui_panel() -> bool;
+
+#if defined( TILES )
+/// What the caller knows when it chooses between the ImGui panel and the
+/// legacy window. `panel_available` is the caller's gate answer, normally
+/// `uses_imgui_panel()`; it is never a way to ignore the live overlay state.
+struct imgui_panel_request {
+    const std::vector<std::list<item_stack::iterator>> &rows;
+    pickup_source source;
+    std::optional<tripoint_bub_ms> starting_pos;
+    bool panel_available = false;
+};
+
+/// Hand the pickup screen to the ImGui panel when `panel_available` says the
+/// overlay can host it. Returns true when the panel took over; false means the
+/// caller must draw the legacy window. This is the only place the branch is
+/// chosen and the only place the overlay is raised.
+auto try_open_imgui_panel( const imgui_panel_request &request ) -> bool;
+#endif
 
 /// Assign the pickup activity from an already built plan. Shared by the legacy
 /// tail of the window and the ImGui panel's deferred confirm action.
