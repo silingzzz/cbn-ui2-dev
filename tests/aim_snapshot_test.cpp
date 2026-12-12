@@ -3947,6 +3947,12 @@ TEST_CASE( "aim close and reset clear queued notices", "[aim][ui]" )
     ui2::aim::reset_session();
 }
 
+// Evidence scope for the symbol probe these footer tests lean on: inspecting
+// the built objects with dumpbin/nm can only lower the false-positive rate when
+// checking that a test-only symbol is absent from production code. It cannot
+// prove that a log line was not fabricated or edited after the fact, so read a
+// symbol check as confirmation of what the binary exports, not as proof that a
+// recorded output is authentic.
 TEST_CASE( "aim omitted-count suffix stays inside the 900 px status line",
            "[aim][ui]" )
 {
@@ -3995,6 +4001,44 @@ TEST_CASE( "aim omitted-count suffix stays inside the 900 px status line",
     REQUIRE_FALSE( aim_rect_is_empty( status.text ) );
     CHECK( status.text.x0 >= status.clip.x0 );
     CHECK( status.text.x1 <= status.clip.x1 );
+    // The cut lands at the boundary: the whole fitted line, suffix included, is
+    // no wider than the panel clip it is drawn inside.
+    CHECK( ImGui::CalcTextSize( shown.c_str() ).x <= status.clip.x1 - status.clip.x0 );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim short notice keeps its omitted-count suffix whole",
+           "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    // Five short notices overflow the four-slot queue, so the last one carries
+    // the dropped count. This line is short enough that the body needs no cut,
+    // so the fitter must return it unchanged with the suffix still whole.
+    const std::string short_notice = "短";
+    ui2::aim::hold_status_for_test( "held", { "a", "b", "c", "d", short_notice } );
+
+    for( int frame = 0; frame < ui2::aim::status_hold_frames_for_test() * 8; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+    const std::string suffix = "（另有 1 条已省略）";
+    const std::string full = short_notice + suffix;
+    REQUIRE( ui2::aim::status_text() == full );
+    const std::string shown = ui2::aim::status_shown_text();
+    // No cut needed: the drawn line is the source line, suffix included.
+    CHECK( shown == full );
+    CHECK( shown.ends_with( suffix ) );
+
+    const ui2::aim::aim_status_geometry status = ui2::aim::status_geometry();
+    REQUIRE( status.valid );
+    CHECK( ImGui::CalcTextSize( shown.c_str() ).x <= status.clip.x1 - status.clip.x0 );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
