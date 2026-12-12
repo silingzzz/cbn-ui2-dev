@@ -3252,6 +3252,99 @@ TEST_CASE( "aim batch keeps the check when an action consumes part of a collidin
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim batch keeps the check when a use rewrites the item's type",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // n15 item 1: using a tool rewrites the instance's itype in place
+    // (`smart_phone` -> `smart_phone_flashlight`, `flashlight` -> `flashlight_on`),
+    // so the row's type and displayed name change while it is the same instance.
+    // The reduced selection fingerprint drops charges, so the lone tool and the
+    // three-tool stack are real collision candidates; their charge counts keep
+    // the full fingerprints apart.
+    auto lone_item = item::spawn( "flashlight" );
+    lone_item->ammo_set( itype_id( "battery" ), 10 );
+    item *lone = &you.i_add( std::move( lone_item ) );
+    std::vector<item *> stack;
+    for( int i = 0; i < 3; ++i ) {
+        auto member = item::spawn( "flashlight" );
+        member->ammo_set( itype_id( "battery" ), 9 );
+        stack.push_back( &you.i_add( std::move( member ) ) );
+    }
+    REQUIRE( lone != nullptr );
+    REQUIRE( std::ranges::all_of( stack, []( const item *member ) {
+        return member != nullptr;
+    } ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    const std::optional<aim_row> lone_row = row_for_pointer( you, snap, lone );
+    const std::optional<aim_row> stack_row = row_for_pointer( you, snap, stack.front() );
+    REQUIRE( lone_row );
+    REQUIRE( stack_row );
+    REQUIRE( stack_row->count == 3 );
+    CHECK( lone_row->selection_fingerprint == stack_row->selection_fingerprint );
+    CHECK( lone_row->identity.fingerprint != stack_row->identity.fingerprint );
+
+    const int lone_index = row_index_for_pointer( you, snap, lone );
+    const int stack_index = row_index_for_pointer( you, snap, stack.front() );
+    REQUIRE( lone_index >= 0 );
+    REQUIRE( stack_index >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, lone_index ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, stack_index ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+
+    // The evidence the panel records before acting on the checked row.
+    const aim_carried_selection acted = aim_carried_selection_from( you, snap, *stack_row );
+    const std::string acted_identity = stack_row->identity.fingerprint;
+    const std::string lone_key = aim_row_key( *lone_row );
+    const std::string stack_key = aim_row_key( *stack_row );
+
+    REQUIRE( ui2::aim::queue_row_action( *stack_row, ui2::aim::row_action::use ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+
+    // `use` really rewrote the same instance: new itype, new name, same object.
+    REQUIRE( stack.front()->typeId().str() == "flashlight_on" );
+    CHECK( stack.front()->tname() != lone->tname() );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> after_stack = row_for_pointer( you, after, stack.front() );
+    REQUIRE( after_stack );
+    const std::string after_stack_key = aim_row_key( *after_stack );
+    CHECK( after_stack_key != stack_key );
+
+    // The rule the action path runs: the acted instance names its row through its
+    // own post-action fingerprint. That fingerprint carries the new itype, so
+    // filtering the search by the type recorded before the action cannot find it.
+    const std::string new_identity = aim_item_fingerprint( *stack.front() );
+    const std::vector<aim_member_mutation> mutations{
+        { .identity = acted_identity, .result_identity = new_identity,
+          .change = aim_member_change::changed } };
+    const aim_anchor_result anchored =
+        aim_anchor_selection( you, after, { .selection = acted, .mutations = mutations } );
+
+    // The panel already ran that refresh: the transformed row keeps its check
+    // under its new key, and the untouched check is still there.
+    CHECK( ui2::aim::checked_count() == 2 );
+    const std::vector<std::string> keys = ui2::aim::checked_keys();
+    CHECK( std::ranges::find( keys, lone_key ) != keys.end() );
+    CHECK( std::ranges::find( keys, after_stack_key ) != keys.end() );
+    CHECK( ui2::aim::status_text().find( "冲突" ) == std::string::npos );
+
+    CHECK( anchored.status == aim_anchor_status::migrated );
+    REQUIRE( anchored.row >= 0 );
+    CHECK( aim_row_key( after.rows[static_cast<std::size_t>( anchored.row )] ) == after_stack_key );
+
+    // A later per-frame pass must keep the migrated check: the released type is
+    // no longer part of its record.
+    ui2::aim::revalidate_checks( after );
+    CHECK( ui2::aim::checked_count() == 2 );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim batch status keeps the action message", "[aim][ui][gear]" )
 {
     clear_avatar();
