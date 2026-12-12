@@ -32,6 +32,20 @@ struct aim_move_request {
     int amount = 0;
 };
 
+/// One checked batch submission. `requests` holds only rows whose live instance
+/// the identity rule can name uniquely; the skipped counts are reported in the
+/// status line, so a batch never shrinks without saying so.
+struct aim_batch_plan {
+    std::vector<aim_move_request> requests;
+    int total = 0;
+    /// Largest `count` among the planned rows, used to clamp the amount field.
+    int row_max = 0;
+    int skipped_ambiguous = 0;
+    int skipped_changed = 0;
+    auto empty() const -> bool { return requests.empty(); }
+    auto skipped() const -> int { return skipped_ambiguous + skipped_changed; }
+};
+
 /// The nine map tiles under and around the player, in screen order.
 auto aim_move_targets() -> const std::array<aim_move_target, 9> &;
 

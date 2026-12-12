@@ -786,11 +786,13 @@ auto checked_anchor_for_row( Character &who, const aim_snapshot &before, int row
 }
 
 /// Re-run the selected-row identity rule for every checked row. A check whose
-/// stack shifted slots follows it, a vanished row drops out, and an ambiguous
-/// fingerprint collision drops only that entry: the batch never guesses. Two
-/// checks that restack merged onto one row collapse to one. `refresh` carries
-/// the action's member evidence for the one check the action ran on, so
-/// consuming part of a checked stack keeps it instead of looking ambiguous.
+/// stack shifted slots follows it, a row that left the list drops out, and an
+/// ambiguous identity keeps its check: the batch planner skips it and reports the
+/// count, because silently cancelling what the player checked is the failure this
+/// policy exists to prevent. Two checks that restack merged onto one row collapse
+/// to one. `refresh` carries the action's member evidence for the one check the
+/// action ran on, so consuming part of a checked stack keeps it instead of
+/// looking ambiguous.
 auto refresh_checked_anchors( const aim_snapshot &snap,
                               const aim_check_refresh &refresh = {} ) -> void
 {
@@ -799,8 +801,12 @@ auto refresh_checked_anchors( const aim_snapshot &snap,
     }
     std::vector<aim_carried_selection> kept;
     kept.reserve( g_checked_anchors.size() );
+    const auto already_kept = [&kept]( const aim_carried_selection &anchor ) {
+        return std::ranges::any_of( kept, [&anchor]( const aim_carried_selection &other ) {
+            return other.key == anchor.key;
+        } );
+    };
     int gone = 0;
-    int ambiguous = 0;
     for( std::size_t i = 0; i < g_checked_anchors.size(); ++i ) {
         aim_anchor_request request{ .selection = g_checked_anchors[i] };
         if( refresh.acted >= 0 && static_cast<std::size_t>( refresh.acted ) == i ) {
@@ -811,17 +817,18 @@ auto refresh_checked_anchors( const aim_snapshot &snap,
         switch( anchored.status ) {
             case aim_anchor_status::kept:
             case aim_anchor_status::migrated: {
-                const bool duplicate = std::ranges::any_of(
-                                           kept, [&anchored]( const aim_carried_selection &other ) {
-                    return other.key == anchored.selection.key;
-                } );
-                if( !duplicate ) {
+                if( !already_kept( anchored.selection ) ) {
                     kept.push_back( std::move( anchored.selection ) );
                 }
                 break;
             }
             case aim_anchor_status::ambiguous:
-                ++ambiguous;
+                // Keep the record as captured. The batch planner re-decides it
+                // and skips the row with a count, so an identity that became
+                // ambiguous can never quietly shrink the player's batch.
+                if( !already_kept( g_checked_anchors[i] ) ) {
+                    kept.push_back( g_checked_anchors[i] );
+                }
                 break;
             case aim_anchor_status::gone:
             case aim_anchor_status::none:
@@ -830,39 +837,93 @@ auto refresh_checked_anchors( const aim_snapshot &snap,
         }
     }
     g_checked_anchors = std::move( kept );
-    if( ambiguous > 0 ) {
+    if( gone > 0 ) {
         char msg[128];
         std::snprintf( msg, sizeof( msg ),
-                       "同型物品指纹冲突：%d 行勾选无法唯一确定，已取消该行勾选", ambiguous );
-        post_status_notice( msg );
-    } else if( gone > 0 ) {
-        char msg[128];
-        std::snprintf( msg, sizeof( msg ), "批量勾选：%d 行物品已变化，已取消勾选", gone );
+                       "批量勾选：%d 行物品已离开列表，已移出勾选", gone );
         post_status_notice( msg );
     }
 }
 
-auto build_checked_requests( const aim_snapshot &snap, int amount ) ->
-std::vector<aim_move_request>
+/// Resolve the checked batch against `snap`: one request per checked row whose
+/// live instance is unique. Rows the identity rule cannot pin down are counted
+/// and skipped - never guessed and never silently dropped from the batch.
+auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
+-> aim_batch_plan
 {
-    std::vector<aim_move_request> requests;
-    requests.reserve( g_checked_anchors.size() );
+    aim_batch_plan plan;
+    plan.requests.reserve( g_checked_anchors.size() );
+    avatar &you = get_avatar();
     for( const aim_carried_selection &anchor : g_checked_anchors ) {
-        const int idx = find_row_index( snap, anchor.key );
-        if( idx < 0 ) {
+        const aim_anchor_result decision =
+            aim_anchor_selection( you, snap, { .selection = anchor } );
+        if( decision.status == aim_anchor_status::ambiguous ) {
+            ++plan.skipped_ambiguous;
             continue;
         }
-        const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
+        if( decision.status != aim_anchor_status::kept &&
+            decision.status != aim_anchor_status::migrated ) {
+            ++plan.skipped_changed;
+            continue;
+        }
+        const aim_row &row = snap.rows[static_cast<std::size_t>( decision.row )];
         if( row.source != aim_row_source::backpack ) {
+            continue;
+        }
+        // A move request names its stack by slot and type, so build one only when
+        // the fingerprint still names exactly one live instance: an ambiguous
+        // instance would move whichever row the game picks.
+        const aim_row_resolution resolved = resolve_aim_row( you, row );
+        if( resolved.status == aim_row_resolve_status::ambiguous ) {
+            ++plan.skipped_ambiguous;
+            continue;
+        }
+        if( resolved.status != aim_row_resolve_status::ok ) {
+            ++plan.skipped_changed;
             continue;
         }
         aim_move_request request;
         request.stack_index = row.stack_index;
         request.type = row.type_id;
         request.amount = std::max( 1, std::min( amount, row.count ) );
-        requests.push_back( request );
+        plan.total += request.amount;
+        plan.row_max = std::max( plan.row_max, row.count );
+        plan.requests.push_back( request );
     }
-    return requests;
+    return plan;
+}
+
+/// Submit `plan` and say exactly how much of the batch it could not take. The
+/// skipped checks stay in the list, so the player can uncheck or resolve them.
+auto submit_checked_batch( const aim_batch_plan &plan,
+                           const aim_move_target &target ) -> void
+{
+    if( plan.empty() ) {
+        std::string msg = "未提交：没有可移动的勾选行";
+        if( plan.skipped_ambiguous > 0 ) {
+            msg += string_format( "；%d 行因对象不唯一已跳过", plan.skipped_ambiguous );
+        }
+        if( plan.skipped_changed > 0 ) {
+            msg += string_format( "；%d 行对象已变化已跳过", plan.skipped_changed );
+        }
+        g_status = msg + "；勾选保留。";
+        return;
+    }
+    g_pending = {};
+    g_pending.kind = pending_kind::batch_move;
+    g_pending.requests = plan.requests;
+    g_pending.amount = plan.total;
+    g_pending.target = target.offset;
+    std::string msg = string_format( "已提交：%d 行 / 共 %d 件 → %s，游戏自动执行",
+                                     static_cast<int>( plan.requests.size() ), plan.total,
+                                     target.label );
+    if( plan.skipped_ambiguous > 0 ) {
+        msg += string_format( "；%d 行因对象不唯一已跳过", plan.skipped_ambiguous );
+    }
+    if( plan.skipped_changed > 0 ) {
+        msg += string_format( "；%d 行对象已变化已跳过", plan.skipped_changed );
+    }
+    g_status = msg + "。";
 }
 
 void queue_move( const aim_row &row, int amount, const aim_move_target &target )
@@ -873,20 +934,6 @@ void queue_move( const aim_row &row, int amount, const aim_move_target &target )
     g_pending.amount = std::max( 1, std::min( amount, row.count ) );
     g_pending.target = target.offset;
     g_status = "已提交：" + plain_name_by_row( row ) + " → " + target.label + "，游戏自动执行。";
-}
-
-void queue_batch( const std::vector<aim_move_request> &requests, int total,
-                  const aim_move_target &target )
-{
-    g_pending = {};
-    g_pending.kind = pending_kind::batch_move;
-    g_pending.requests = requests;
-    g_pending.amount = total;
-    g_pending.target = target.offset;
-    char msg[256];
-    std::snprintf( msg, sizeof( msg ), "已提交：%d 行 / 共 %d 件 → %s，游戏自动执行。",
-                   static_cast<int>( requests.size() ), total, target.label );
-    g_status = msg;
 }
 
 void queue_item_action( pending_kind kind, const aim_row &row )
@@ -1524,6 +1571,19 @@ auto queue_container_action( const aim_row &row, const ui2::gear::container_key 
 auto status_text() -> std::string
 {
     return g_status;
+}
+
+auto plan_checked_batch( const aim_snapshot &snap, int amount ) -> aim_batch_plan
+{
+    return build_checked_batch_plan( snap, amount );
+}
+
+auto queue_checked_batch( const aim_snapshot &snap, int amount,
+                          const aim_move_target &target ) -> aim_batch_plan
+{
+    aim_batch_plan plan = build_checked_batch_plan( snap, amount );
+    submit_checked_batch( plan, target );
+    return plan;
 }
 
 auto move_panel_state() -> aim_move_panel_state
@@ -2357,16 +2417,11 @@ void draw()
 
     auto commit_current = [&snap, &targets]() -> aim_move_result {
         if( !g_checked_anchors.empty() ) {
-            const std::vector<aim_move_request> requests =
-                build_checked_requests( snap, g_move_amount );
-            int total = 0;
-            for( const aim_move_request &request : requests ) {
-                total += request.amount;
-            }
-            if( !requests.empty() ) {
-                queue_batch( requests, total, targets[g_dest_index] );
-                return aim_move_result::started;
-            }
+            const aim_batch_plan plan =
+                queue_checked_batch( snap, g_move_amount, targets[g_dest_index] );
+            // An empty plan already told the player why it moved nothing; never
+            // fall through to moving the selected row on their behalf.
+            return plan.empty() ? aim_move_result::stale_selection : aim_move_result::started;
         }
         if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
             const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
@@ -3230,17 +3285,13 @@ void draw()
         const bool active_movable = active_row != nullptr &&
                                     active_row->source == aim_row_source::backpack;
 
-        int batch_max = 0;
-        for( const aim_carried_selection &anchor : g_checked_anchors ) {
-            const int idx = find_row_index( snap, anchor.key );
-            if( idx >= 0 && snap.rows[static_cast<std::size_t>( idx )].source ==
-                aim_row_source::backpack ) {
-                batch_max = std::max( batch_max,
-                                      snap.rows[static_cast<std::size_t>( idx )].count );
-            }
-        }
-        const bool has_batch = !g_checked_anchors.empty() && batch_max > 0;
-        const int amount_max = std::max( batch_max, active_movable ? active_row->count : 0 );
+        // One plan drives the block: executable rows give the amount clamp and
+        // the summary, skipped checks keep the block (and its count) visible.
+        const aim_batch_plan batch_plan = plan_checked_batch( snap, g_move_amount );
+        const bool has_batch = !g_checked_anchors.empty() &&
+                               ( batch_plan.row_max > 0 || batch_plan.skipped() > 0 );
+        const int amount_max = std::max( batch_plan.row_max,
+                                         active_movable ? active_row->count : 0 );
         const bool block_visible = active_movable || has_batch;
 
         if( block_visible ) {
@@ -3253,7 +3304,8 @@ void draw()
             }
             if( has_batch ) {
                 ImGui::Text( "批量勾选：%d 行（按行各自上限，最多到 %d）",
-                             static_cast<int>( g_checked_anchors.size() ), batch_max );
+                             static_cast<int>( g_checked_anchors.size() ),
+                             std::max( 1, batch_plan.row_max ) );
             }
 
             // 3x3 ground grid around the player. Clicking a cell only selects the
@@ -3314,20 +3366,25 @@ void draw()
             g_move_amount = std::max( 1, std::min( g_move_amount, std::max( 1, amount_max ) ) );
 
             if( has_batch ) {
-                const std::vector<aim_move_request> requests =
-                    build_checked_requests( snap, g_move_amount );
-                int total = 0;
-                for( const aim_move_request &request : requests ) {
-                    total += request.amount;
+                const aim_batch_plan plan = plan_checked_batch( snap, g_move_amount );
+                // Skipped rows still deserve their own report, so the button stays
+                // live when the plan has skips even though it moves nothing.
+                ImGui::BeginDisabled( g_move_pending || ( plan.empty() && plan.skipped() == 0 ) );
+                char batch_label[160];
+                if( plan.skipped() > 0 ) {
+                    std::snprintf( batch_label, sizeof( batch_label ),
+                                   "移动勾选 %d 行（合计 %d 件，另 %d 行将跳过）→ %s",
+                                   static_cast<int>( plan.requests.size() ), plan.total,
+                                   plan.skipped(), targets[g_dest_index].label );
+                } else {
+                    std::snprintf( batch_label, sizeof( batch_label ),
+                                   "移动勾选 %d 行（合计 %d 件）→ %s",
+                                   static_cast<int>( plan.requests.size() ), plan.total,
+                                   targets[g_dest_index].label );
                 }
-                ImGui::BeginDisabled( g_move_pending || requests.empty() );
-                char batch_label[128];
-                std::snprintf( batch_label, sizeof( batch_label ),
-                               "移动勾选 %d 行（合计 %d 件）→ %s",
-                               static_cast<int>( requests.size() ), total, targets[g_dest_index].label );
                 if( ImGui::Button( g_move_pending ? "已提交，等待执行" : batch_label,
                                    ImVec2( -1.0f, 0.0f ) ) ) {
-                    queue_batch( requests, total, targets[g_dest_index] );
+                    queue_checked_batch( snap, g_move_amount, targets[g_dest_index] );
                 }
                 ImGui::EndDisabled();
             } else if( active_movable && active_row != nullptr ) {

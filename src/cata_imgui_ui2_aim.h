@@ -6,8 +6,14 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "aim_snapshot.h"
+
+/// One checked batch submission and its move target live in aim_action.h; only
+/// references and return types are needed here.
+struct aim_batch_plan;
+struct aim_move_target;
 
 namespace ui2
 {
@@ -211,8 +217,10 @@ void revalidate_selection( const aim_snapshot &snap );
 auto toggle_checked_row( const aim_snapshot &snap, int index ) -> bool;
 
 /// Re-run the per-frame identity check of every checked row against `snap`: a
-/// shifted stack keeps its check, a vanished or ambiguous one drops only that
-/// entry. `draw()` calls this once per frame; exposing it lets a test assert the
+/// shifted stack keeps its check, a row that left the list drops only that
+/// entry, and an ambiguous identity keeps its check (the batch planner skips it
+/// and reports the count instead of shrinking the batch silently). `draw()`
+/// calls this once per frame; exposing it lets a test assert the
 /// restack/collision behaviour without laying out a window.
 void revalidate_checks( const aim_snapshot &snap );
 
@@ -227,6 +235,17 @@ auto checked_anchors() -> std::vector<aim_carried_selection>;
 
 /// Number of checked rows after the last re-validation.
 auto checked_count() -> int;
+
+/// Plan the checked batch against `snap`: resolve each check through the same
+/// identity rule the rows use, keep one request per resolvable backpack row and
+/// count the checks it must skip. Read-only. `aim_batch_plan` is defined in
+/// aim_action.h next to `aim_move_request`.
+auto plan_checked_batch( const aim_snapshot &snap, int amount ) -> aim_batch_plan;
+
+/// Queue the checked batch to `target`. Rows the plan skips keep their checks
+/// and are named with a count in the status line; nothing is moved for them.
+auto queue_checked_batch( const aim_snapshot &snap, int amount,
+                          const aim_move_target &target ) -> aim_batch_plan;
 
 /// True when the panel queued the legacy inventory fallback.
 bool has_deferred_action();

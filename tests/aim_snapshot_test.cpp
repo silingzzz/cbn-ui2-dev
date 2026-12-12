@@ -2735,9 +2735,9 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
     CHECK( key_before == aim_row_key( *after_more ) );
 
     // Without the post-action fingerprint the same snapshot cannot name the row:
-    // the key now points at the collider and both rows share the reduced shape,
-    // so the per-frame rules report two candidates. This is the behaviour the
-    // action path used to hit.
+    // the key now points at the collider and both rows share the reduced shape.
+    // The anchor reads a `changed` mutation with no result identity as "the
+    // instance left the list", so it clears instead of adopting the collider.
     const std::string acted_identity = selection.member_identities.front();
     const aim_anchor_result per_frame =
         aim_anchor_selection( you, after, { .selection = selection } );
@@ -2748,7 +2748,7 @@ TEST_CASE( "aim drinking a bottle keeps the row after restack moves it under a c
                                                 { .selection = selection,
                                                   .mutations = { { .identity = acted_identity,
                                                                    .change = aim_member_change::changed } } } );
-    CHECK( without_result.status == aim_anchor_status::ambiguous );
+    CHECK( without_result.status == aim_anchor_status::gone );
     CHECK( without_result.row == -1 );
 
     // The post-action fingerprint names the emptied bottle, so the anchor keeps
@@ -3346,6 +3346,13 @@ TEST_CASE( "aim batch keeps the check when a use rewrites the item's type",
     // no longer part of its record.
     ui2::aim::revalidate_checks( after );
     CHECK( ui2::aim::checked_count() == 2 );
+
+    // The batch summary still counts both rows and the submission carries both,
+    // so the "检查 2 行 → 移动 2 行" invariant holds after the toggle.
+    const aim_batch_plan plan = ui2::aim::plan_checked_batch( after, 1 );
+    CHECK( static_cast<int>( plan.requests.size() ) == 2 );
+    CHECK( plan.total == 2 );
+    CHECK( plan.skipped() == 0 );
     ui2::aim::reset_session();
 }
 
@@ -3444,8 +3451,10 @@ TEST_CASE( "aim batch keeps a check whose identity is not unique", "[aim][ui][ge
     REQUIRE( second_row != nullptr );
     REQUIRE( first_row->identity.fingerprint == second_row->identity.fingerprint );
     REQUIRE( first_row->selection_fingerprint == second_row->selection_fingerprint );
-    REQUIRE( ui2::aim::toggle_checked_row( snap, static_cast<int>( first_row - snap.rows.data() ) ) );
-    REQUIRE( ui2::aim::toggle_checked_row( snap, static_cast<int>( second_row - snap.rows.data() ) ) );
+    const int first_index = static_cast<int>( first_row - snap.rows.data() );
+    const int second_index = static_cast<int>( second_row - snap.rows.data() );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, first_index ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, second_index ) );
     REQUIRE( ui2::aim::checked_count() == 2 );
 
     // The per-frame pass keeps both records: not being able to tell the rows
@@ -3453,6 +3462,40 @@ TEST_CASE( "aim batch keeps a check whose identity is not unique", "[aim][ui][ge
     ui2::aim::revalidate_checks( snap );
     CHECK( ui2::aim::checked_count() == 2 );
     CHECK( ui2::aim::status_text().find( "已取消" ) == std::string::npos );
+
+    // Neither row can be pinned to one instance, so the batch has no request to
+    // build - and must say so instead of moving something anyway.
+    const aim_move_target &ground = aim_move_targets().front();
+    aim_batch_plan plan = ui2::aim::plan_checked_batch( snap, 1 );
+    CHECK( plan.requests.empty() );
+    CHECK( plan.total == 0 );
+    CHECK( plan.skipped_ambiguous == 2 );
+    ui2::aim::queue_checked_batch( snap, 1, ground );
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::status_text().find( "2 行因对象不唯一已跳过" ) != std::string::npos );
+    CHECK( ui2::aim::status_text().find( "勾选保留" ) != std::string::npos );
+    CHECK_FALSE( you.activity );
+
+    // Mixed batch: the unique row still moves, the two ambiguous checks stay put
+    // and the message carries both the submitted and the skipped counts.
+    item *knife = add_tagged_item( you, "pockknife", "unique" );
+    REQUIRE( knife != nullptr );
+    const aim_snapshot mixed = build_aim_snapshot( you );
+    REQUIRE( ui2::aim::toggle_checked_row(
+                 mixed, present_row_index( you, mixed, knife ) ) );
+    REQUIRE( ui2::aim::checked_count() == 3 );
+    plan = ui2::aim::plan_checked_batch( mixed, 1 );
+    CHECK( static_cast<int>( plan.requests.size() ) == 1 );
+    CHECK( plan.total == 1 );
+    CHECK( plan.skipped_ambiguous == 2 );
+    ui2::aim::queue_checked_batch( mixed, 1, ground );
+    const std::string submitted = ui2::aim::status_text();
+    CHECK( submitted.find( "已提交：1 行 / 共 1 件" ) != std::string::npos );
+    CHECK( submitted.find( "2 行因对象不唯一已跳过" ) != std::string::npos );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    CHECK( count_avatar_items( you, "pockknife" ) == 0 );
+    CHECK( count_avatar_items( you, "bread" ) == 2 );
     ui2::aim::reset_session();
 }
 
