@@ -19,7 +19,8 @@
   tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -Push
 
 .EXAMPLE
-  # Validate the orchestration without merging or pushing.
+  # Check preconditions and print the merge/build/test/push commands without
+  # running merge, build, tests or push.
   tools/ci/merge-pipeline.ps1 -Branch feat/x -Message test -SkipFull -DryRun
 #>
 [CmdletBinding()]
@@ -36,7 +37,7 @@ param(
     # Push the main worktree branch after a successful merge + test run.
     [switch]$Push,
 
-    # Do the checks, build and tests, but skip the real merge and the push.
+    # Check preconditions and print the commands; run no merge, build, tests or push.
     [switch]$DryRun,
 
     # Allow the main worktree HEAD to differ from origin/<branch>.
@@ -363,8 +364,17 @@ if (-not $SkipFull) { $targets += "cataclysm-bn-tiles" }
 
 foreach ($target in $targets) {
     $buildLog = New-StepLog -Step ("build-" + $target) -Commit $head
-    $code = Invoke-NativeLogged -Exe "cmake" -ArgList @("--build", $BuildDir, "--config", $Config, "--target", $target, "--parallel") `
-        -WorkingDir $MainRepo -LogPath $buildLog
+    $buildArgs = @("--build", $BuildDir, "--config", $Config, "--target", $target, "--parallel")
+    if ($DryRun) {
+        if (-not (Test-Path -LiteralPath $BuildDir)) {
+            Stop-Pipeline -Step "build" -Why "build directory missing: $BuildDir" `
+                -Next "configure it once, e.g. cmake --preset windows-tiles-sounds-x64-msvc, or pass -BuildDir" -LogPath $buildLog
+        }
+        Add-LogText $buildLog ("dry_run=1`nwould_run=cmake {0}" -f ($buildArgs -join " "))
+        Write-Host ("DRY-RUN build {0}: would run cmake {1}" -f $target, ($buildArgs -join " "))
+        continue
+    }
+    $code = Invoke-NativeLogged -Exe "cmake" -ArgList $buildArgs -WorkingDir $MainRepo -LogPath $buildLog
     if ($code -ne 0) {
         Stop-Pipeline -Step ("build " + $target) -Why "cmake build failed with exit code $code" `
             -Next ("read the first error in {0}, fix the source, then rerun" -f $buildLog) -LogPath $buildLog
@@ -383,25 +393,37 @@ if (-not (Test-Path -LiteralPath $TestExe)) {
 
 $testLog = New-StepLog -Step "test" -Commit $head
 $filterText = ($Filters -join ",")
-$code = Invoke-NativeLogged -Exe $TestExe -ArgList @($filterText) -WorkingDir $MainRepo -LogPath $testLog
+$cases = -1
+$assertions = -1
+if ($DryRun) {
+    if (-not (Test-Path -LiteralPath $TestExe)) {
+        Stop-Pipeline -Step "test" -Why "test executable missing: $TestExe" `
+            -Next "build the cata_test-tiles target first or pass -TestExe" -LogPath $testLog
+    }
+    Add-LogText $testLog ("dry_run=1`nwould_run={0} `"{1}`"`nworking_dir={2}" -f $TestExe, $filterText, $MainRepo)
+    Write-Host ("DRY-RUN test: would run `"{0}`" `"{1}`" in {2}" -f $TestExe, $filterText, $MainRepo)
+}
+else {
+    $code = Invoke-NativeLogged -Exe $TestExe -ArgList @($filterText) -WorkingDir $MainRepo -LogPath $testLog
 
-$content = Get-Content -LiteralPath $testLog -Raw
-$match = [regex]::Match($content, "All tests passed \((\d+) assertions in (\d+) test cases\)")
-if (-not $match.Success) {
-    Stop-Pipeline -Step "test" -Why "targeted run did not print 'All tests passed' for filter $filterText" `
-        -Next ("open {0}, inspect the failing assertions, fix them, then rerun" -f $testLog) -LogPath $testLog
+    $content = Get-Content -LiteralPath $testLog -Raw
+    $match = [regex]::Match($content, "All tests passed \((\d+) assertions in (\d+) test cases\)")
+    if (-not $match.Success) {
+        Stop-Pipeline -Step "test" -Why "targeted run did not print 'All tests passed' for filter $filterText" `
+            -Next ("open {0}, inspect the failing assertions, fix them, then rerun" -f $testLog) -LogPath $testLog
+    }
+    $assertions = [int]$match.Groups[1].Value
+    $cases = [int]$match.Groups[2].Value
+    if ($cases -lt $ExpectCases) {
+        Stop-Pipeline -Step "test" -Why ("only {0} test cases ran, expected at least {1}" -f $cases, $ExpectCases) `
+            -Next "check the filter expression and whether the targeted test files are still present, then rerun" -LogPath $testLog
+    }
+    if ($code -ne 0) {
+        Write-Host ("WARN test host exited {0} after a passing suite (usually a test_user_dir cleanup race); accepting the parsed result" -f $code) -ForegroundColor Yellow
+        Add-LogText $testLog ("WARN exit_code={0} but suite passed; parsed result accepted" -f $code)
+    }
+    Write-Host ("PASS test ({0} cases, {1} assertions)" -f $cases, $assertions)
 }
-$assertions = [int]$match.Groups[1].Value
-$cases = [int]$match.Groups[2].Value
-if ($cases -lt $ExpectCases) {
-    Stop-Pipeline -Step "test" -Why ("only {0} test cases ran, expected at least {1}" -f $cases, $ExpectCases) `
-        -Next "check the filter expression and whether the targeted test files are still present, then rerun" -LogPath $testLog
-}
-if ($code -ne 0) {
-    Write-Host ("WARN test host exited {0} after a passing suite (usually a test_user_dir cleanup race); accepting the parsed result" -f $code) -ForegroundColor Yellow
-    Add-LogText $testLog ("WARN exit_code={0} but suite passed; parsed result accepted" -f $code)
-}
-Write-Host ("PASS test ({0} cases, {1} assertions)" -f $cases, $assertions)
 
 # ---------------------------------------------------------------------------
 # 5. push (opt-in)
@@ -448,7 +470,12 @@ Write-Host ""
 Write-Host "DONE"
 Write-Host ("  branch      : {0}" -f $currentBranch)
 Write-Host ("  commit      : {0}" -f $head)
-Write-Host ("  test cases  : {0} (>= {1})" -f $cases, $ExpectCases)
+if ($DryRun) {
+    Write-Host "  test cases  : not run (dry-run)"
+}
+else {
+    Write-Host ("  test cases  : {0} (>= {1})" -f $cases, $ExpectCases)
+}
 Write-Host ("  logs        : {0}" -f $LogRoot)
 if (-not $Push -and -not $DryRun) {
     Write-Host ("  NEXT        : rerun with -Push when the merge is ready, or push by hand: git -C `"{0}`" push origin {1}" -f $MainRepo, $currentBranch)
