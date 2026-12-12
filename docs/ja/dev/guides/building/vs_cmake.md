@@ -223,15 +223,14 @@ Remove-Item -Force CMakeUserPresets.json
 
 これは意図された動作です。カスタマイズを上書きしないよう、ファイルは最初の構成時だけ生成されます。デフォルトの生成内容に戻すには削除して `setup.ps1` を実行してください。
 
-### 既存のチェックアウトを更新した後に `Invalid Preset Name` が出る
+### 既存のチェックアウトを更新した後に残る古い `CMakeUserPresets.json`
 
-プリセット名の修正（2026-12）より前に構成したチェックアウトには、ビルドプリセット名が空文字列のルート `CMakeUserPresets.json`（生成ファイル、gitignore 対象）が残っていることがあります。CMake はビルドスクリプトより先にこのファイルを検証するため、すべての `cmake --preset` コマンドが次のエラーで失敗します:
+このファイルは最初の構成時に一度だけ生成され、gitignore 対象なので、更新後も以前のリビジョンが生成したファイルが残ることがあります。次の 2 つのケースは自動で処理されます:
 
-```
-CMakeUserPresets.json:5: Invalid Preset Name
-```
+- **ビルドプリセット名が空の場合。** CMake はビルドスクリプトより先にプリセットを検証するため、すべての `cmake --preset` コマンドが `CMakeUserPresets.json:5: Invalid Preset Name` で失敗します。`setup.ps1` がこれを検出し、ファイルを `CMakeUserPresets.json.stale-<timestamp>.bak` に移動して、次の構成で再生成します。
+- **ビルド構成（configuration）が欠けている場合。** `configuration` のないビルドプリセットでは `cmake --build --preset` が Debug にフォールバックし、Windows では現在 Debug のフルビルドが失敗します（`LNK1248`）。次の構成時にそのファイルを移動し、`"configuration": "Release"` で再生成します。
 
-`setup.ps1` は空の名前を検出すると、ファイルを `CMakeUserPresets.json.stale-<timestamp>.bak` に移動し、次の構成で再生成します。手動で直す場合はファイルを削除して再構成してください:
+いずれの場合も `.bak` ファイルは保管しても削除してもかまいません。手動で直す場合:
 
 ```powershell
 Remove-Item -Force CMakeUserPresets.json

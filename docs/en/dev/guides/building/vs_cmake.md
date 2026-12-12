@@ -310,20 +310,22 @@ This is intentional. The file is only generated on first configure to
 avoid overwriting your customisations. If you want to reset it to the
 default generated content, delete it and run `setup.ps1`.
 
-### `Invalid Preset Name` after updating an existing checkout
+### Stale `CMakeUserPresets.json` after updating an existing checkout
 
-A checkout configured before the preset-name fix (2026-12) can still contain a
-root `CMakeUserPresets.json` (generated and gitignored) whose build preset has
-an empty name. CMake validates that file before any build script runs, so every
-`cmake --preset` command fails with:
+The file is generated once and gitignored, so an older revision's version can
+survive an update. Two variants are handled automatically:
 
-```
-CMakeUserPresets.json:5: Invalid Preset Name
-```
+- **Empty build preset name.** CMake validates presets before any build script
+  runs, so every `cmake --preset` command fails with
+  `CMakeUserPresets.json:5: Invalid Preset Name`. `setup.ps1` detects it, moves
+  the file to `CMakeUserPresets.json.stale-<timestamp>.bak` and regenerates it
+  on the next configure.
+- **Missing build configuration.** A build preset without `configuration` makes
+  `cmake --build --preset` fall back to Debug, and Debug full builds currently
+  fail on Windows (`LNK1248`). The next configure moves such a file aside and
+  regenerates it with `"configuration": "Release"`.
 
-`setup.ps1` detects the empty name, moves the file to
-`CMakeUserPresets.json.stale-<timestamp>.bak` and regenerates it on the next
-configure. To fix it by hand, delete the file and reconfigure:
+Either way the `.bak` copy is yours to keep or delete. To fix it by hand:
 
 ```powershell
 Remove-Item -Force CMakeUserPresets.json
