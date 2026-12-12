@@ -20,6 +20,9 @@ namespace ui2
 namespace list
 {
 
+namespace
+{
+
 /// A zero page size is a real input: a tiny window can measure zero rows
 /// before the first layout pass. Treat it as one row so navigation never
 /// divides by zero and the list stays usable.
@@ -27,6 +30,8 @@ auto page_size( int maxitems ) -> int
 {
     return std::max( 1, maxitems );
 }
+
+} // namespace
 
 auto viewport::prev_page( size_t total ) -> void
 {
