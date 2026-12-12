@@ -2051,6 +2051,167 @@ TEST_CASE( "ui2 shell escape closes exactly one layer per press", "[aim][ui]" )
     ui2::shell::reset_session();
 }
 
+TEST_CASE( "overlay keyboard ownership follows the open panel", "[overlay_kb]" )
+{
+    // r16 regression: Esc closed the AIM panel but the shell bar stayed up. The
+    // old ownership rule keyed off overlay visibility alone, so arrow keys kept
+    // routing to overlay_capture and the character never moved even though the
+    // map was visible. Ownership must follow the modal panel, not the HUD.
+    const bool was_open = cata_imgui::is_open();
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    REQUIRE_FALSE( cata_imgui::is_open() );
+
+    // Bare shell bar: visible, no panel. Movement keys belong to the world.
+    cata_imgui::toggle();
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( ui2::shell::any_open() );
+    CHECK_FALSE( cata_imgui::want_capture_keyboard() );
+    // Letters need SDL text input while the bare shell bar shows.
+    CHECK( cata_imgui::want_text_input() );
+
+    // Opening a panel makes the same overlay modal for the keyboard.
+    ui2::shell::open( ui2::shell::panel::aim );
+    REQUIRE( ui2::aim::is_open() );
+    CHECK( cata_imgui::want_capture_keyboard() );
+    CHECK_FALSE( cata_imgui::want_text_input() );
+
+    // One Esc closes the panel but leaves the shell bar resident. The keyboard
+    // must go back to the world on this exact transition.
+    REQUIRE( ui2::shell::handle_escape( false ) );
+    CHECK_FALSE( ui2::shell::any_open() );
+    CHECK( cata_imgui::is_open() );
+    CHECK_FALSE( cata_imgui::want_capture_keyboard() );
+    CHECK( cata_imgui::want_text_input() );
+
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() != was_open ) {
+        cata_imgui::toggle();
+    }
+}
+
+TEST_CASE( "letters keep reaching the world behind the shell bar", "[overlay_kb]" )
+{
+    // r16 second symptom: after Esc closed the panel, arrows moved but f/g/o
+    // did nothing. A letter reaches the world through two gates: SDL text
+    // input has to be active (want_text_input) so sdltiles turns
+    // SDL_EVENT_TEXT_INPUT into an input_event, and the delivery boundary must
+    // not drop that event (want_capture_keyboard false). The old
+    // sync_text_input( !g_open ... ) failed the first gate: with the bare shell
+    // bar g_open is true, so SDL text input stayed off and no letter event was
+    // ever produced. This mirrors both production gates without opening a
+    // window, which headless tests cannot do.
+    const bool was_open = cata_imgui::is_open();
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    REQUIRE_FALSE( cata_imgui::is_open() );
+
+    const auto letter_reaches_world = []() {
+        const input_event letter( 'f', input_event_t::keyboard );
+        const bool survives_delivery =
+            !( cata_imgui::want_capture_keyboard() &&
+               letter.type == input_event_t::keyboard );
+        return cata_imgui::want_text_input() && survives_delivery;
+    };
+
+    // Map: text input on and nothing drops the letter.
+    CHECK( letter_reaches_world() );
+
+    // Bare shell bar after Esc: the exact r16 state. The letter must still
+    // reach the world instead of being swallowed by the shell.
+    cata_imgui::toggle();
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( ui2::shell::any_open() );
+    CHECK( cata_imgui::want_text_input() );
+    CHECK( letter_reaches_world() );
+
+    // A deliberate panel owns letters while it is open.
+    ui2::shell::open( ui2::shell::panel::aim );
+    CHECK_FALSE( cata_imgui::want_text_input() );
+    CHECK_FALSE( letter_reaches_world() );
+
+    // Closing it hands the letters back.
+    REQUIRE( ui2::shell::handle_escape( false ) );
+    CHECK_FALSE( ui2::shell::any_open() );
+    CHECK( cata_imgui::want_text_input() );
+    CHECK( letter_reaches_world() );
+
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() != was_open ) {
+        cata_imgui::toggle();
+    }
+}
+
+TEST_CASE( "bare shell leaves the map clickable", "[overlay_kb]" )
+{
+    // Third symptom of the same ownership split: arrows and letters worked, but
+    // with only the shell bar visible sdltiles still asked want_capture_mouse()
+    // and got true, so a map press was latched as ImGui-owned, its release was
+    // dropped, and motion/wheel were swallowed. The contract is per window:
+    // inside a panel/shell bar/search box -> UI, on the map -> world. A panel is
+    // a window, not a full-screen modal.
+    const bool was_open = cata_imgui::is_open();
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    REQUIRE_FALSE( cata_imgui::is_open() );
+
+    // Drive the production predicate directly: a hidden overlay owns nothing.
+    CHECK_FALSE( cata_imgui::want_capture_mouse( true ) );
+    CHECK_FALSE( cata_imgui::want_capture_mouse( false ) );
+
+    // Bare shell bar: the pointer over the map belongs to the world, while a
+    // pointer inside any interactive window belongs to the UI.
+    cata_imgui::toggle();
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( ui2::shell::any_open() );
+    CHECK_FALSE( cata_imgui::want_capture_mouse( false ) );
+    CHECK( cata_imgui::want_capture_mouse( true ) );
+
+    // An open panel is a window, not a mask: the same map pointer is still a
+    // world mouse, and only the panel's own rectangle belongs to the UI.
+    ui2::shell::open( ui2::shell::panel::aim );
+    REQUIRE( ui2::aim::is_open() );
+    CHECK_FALSE( cata_imgui::want_capture_mouse( false ) );
+    CHECK( cata_imgui::want_capture_mouse( true ) );
+
+    // Event-level mirror of sdltiles: process_event() makes this one decision,
+    // so a world-owned press latches GAME (release emitted) and MOVE/wheel pass.
+    const auto press_release_reach_world = []( bool pointer_over_interactive ) {
+        return !cata_imgui::want_capture_mouse( pointer_over_interactive );
+    };
+    const auto motion_reaches_world = press_release_reach_world;
+    const auto wheel_reaches_world = press_release_reach_world;
+    CHECK( press_release_reach_world( false ) );
+    CHECK( motion_reaches_world( false ) );
+    CHECK( wheel_reaches_world( false ) );
+    CHECK_FALSE( press_release_reach_world( true ) );
+    CHECK_FALSE( motion_reaches_world( true ) );
+    CHECK_FALSE( wheel_reaches_world( true ) );
+
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() != was_open ) {
+        cata_imgui::toggle();
+    }
+}
+
 TEST_CASE( "overlay wake click never becomes a world action", "[aim][ui][input]" )
 {
     // A focused AIM button activated with Space (or clicked) queues a deferred

@@ -63,6 +63,20 @@ auto take_redraw_request() -> bool;
 /// call before init and after shutdown.
 auto want_capture_mouse() -> bool;
 
+/// Geometric form of want_capture_mouse() with the pointer hit test supplied by
+/// the caller. Production uses the no-argument overload, which feeds
+/// pointer_over_interactive_window(); this form lets the routing tests drive
+/// the same decision without an ImGui frame. It applies the same per-window
+/// rule (see set_mouse_passthrough()).
+auto want_capture_mouse( bool pointer_over_interactive ) -> bool;
+
+/// One mouse event's ownership decision, factored out so the SDL event router
+/// (which uses event geometry) and the input delivery boundary cannot
+/// disagree: the overlay owns it only when visible and over a live ImGui
+/// window. A bare shell bar leaves map clicks, releases, motion and wheel to
+/// the world.
+auto mouse_owned_by_overlay( bool overlay_visible, bool pointer_over_interactive ) -> bool;
+
 /// Facts that decide whether a mouse event belongs to the world or to the
 /// overlay. `synthetic` marks the wake event the platform layer fabricates
 /// when a queued UI request has to end a blocking input wait; that event is
@@ -79,14 +93,31 @@ struct world_mouse_route {
 /// as the SDL event router keeps the two layers from disagreeing.
 auto world_mouse_allowed( const world_mouse_route &route ) -> bool;
 
-/// World inspect is the one intentional non-modal mode: the map keeps mouse
-/// input while the platform shell stays visible. Outside that mode the overlay
-/// remains fully modal. Set by ui2::world::set_open().
+/// Mouse ownership is per window, not a full-screen modal. While the overlay is
+/// visible, a mouse event whose pointer is inside any interactive window
+/// (panel, shell bar, search box, popup) belongs to the UI; an event whose
+/// pointer is outside those windows — the map — belongs to the world. Panels
+/// are windows, not a mask, so clicking the map beside a panel is a world
+/// click. Set by ui2::world::set_open().
 void set_mouse_passthrough( bool enabled );
 
-/// True when ImGui holds keyboard focus. Query only: the game's own keyboard
-/// handling is deliberately not changed by this prototype.
+/// True when the overlay owns the keyboard for the current state: the shell is
+/// visible and at least one modal business panel is open. A bare shell bar is a
+/// passive HUD, so movement keys go back to the world. This is the single
+/// ownership predicate both the SDL event router and the input delivery
+/// boundary must consult.
 auto want_capture_keyboard() -> bool;
+
+/// True when SDL text input must be active so ordinary letters reach their
+/// owner: the world when the overlay does not own the keyboard, otherwise only
+/// a focused ImGui text widget or the pickup panel's text rows. Shares
+/// want_capture_keyboard() as the single ownership source.
+auto want_text_input() -> bool;
+
+/// Recompute and apply SDL text input for the current owner immediately. Call
+/// after a state change that hands the keyboard back (for example Esc closing
+/// the last panel) so the next key sees the new owner.
+void sync_text_input_to_owner();
 
 /// Append one diagnostic line to the CBN_IMGUI_TRACE file. No-op when tracing
 /// is off. UI code uses it for per-frame decisions that the aggregate counters

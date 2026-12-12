@@ -519,16 +519,17 @@ void toggle()
         }
     }
     if( g_open ) {
-        // Do not enable SDL text input globally: wait until a widget reports
-        // ImGuiIO::WantTextInput. Most UI2 panels are button/list driven and
-        // must not turn on the OS IME just because the shell opened.
-        sync_text_input( false );
+        // A bare shell bar does not own the keyboard, so ordinary letters must
+        // keep flowing to the world through SDL text input; only an open panel
+        // (or a focused text widget / pickup rows) turns it off. Use the same
+        // predicate as render() instead of re-deriving it from g_open here.
+        sync_text_input( want_text_input() );
         ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
         // The map is visible again and its game loop needs SDL text input for
         // ordinary letters; the overlay had switched it off on the way in.
-        sync_text_input( true );
+        sync_text_input( want_text_input() );
         g_redraw_pending = true;
         g_mouse_passthrough = false;
         // A focused text widget would otherwise keep eating keystrokes after the
@@ -816,11 +817,13 @@ auto process_event( const SDL_Event &event ) -> bool
                 trace_key( event, "aim_nav" );
                 return true;
             }
-            // The UI 2.0 overlay is modal: while it is open, the game must not
-            // act on keys that ImGui did not route to a text field. This also
-            // keeps Space/Enter from leaking to the paused game when a
-            // checkbox or button has focus.
-            const bool captured = g_open;
+            // While a business panel is open the UI 2.0 overlay is modal: the
+            // game must not act on keys that ImGui did not route to a text
+            // field. This also keeps Space/Enter from leaking to the paused game
+            // when a checkbox or button inside the panel has focus. A bare shell
+            // bar (every panel closed) does not own the keyboard: Esc there is
+            // the "return to map" state, so movement keys must reach the world.
+            const bool captured = want_capture_keyboard();
             key_owner_table[slot] = captured ? KEY_OWNER_IMGUI : KEY_OWNER_GAME;
             if( trace_on() && captured ) {
                 ++g_trace.key_ui;
@@ -872,14 +875,16 @@ auto process_event( const SDL_Event &event ) -> bool
             if( g_mouse_passthrough ) {
                 return pointer_over_interactive_window( event_mouse );
             }
-            // The shell is modal while visible, so it owns mouse buttons that
-            // land on it. Do not answer this from io.WantCaptureMouse: that flag
-            // describes the previous ImGui frame, so a synthetic click with no
-            // fresh motion event leaves it stale-false. Ownership is decided
-            // here, synchronously, from the event position, and the release
-            // inherits the decision made for its press: a press on the panel and
-            // a release that drifted off it must stay on the same side, or the
-            // game would see a lone release.
+            // Ownership is per window, not a full-screen modal: a button that
+            // lands inside an interactive window (panel/shell bar/search box)
+            // belongs to the UI, while one on the map outside those windows
+            // belongs to the world. Do not answer this from io.WantCaptureMouse:
+            // that flag describes the previous ImGui frame, so a synthetic click
+            // with no fresh motion event leaves it stale-false. Ownership is
+            // decided here, synchronously, from the event position, and the
+            // release inherits the decision made for its press: a press on the
+            // panel and a release that drifted off it must stay on the same
+            // side, or the game would see a lone release.
             //
             // Only an owned press gets the immediate overlay frame in sdltiles;
             // a press over the map is left to the 30 Hz pump so it cannot force
@@ -896,14 +901,15 @@ auto process_event( const SDL_Event &event ) -> bool
         }
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_WHEEL:
-            if( g_mouse_passthrough ) {
-                return pointer_over_interactive_window( event_mouse );
-            }
             if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::pickup_panel::is_open() ) {
                 ui2::pickup_panel::handle_wheel( event.wheel.y );
                 return true;
             }
-            return io.WantCaptureMouse;
+            // Same per-window geometry as the button path: motion and wheel
+            // over the shell bar or a panel stay with ImGui, while the map
+            // underneath a bare shell bar receives them. Do not answer this
+            // from io.WantCaptureMouse, which describes the previous frame.
+            return pointer_over_interactive_window( event_mouse );
         default:
             return false;
     }
@@ -942,7 +948,9 @@ void begin_legacy_popup()
         g_redraw_pending = true;
         g_clear_text_focus = true;
         // The legacy popup is the game's own input loop: it needs letters.
-        sync_text_input( true );
+        // Route through the one text-input predicate instead of hard-coding
+        // true, so this cannot drift from the rest of the ownership logic.
+        sync_text_input( want_text_input() );
         forget_key_ownership();
     }
 }
@@ -1012,10 +1020,10 @@ auto render( SDL_Renderer *renderer ) -> void
 
     ImGui::NewFrame();
     // Keep SDL text input in step with whoever currently owns the keyboard:
-    // the game whenever the overlay is hidden, an ImGui text widget while one
-    // is focused, and neither while a button-only overlay owns the keys.
-    sync_text_input( !g_open || ImGui::GetIO().WantTextInput ||
-                     ui2::pickup_panel::is_open() );
+    // the world whenever the overlay does not own the keyboard, an ImGui text
+    // widget while one is focused, and the pickup panel's text rows. A bare
+    // shell bar owns no keyboard, so the world keeps its letters.
+    sync_text_input( want_text_input() );
     trace_frame();
     if( g_clear_text_focus ) {
         // Drop any focused widget so a closed overlay stops consuming keys.
@@ -1088,20 +1096,34 @@ auto take_redraw_request() -> bool
     return pending;
 }
 
+auto mouse_owned_by_overlay( bool overlay_visible, bool pointer_over_interactive ) -> bool
+{
+    // One mouse event belongs to the overlay only when the overlay is visible
+    // AND that event is over one of its live windows (or an active widget or
+    // popup). This is the same per-window rule process_event() applies to
+    // presses; keying it off visibility alone made a bare shell bar claim map
+    // clicks, so sdltiles recorded the press as ImGui-owned and dropped the
+    // release while the map was visible.
+    return overlay_visible && pointer_over_interactive;
+}
+
+auto want_capture_mouse( bool pointer_over_interactive ) -> bool
+{
+    // Geometric form: the caller already did the per-window hit test. The
+    // no-argument overload feeds the live ImGui pointer through this one.
+    return mouse_owned_by_overlay( g_open, pointer_over_interactive );
+}
+
 auto want_capture_mouse() -> bool
 {
     if( !g_open || !g_initialized ) {
         return false;
     }
-    if( g_mouse_passthrough ) {
-        return pointer_over_interactive_window();
-    }
-    // The platform shell is modal while visible. Mouse motion must not reach
-    // the game just because the pointer crossed a spot where ImGui's
-    // WantCaptureMouse had not caught up yet: one leaked MOUSE_MOVE starts
-    // game::handle_mouseview() and its old Mouse View panel, which looks like
-    // the map/list scrolling by itself as the cursor moves.
-    return true;
+    // Match the event router's per-window decision instead of claiming every
+    // mouse event while the shell is visible. The bare shell bar is a HUD: the
+    // map underneath stays clickable, and the world-inspect panel still owns
+    // the rectangle it covers through pointer_over_interactive_window().
+    return want_capture_mouse( pointer_over_interactive_window() );
 }
 
 auto world_mouse_allowed( const world_mouse_route &route ) -> bool
@@ -1122,12 +1144,36 @@ void set_mouse_passthrough( bool enabled )
 
 auto want_capture_keyboard() -> bool
 {
-    // The shell is a modal layer while it is visible. ImGui reports
-    // WantCaptureKeyboard=false when only buttons exist (no text field or
-    // active widget), which let gameplay keys such as Space leak through and
-    // trigger actions behind the overlay. While open, the platform owns the
-    // keyboard; legacy popup scopes hide the overlay first.
-    return g_open && g_initialized;
+    // Ownership follows a modal business panel, not the bare shell bar. ImGui
+    // keeps WantCaptureKeyboard=true for as long as the shell window is
+    // visible, so keying this off g_open alone left every key routed to
+    // overlay_capture after Esc closed the last panel: the map was visible but
+    // arrow keys could not move. With every panel closed the shell bar is a
+    // passive HUD, so the keyboard goes back to the world. Legacy popup scopes
+    // hide the overlay first, so they never reach this predicate.
+    return g_open && ui2::shell::any_open();
+}
+
+auto want_text_input() -> bool
+{
+    // Ordinary letters reach the world only through SDL_EVENT_TEXT_INPUT; the
+    // KEY_DOWN path translates named keys and drops printable ones. SDL text
+    // input must therefore be on whenever the overlay does not own the
+    // keyboard. While it does own the keyboard, only a focused ImGui text
+    // widget or the pickup panel's text rows need it. This shares
+    // want_capture_keyboard() as the single ownership source instead of
+    // re-deriving `g_open`, which is what left letters dead behind a bare shell
+    // bar after Esc closed the last panel.
+    return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
+           ( ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput );
+}
+
+void sync_text_input_to_owner()
+{
+    // Recompute immediately instead of waiting for the next render(): a key
+    // pressed right after Esc closed the last panel must already see the
+    // post-close owner, not the value synced while the panel still owned it.
+    sync_text_input( want_text_input() );
 }
 
 void trace_note( const char *note )
