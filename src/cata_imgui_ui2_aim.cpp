@@ -786,28 +786,36 @@ auto checked_anchor_for_row( Character &who, const aim_snapshot &before, int row
     return -1;
 }
 
-/// Re-run the selected-row identity rule for every checked row. A check whose
-/// stack shifted slots follows it, a row that left the list drops out, and an
-/// ambiguous identity keeps its check: the batch planner skips it and reports the
-/// count, because silently cancelling what the player checked is the failure this
-/// policy exists to prevent. Two checks that restack merged onto one row collapse
-/// to one. `refresh` carries the action's member evidence for the one check the
-/// action ran on, so consuming part of a checked stack keeps it instead of
-/// looking ambiguous.
-auto refresh_checked_anchors( const aim_snapshot &snap,
-                              const aim_check_refresh &refresh = {} ) -> void
-{
-    if( g_checked_anchors.empty() ) {
-        return;
-    }
+/// One identity pass over the checked rows, without touching the panel: the
+/// records that would survive and how many would leave the list. The per-frame
+/// refresh and the failed-submit message share it, so the count a failure
+/// reports is exactly the set the next frame will keep.
+struct aim_checked_refresh {
     std::vector<aim_carried_selection> kept;
-    kept.reserve( g_checked_anchors.size() );
-    const auto already_kept = [&kept]( const aim_carried_selection &anchor ) {
-        return std::ranges::any_of( kept, [&anchor]( const aim_carried_selection &other ) {
+    int gone = 0;
+};
+
+/// Run the selected-row identity rule for every checked row and report what it
+/// decided: a check whose stack shifted slots follows it, a row that left the
+/// list drops out, and an ambiguous identity keeps its check (the batch planner
+/// skips it and reports the count, because silently cancelling what the player
+/// checked is the failure this policy exists to prevent). Two checks that restack
+/// merged onto one row collapse to one. `refresh` carries the action's member
+/// evidence for the one check the action ran on, so consuming part of a checked
+/// stack keeps it instead of looking ambiguous.
+auto plan_checked_refresh( const aim_snapshot &snap,
+                           const aim_check_refresh &refresh = {} ) -> aim_checked_refresh
+{
+    aim_checked_refresh plan;
+    if( g_checked_anchors.empty() ) {
+        return plan;
+    }
+    plan.kept.reserve( g_checked_anchors.size() );
+    const auto already_kept = [&plan]( const aim_carried_selection &anchor ) {
+        return std::ranges::any_of( plan.kept, [&anchor]( const aim_carried_selection &other ) {
             return other.key == anchor.key;
         } );
     };
-    int gone = 0;
     for( std::size_t i = 0; i < g_checked_anchors.size(); ++i ) {
         aim_anchor_request request{ .selection = g_checked_anchors[i] };
         if( refresh.acted >= 0 && static_cast<std::size_t>( refresh.acted ) == i ) {
@@ -819,7 +827,7 @@ auto refresh_checked_anchors( const aim_snapshot &snap,
             case aim_anchor_status::kept:
             case aim_anchor_status::migrated: {
                 if( !already_kept( anchored.selection ) ) {
-                    kept.push_back( std::move( anchored.selection ) );
+                    plan.kept.push_back( std::move( anchored.selection ) );
                 }
                 break;
             }
@@ -828,22 +836,40 @@ auto refresh_checked_anchors( const aim_snapshot &snap,
                 // and skips the row with a count, so an identity that became
                 // ambiguous can never quietly shrink the player's batch.
                 if( !already_kept( g_checked_anchors[i] ) ) {
-                    kept.push_back( g_checked_anchors[i] );
+                    plan.kept.push_back( g_checked_anchors[i] );
                 }
                 break;
             case aim_anchor_status::gone:
             case aim_anchor_status::none:
-                ++gone;
+                ++plan.gone;
                 break;
         }
     }
-    g_checked_anchors = std::move( kept );
-    if( gone > 0 ) {
+    return plan;
+}
+
+/// Adopt the pass above: replace the panel's records with the survivors and tell
+/// the player how many checks a vanished row took with it.
+auto refresh_checked_anchors( const aim_snapshot &snap,
+                              const aim_check_refresh &refresh = {} ) -> void
+{
+    aim_checked_refresh plan = plan_checked_refresh( snap, refresh );
+    g_checked_anchors = std::move( plan.kept );
+    if( plan.gone > 0 ) {
         char msg[128];
         std::snprintf( msg, sizeof( msg ),
-                       "批量勾选：%d 行物品已离开列表，已移出勾选", gone );
+                       "批量勾选：%d 行物品已离开列表，已移出勾选", plan.gone );
         post_status_notice( msg );
     }
+}
+
+/// How many checks the per-frame rule would keep against `snap`. A failed submit
+/// reports this instead of the raw record count: the record of a row that is
+/// already gone is dropped by the next re-validation, so promising it would be
+/// wrong.
+auto retained_checked_rows( const aim_snapshot &snap ) -> int
+{
+    return static_cast<int>( plan_checked_refresh( snap ).kept.size() );
 }
 
 /// Resolve the checked batch against `snap`: one request per checked row whose
@@ -856,7 +882,7 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
     plan.requests.reserve( g_checked_anchors.size() );
     avatar &you = get_avatar();
     for( const aim_carried_selection &anchor : g_checked_anchors ) {
-        const aim_anchor_result decision =
+        const auto decision =
             aim_anchor_selection( you, snap, { .selection = anchor } );
         if( decision.status == aim_anchor_status::ambiguous ) {
             ++plan.skipped_ambiguous;
@@ -867,7 +893,7 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
             ++plan.skipped_changed;
             continue;
         }
-        const aim_row &row = snap.rows[static_cast<std::size_t>( decision.row )];
+        const auto &row = snap.rows[static_cast<std::size_t>( decision.row )];
         if( row.source != aim_row_source::backpack ) {
             // Worn/wielded rows are checked rows too; they cannot be batched to
             // the map, so they are counted rather than dropped without a word.
@@ -877,7 +903,7 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
         // A move request names its stack by slot and type, so build one only when
         // the fingerprint still names exactly one live instance: an ambiguous
         // instance would move whichever row the game picks.
-        const aim_row_resolution resolved = resolve_aim_row( you, row );
+        const auto resolved = resolve_aim_row( you, row );
         if( resolved.status == aim_row_resolve_status::ambiguous ) {
             ++plan.skipped_ambiguous;
             continue;
@@ -888,7 +914,7 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
         }
         // The activity would drop these items on the floor of its loop without a
         // word. Apply the same rule here and count them in the batch report.
-        const item_move_skip skip = item_move_skip_reason( you, *resolved.live );
+        const auto skip = item_move_skip_reason( you, *resolved.live );
         if( skip == item_move_skip::liquid ) {
             ++plan.skipped_liquid;
             continue;
@@ -1084,13 +1110,21 @@ void apply_pending_action()
                 cata_imgui::end_legacy_popup();
                 clear_selection();
                 // Policy: a failed submit never cancels the checks. Only an item
-                // that left the list drops its own check. Say what stayed and why
-                // nothing moved instead of clearing the batch silently.
+                // that left the list drops its own check. Say what stays and why
+                // nothing moved instead of clearing the batch silently. The count
+                // comes from the same identity pass the next frame runs, so it
+                // cannot promise a check that is already gone.
+                const int retained = retained_checked_rows( build_aim_snapshot( you ) );
                 g_status = string_format(
                                "批量移动未能开始：%d 行 / 共 %d 件未移动（提交后背包已变化），"
                                "%d 行勾选保留；请核对后重试",
                                static_cast<int>( pending.requests.size() ), pending.amount,
-                               static_cast<int>( g_checked_anchors.size() ) );
+                               retained );
+                // Hold the failure line. The next drawn frame re-validates the
+                // checks and posts the "left the list" summary; without the hold
+                // that summary would replace the failure in the frame the player
+                // first reads it. The summary queues behind it instead.
+                hold_status( g_status );
             }
             break;
         }
@@ -2449,7 +2483,7 @@ void draw()
 
     auto commit_current = [&snap, &targets]() -> aim_move_result {
         if( !g_checked_anchors.empty() ) {
-            const aim_batch_plan plan =
+            const auto plan =
                 queue_checked_batch( snap, g_move_amount, targets[g_dest_index] );
             // An empty plan already told the player why it moved nothing; never
             // fall through to moving the selected row on their behalf.
@@ -3319,11 +3353,11 @@ void draw()
 
         // One plan drives the block: executable rows give the amount clamp and
         // the summary, skipped checks keep the block (and its count) visible.
-        const aim_batch_plan batch_plan = plan_checked_batch( snap, g_move_amount );
-        const bool has_batch = !g_checked_anchors.empty() &&
+        const auto batch_plan = plan_checked_batch( snap, g_move_amount );
+        const auto has_batch = !g_checked_anchors.empty() &&
                                ( batch_plan.row_max > 0 || batch_plan.skipped() > 0 );
-        const int amount_max = std::max( batch_plan.row_max,
-                                         active_movable ? active_row->count : 0 );
+        const auto amount_max = std::max( batch_plan.row_max,
+                                          active_movable ? active_row->count : 0 );
         const bool block_visible = active_movable || has_batch;
 
         if( block_visible ) {
@@ -3398,7 +3432,7 @@ void draw()
             g_move_amount = std::max( 1, std::min( g_move_amount, std::max( 1, amount_max ) ) );
 
             if( has_batch ) {
-                const aim_batch_plan plan = plan_checked_batch( snap, g_move_amount );
+                const auto plan = plan_checked_batch( snap, g_move_amount );
                 // Skipped rows still deserve their own report, so the button stays
                 // live when the plan has skips even though it moves nothing.
                 ImGui::BeginDisabled( g_move_pending || ( plan.empty() && plan.skipped() == 0 ) );

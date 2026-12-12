@@ -7,10 +7,13 @@
 #include "catch/catch.hpp"
 #include "character.h"
 #include "coordinates.h"
+#include "debug.h"
 #include "enums.h"
 #include "game.h"
+#include "item.h"
 #include "itype.h"
 #include "iuse_actor.h"
+#include "json.h"
 #include "map_helpers.h"
 #include "player_activity.h"
 #include "player_helpers.h"
@@ -23,6 +26,10 @@
 #include "vehicle/vehicle_part.h"
 
 #include <algorithm>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
 
 static const activity_id ACT_NULL = activity_id::NULL_ID();
 static const activity_id ACT_BOLTCUTTING("ACT_BOLTCUTTING");
@@ -917,4 +924,121 @@ TEST_CASE("oxytorch", "[activity][oxytorch]") {
             }
         }
     }
+}
+
+TEST_CASE( "move_items actor counts a target it lost before the move",
+           "[activity][move_items]" )
+{
+    clear_all_state();
+    const auto cleanup = on_out_of_scope( []() { clear_all_state(); } );
+    auto &you = get_avatar();
+    g->place_player( tripoint_bub_ms( 60, 60, 0 ) );
+
+    item *lost = &you.i_add( item::spawn( "pockknife" ) );
+    auto actor = std::make_unique<move_items_activity_actor>(
+                     std::vector<item *>{ lost }, std::vector<int>{ 0 }, false,
+                     tripoint_rel_ms::zero() );
+    move_items_activity_actor *raw = actor.get();
+    you.assign_activity( std::make_unique<player_activity>( std::move( actor ) ) );
+    REQUIRE( you.activity );
+
+    {
+        // The item leaves the inventory and is destroyed before the activity
+        // runs, so its safe_reference can no longer resolve. The loop must count
+        // that row with the other skips instead of dropping it into a debug log.
+        const auto detached = you.inv_remove_item( lost );
+        REQUIRE( detached );
+    }
+
+    you.moves = 100;
+    // Drive the actor itself: `player_activity::do_turn` ends by dropping every
+    // liquid from the backpack, which would hide whether the actor skipped it.
+    const std::string debug =
+        capture_debugmsg_during( [&]() { raw->do_turn( *you.activity, you ); } );
+    CHECK( debug.find( "Lost target item" ) != std::string::npos );
+    CHECK( you.activity->is_null() );
+
+    // The count travels with the save, so a reloaded activity still reports it.
+    auto os = std::ostringstream{};
+    auto jsout = JsonOut( os );
+    raw->serialize( jsout );
+    const std::string saved = os.str();
+    CHECK( saved.find( "\"skipped_items\":1" ) != std::string::npos );
+
+    auto is = std::istringstream( saved );
+    auto jsin = JsonIn( is );
+    const std::unique_ptr<activity_actor> loaded = move_items_activity_actor::deserialize( jsin );
+    REQUIRE( loaded );
+    auto os2 = std::ostringstream{};
+    auto jsout2 = JsonOut( os2 );
+    loaded->serialize( jsout2 );
+    CHECK( os2.str().find( "\"skipped_items\":1" ) != std::string::npos );
+}
+
+TEST_CASE( "move_items actor counts the liquid it leaves behind",
+           "[activity][move_items]" )
+{
+    clear_all_state();
+    const auto cleanup = on_out_of_scope( []() { clear_all_state(); } );
+    auto &you = get_avatar();
+    g->place_player( tripoint_bub_ms( 60, 60, 0 ) );
+
+    item *water = &you.i_add( item::spawn( "water_clean", calendar::start_of_cataclysm, 2 ) );
+    REQUIRE( water->made_of( LIQUID ) );
+    auto actor = std::make_unique<move_items_activity_actor>(
+                     std::vector<item *>{ water }, std::vector<int>{ 1 }, false,
+                     tripoint_rel_ms::zero() );
+    move_items_activity_actor *raw = actor.get();
+    you.assign_activity( std::make_unique<player_activity>( std::move( actor ) ) );
+    REQUIRE( you.activity );
+
+    you.moves = 100;
+    // Drive the actor itself: `player_activity::do_turn` ends by dropping every
+    // liquid from the backpack, which would hide whether the actor skipped it.
+    raw->do_turn( *you.activity, you );
+    CHECK( you.activity->is_null() );
+    // The activity leaves the liquid in the backpack and reports it as skipped.
+    const std::vector<item *> water_left = you.all_items_with_id( itype_id( "water_clean" ) );
+    REQUIRE( water_left.size() == 1 );
+    CHECK( water_left.front()->charges == 2 );
+
+    auto os = std::ostringstream{};
+    auto jsout = JsonOut( os );
+    raw->serialize( jsout );
+    CHECK( os.str().find( "\"skipped_items\":1" ) != std::string::npos );
+}
+
+TEST_CASE( "move_items actor save keeps and restores the skip count",
+           "[activity][move_items]" )
+{
+    clear_all_state();
+    const auto cleanup = on_out_of_scope( []() { clear_all_state(); } );
+
+    // A fresh actor always writes the field, starting at zero.
+    auto fresh = std::make_unique<move_items_activity_actor>(
+                     std::vector<item *>{}, std::vector<int>{}, false,
+                     tripoint_rel_ms::zero() );
+    auto os = std::ostringstream{};
+    auto jsout = JsonOut( os );
+    fresh->serialize( jsout );
+    const std::string saved = os.str();
+    CHECK( saved.find( "\"skipped_items\":0" ) != std::string::npos );
+
+    // An old save has no such member: loading it must default to zero instead
+    // of refusing the activity or reading an uninitialised count.
+    const std::string field = ",\"skipped_items\":0";
+    const auto field_at = saved.find( field );
+    REQUIRE( field_at != std::string::npos );
+    std::string legacy = saved;
+    legacy.erase( field_at, field.size() );
+    REQUIRE( legacy.find( "skipped_items" ) == std::string::npos );
+
+    auto is = std::istringstream( legacy );
+    auto jsin = JsonIn( is );
+    const std::unique_ptr<activity_actor> loaded = move_items_activity_actor::deserialize( jsin );
+    REQUIRE( loaded );
+    auto os2 = std::ostringstream{};
+    auto jsout2 = JsonOut( os2 );
+    loaded->serialize( jsout2 );
+    CHECK( os2.str().find( "\"skipped_items\":0" ) != std::string::npos );
 }

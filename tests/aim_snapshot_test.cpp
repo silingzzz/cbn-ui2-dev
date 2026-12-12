@@ -3531,6 +3531,47 @@ TEST_CASE( "aim batch submit failure keeps the checks and the reason", "[aim][ui
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim batch submit failure counts only the checks that stay",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    item *kept = add_tagged_item( you, "pockknife", "kept" );
+    item *gone = add_tagged_item( you, "hammer", "gone" );
+    REQUIRE( kept != nullptr );
+    REQUIRE( gone != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, kept ) ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, gone ) ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+
+    const aim_move_target &ground = aim_move_targets().front();
+    const aim_batch_plan plan = ui2::aim::queue_checked_batch( snap, 1, ground );
+    REQUIRE( static_cast<int>( plan.requests.size() ) == 2 );
+    REQUIRE( ui2::aim::has_deferred_action() );
+
+    // One checked row leaves the list between submit and execution, so the
+    // action layer rejects the whole batch. The failure must count the checks
+    // that really stay: the vanished record is about to be dropped, and saying
+    // "2 行勾选保留" would promise a check the next frame removes.
+    const auto removed = you.inv_remove_item( gone );
+    REQUIRE( removed );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    const std::string failed = ui2::aim::status_text();
+    CHECK( failed.find( "未移动" ) != std::string::npos );
+    CHECK( failed.find( "1 行勾选保留" ) != std::string::npos );
+
+    // The next drawn frame re-validates the checks and posts the "left the list"
+    // summary. That summary may queue behind the failure, never replace it in
+    // the frame the player first reads it.
+    ui2::aim::revalidate_checks( build_aim_snapshot( you ) );
+    CHECK( ui2::aim::status_text().find( "未移动" ) != std::string::npos );
+    CHECK( ui2::aim::checked_count() == 1 );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim batch counts a checked row that is not in the backpack",
            "[aim][ui][gear]" )
 {

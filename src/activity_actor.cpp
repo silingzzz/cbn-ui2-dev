@@ -1062,6 +1062,9 @@ void move_items_activity_actor::do_turn( player_activity &act, Character &who )
 
         if( !target ) {
             //TODO!: might not be appropriate to debugmsg just because something was destroyed/unloaded
+            // A lost target is a row the player asked to move and the activity
+            // cannot: count it with the other skips so the batch report names it.
+            ++skipped_items;
             debugmsg( "Lost target item of ACT_MOVE_ITEMS" );
             continue;
         }
@@ -1098,9 +1101,12 @@ void move_items_activity_actor::do_turn( player_activity &act, Character &who )
         // Nuke the current activity, leaving the backlog alone.
         act.set_to_null();
         if( skipped_items > 0 ) {
+            // The count also covers a target that was destroyed or unloaded
+            // before the activity reached it, so the reason must name that case
+            // too or the player is told the wrong thing about their own item.
             who.add_msg_if_player( m_info,
-                                   vgettext( "%d item not moved: liquid, or not yours.",
-                                             "%d items not moved: liquids, or not yours.",
+                                   vgettext( "%d item not moved: target gone, liquid, or not yours.",
+                                             "%d items not moved: targets gone, liquids, or not yours.",
                                              skipped_items ),
                                    skipped_items );
         }
