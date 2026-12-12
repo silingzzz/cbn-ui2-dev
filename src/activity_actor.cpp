@@ -1062,6 +1062,9 @@ void move_items_activity_actor::do_turn( player_activity &act, Character &who )
 
         if( !target ) {
             //TODO!: might not be appropriate to debugmsg just because something was destroyed/unloaded
+            // A lost target is a row the player asked to move and the activity
+            // cannot: count it with the other skips so the batch report names it.
+            ++skipped_items;
             debugmsg( "Lost target item of ACT_MOVE_ITEMS" );
             continue;
         }
