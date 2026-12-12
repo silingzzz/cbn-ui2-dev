@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   Merge a feature branch into the main worktree, build the test target, run the
@@ -17,7 +17,17 @@
   test executable is reported as a warning instead of stopping the preview.
   The preflight still STOPS in dry-run when cata_test-tiles/cataclysm-bn-tiles
   is running or its .exe cannot be opened exclusively (a real run would hit
-  LNK1104).
+  LNK1104), and when the MSVC build environment is missing.
+
+  Build steps run inside the MSVC developer environment. vcvars64.bat is probed
+  in this order: -VcVars, $env:CBN_VCVARS, $env:VSINSTALLDIR, vswhere, then the
+  usual BuildTools/Enterprise/Professional/Community roots of VS 2022 and 2019.
+  Before the merge, preflight-env proves `cl.exe` runs inside that environment
+  and logs the vcvars path plus the cl version. Each build then executes
+  `cmd /c ""<vcvars64.bat>" && cd /d <repo> && cmake --build ..."` in a child
+  process, so this PowerShell session never inherits PATH/INCLUDE/LIB. A missing
+  environment STOPS with NEXT "环境未就绪: ..." (environment not ready) and never
+  blames the source. -VcVars also lets a machine override the probe.
 
   The test log ends with `TEST_EXIT=<code>` and `TEST_SUMMARY=pass|fail` so
   tools/ci/self-check.ps1 can cross-check the exit code against the Catch2
@@ -81,6 +91,10 @@ param(
     [string]$BuildDir = "",
 
     [string]$Config = "Release",
+
+    # Optional explicit vcvars64.bat. Empty means auto-probe: $env:CBN_VCVARS,
+    # $env:VSINSTALLDIR, vswhere, then the common VS install roots.
+    [string]$VcVars = "",
 
     # Catch2 RNG seed for every test run. Fixed so a rerun reproduces the same
     # assertions. Must be non-zero: tests/test_main.cpp skips --rng-seed 0.
@@ -190,7 +204,9 @@ function Invoke-NativeLogged {
         [string]$Exe,
         [string[]]$ArgList,
         [string]$WorkingDir,
-        [string]$LogPath
+        [string]$LogPath,
+        # Log this instead of "> <exe> <args>" (used for the MSVC wrapper).
+        [string]$LogCommand = ""
     )
 
     $argText = ($ArgList | ForEach-Object {
@@ -202,7 +218,8 @@ function Invoke-NativeLogged {
     $outStream = $null
     $errStream = $null
     try {
-        Add-LogText $LogPath ("> $Exe $argText")
+        if ($LogCommand) { Add-LogText $LogPath ("> " + $LogCommand) }
+        else { Add-LogText $LogPath ("> $Exe $argText") }
 
         # Use the .NET process API instead of Start-Process -Wait: MSBuild leaves
         # node-reuse children behind, and -Wait can block on that process tree.
@@ -242,6 +259,164 @@ function Invoke-NativeLogged {
         if ($outStream) { $outStream.Dispose() }
         if ($errStream) { $errStream.Dispose() }
         Remove-Item -LiteralPath $tmpOut, $tmpErr -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Resolve-VsDevEnvironment {
+    # Find vcvars64.bat. Order: explicit (-VcVars), CBN_VCVARS, VSINSTALLDIR,
+    # vswhere, then the common VS install roots. The parameterised knobs exist so
+    # selftest.ps1 can exercise the "no Visual Studio here" path deterministically.
+    param(
+        [string]$Explicit = "",
+        [string]$VsInstallDir = $env:VSINSTALLDIR,
+        [string]$VswherePath = "",
+        [string[]]$ProbeRoots = @()
+    )
+
+    $relative = "VC\Auxiliary\Build\vcvars64.bat"
+    $tried = New-Object System.Collections.Generic.List[string]
+    $candidates = New-Object System.Collections.Generic.List[object]
+
+    # A path the caller named explicitly must exist: silently falling through to
+    # a different VS would run the build in an environment nobody asked for.
+    if ($Explicit) {
+        if (Test-Path -LiteralPath $Explicit -PathType Leaf) {
+            $tried.Add("explicit -VcVars: $Explicit (found)") | Out-Null
+            return [pscustomobject]@{
+                Found = $true; Path = $Explicit; Source = "explicit -VcVars"; Tried = $tried.ToArray()
+            }
+        }
+        $tried.Add("explicit -VcVars: $Explicit (missing)")
+        return [pscustomobject]@{
+            Found = $false; Path = $Explicit; Source = "explicit -VcVars"; Tried = $tried.ToArray()
+        }
+    }
+
+    if ($env:CBN_VCVARS) {
+        $candidates.Add([pscustomobject]@{ Path = [string]$env:CBN_VCVARS; Source = "env CBN_VCVARS" }) | Out-Null
+    }
+    if ($VsInstallDir) {
+        $candidates.Add([pscustomobject]@{ Path = (Join-Path $VsInstallDir $relative); Source = "env VSINSTALLDIR" }) | Out-Null
+    }
+
+    $vswhere = $VswherePath
+    if (-not $vswhere) {
+        $pf86 = ${env:ProgramFiles(x86)}
+        if (-not $pf86) { $pf86 = $env:ProgramFiles }
+        if ($pf86) { $vswhere = Join-Path $pf86 "Microsoft Visual Studio\Installer\vswhere.exe" }
+    }
+    if ($vswhere -and (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+        $tried.Add("vswhere: $vswhere (found)") | Out-Null
+        $install = @(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null)
+        if (-not $install -or -not $install[0]) {
+            $install = @(& $vswhere -latest -products * -property installationPath 2>$null)
+        }
+        foreach ($path in @($install | Where-Object { $_ -and (Test-Path -LiteralPath $_) })) {
+            $candidates.Add([pscustomobject]@{ Path = (Join-Path $path.Trim() $relative); Source = "vswhere" }) | Out-Null
+        }
+    }
+    elseif ($vswhere) {
+        $tried.Add("vswhere: $vswhere (missing)") | Out-Null
+    }
+    else {
+        $tried.Add("vswhere: no Program Files path to probe") | Out-Null
+    }
+
+    $roots = @($ProbeRoots | Where-Object { $_ })
+    if ($roots.Count -eq 0) {
+        $bases = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ }
+        $probed = foreach ($base in $bases) {
+            foreach ($year in @("2022", "2019")) {
+                foreach ($edition in @("BuildTools", "Enterprise", "Professional", "Community")) {
+                    Join-Path $base "Microsoft Visual Studio\$year\$edition"
+                }
+            }
+        }
+        $roots = @($probed)
+    }
+    foreach ($root in $roots) {
+        $candidates.Add([pscustomobject]@{ Path = (Join-Path $root $relative); Source = "common path $root" }) | Out-Null
+    }
+
+    foreach ($candidate in $candidates) {
+        $exists = Test-Path -LiteralPath $candidate.Path -PathType Leaf
+        $tried.Add(("{0}: {1} ({2})" -f $candidate.Source, $candidate.Path, $(if ($exists) { "found" } else { "missing" })))
+        if ($exists) {
+            return [pscustomobject]@{
+                Found = $true; Path = $candidate.Path; Source = $candidate.Source; Tried = $tried.ToArray()
+            }
+        }
+    }
+    return [pscustomobject]@{ Found = $false; Path = ""; Source = ""; Tried = $tried.ToArray() }
+}
+
+function Format-MsvcCommand {
+    # The copy-pasteable one-liner that the pipeline runs (and prints in dry-run).
+    param([string]$VcVarsPath, [string]$CommandLine, [string]$WorkingDir)
+    return ('cmd /c ""{0}" && cd /d "{1}" && {2}"' -f $VcVarsPath, $WorkingDir, $CommandLine)
+}
+
+function New-MsvcWrapperScript {
+    # Keep every quote inside cmd.exe: a thrown-away .cmd holds the `call`, the
+    # `cd` and the real command, so this PowerShell process never gets
+    # PATH/INCLUDE/LIB from vcvars.
+    param([string]$VcVarsPath, [string]$CommandLine, [string]$WorkingDir)
+
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ("cbn-msvc-" + [guid]::NewGuid().ToString("N") + ".cmd")
+    $lines = @(
+        "@echo off",
+        "call `"$VcVarsPath`"",
+        "if errorlevel 1 exit /b 9001",
+        "cd /d `"$WorkingDir`"",
+        "if errorlevel 1 exit /b 9002",
+        $CommandLine,
+        "exit /b %ERRORLEVEL%"
+    )
+    [System.IO.File]::WriteAllLines($path, $lines, [System.Text.Encoding]::Default)
+    return $path
+}
+
+function Invoke-InMsvcEnvironment {
+    # Run one command inside the developer environment; returns the child exit code.
+    param([string]$VcVarsPath, [string]$CommandLine, [string]$WorkingDir, [string]$LogPath)
+
+    $wrapper = New-MsvcWrapperScript -VcVarsPath $VcVarsPath -CommandLine $CommandLine -WorkingDir $WorkingDir
+    try {
+        $display = Format-MsvcCommand -VcVarsPath $VcVarsPath -CommandLine $CommandLine -WorkingDir $WorkingDir
+        return Invoke-NativeLogged -Exe "cmd" -ArgList @("/d", "/c", $wrapper) -WorkingDir $WorkingDir -LogPath $LogPath -LogCommand $display
+    }
+    finally {
+        Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-MsvcToolchain {
+    # Prove cl.exe is usable inside the wrapper and read its version. Missing
+    # toolset -> 9001; unreadable working dir -> 9002; no cl -> 9009.
+    param([string]$VcVarsPath, [string]$LogPath)
+
+    $code = Invoke-InMsvcEnvironment -VcVarsPath $VcVarsPath -CommandLine "cl" `
+        -WorkingDir ([System.IO.Path]::GetTempPath()) -LogPath $LogPath
+
+    $text = ""
+    if (Test-Path -LiteralPath $LogPath) { $text = Get-Content -LiteralPath $LogPath -Raw }
+    $version = ""
+    if ($text) {
+        # Localised cl banners still keep "(R) C/C++" and the dotted number.
+        $match = [regex]::Match($text, "C/C\+\+[^\r\n]*?(\d+\.\d+\.\d+(?:\.\d+)?)")
+        if ($match.Success) { $version = $match.Groups[1].Value }
+    }
+
+    $detail = ""
+    if ($code -eq 9001) { $detail = "（vcvars64.bat 自身失败：MSVC 工具集可能未安装）" }
+    elseif ($code -eq 9002) { $detail = "（工作目录不可进入）" }
+    elseif ($code -eq 9009 -or -not $version) { $detail = ("（cl.exe 没有运行，exit {0}）" -f $code) }
+
+    return [pscustomobject]@{
+        Ok      = ($code -eq 0 -and [bool]$version)
+        Code    = $code
+        Version = $version
+        Detail  = $detail
     }
 }
 
@@ -521,6 +696,16 @@ function Get-BuildFailureAdvice {
     $text = ""
     if (Test-Path -LiteralPath $LogPath) { $text = Get-Content -LiteralPath $LogPath -Raw }
 
+    # A reconfigure that cannot see cl.exe is an environment failure. Saying
+    # "fix the source" here is the misleading NEXT this branch removes.
+    $envPattern = "No CMAKE_C_COMPILER could be found|No CMAKE_CXX_COMPILER could be found|could not find any instance of Visual Studio|No CMAKE_CXX_COMPILER set"
+    if ($text -match $envPattern) {
+        $evidence = ([regex]::Matches($text, "(?m)^.*(" + $envPattern + ").*$") | Select-Object -First 1).Value.Trim()
+        return @{
+            Why  = ("`n  cause: the build ran without the MSVC environment (cmake could not find the compiler)`n  evidence: {0}" -f $evidence)
+            Next = ("环境未就绪：cmake 找不到 C/C++ 编译器，这不是源码错误。确认 vcvars64.bat 存在且在其中能运行 cl.exe（工具本身已在 preflight-env 预检），删除 build 目录里旧的 CMakeCache.txt 后重跑；完整日志：{0}" -f $LogPath)
+        }
+    }
     $lockPattern = "LNK1104|cannot open file|linking file.*(denied|locked)|being used by another process|MSB3021|MSB3027|Access is denied|Permission denied"
     if ($text -match $lockPattern) {
         $evidence = ([regex]::Matches($text, "(?m)^.*(" + $lockPattern + ").*$") | Select-Object -First 1).Value.Trim()
@@ -698,6 +883,34 @@ else {
 
 Write-Host "PASS preflight (main repo clean; divergence policy satisfied)"
 
+# 1d. the build needs the MSVC developer environment. Resolve vcvars64.bat and
+#     prove cl.exe runs BEFORE the merge, so a machine problem never turns into
+#     a merge followed by a misleading "fix the source" build failure.
+$msvc = Resolve-VsDevEnvironment -Explicit $VcVars
+Add-LogText $preLog ("msvc_probe_source={0}" -f $msvc.Source)
+foreach ($line in $msvc.Tried) { Add-LogText $preLog ("msvc_probe: " + $line) }
+if (-not $msvc.Found) {
+    $probeText = @($msvc.Tried | ForEach-Object { "  " + $_ }) -join "`n"
+    Stop-Pipeline -Step "preflight-env" `
+        -Why ("环境未就绪：未找到 VS 构建环境（vcvars64.bat）`n  探测记录：`n" + $probeText) `
+        -Next ("环境未就绪：安装 Visual Studio 2022 Build Tools 的「MSVC v143 - VS 2022 C++ x64/x86 生成工具」，或显式传 -VcVars <vcvars64.bat 完整路径>（也可设 CBN_VCVARS）。探测顺序：-VcVars → CBN_VCVARS → VSINSTALLDIR → vswhere → 常见安装路径（2022/2019 的 BuildTools/Enterprise/Professional/Community）。这是环境问题，不是源码问题。") `
+        -LogPath $preLog
+}
+$vcVarsPath = $msvc.Path
+Add-LogText $preLog ("msvc_vcvars={0}" -f $vcVarsPath)
+
+$envLog = New-StepLog -Step "msvc-env" -Commit $head
+Add-LogText $envLog ("vcvars={0}`nsource={1}" -f $vcVarsPath, $msvc.Source)
+$toolchain = Test-MsvcToolchain -VcVarsPath $vcVarsPath -LogPath $envLog
+if (-not $toolchain.Ok) {
+    Stop-Pipeline -Step "preflight-env" `
+        -Why ("环境未就绪：找到 vcvars64.bat（{0}）但 cl.exe 不可用{1}" -f $vcVarsPath, $toolchain.Detail) `
+        -Next ("环境未就绪：在 `"Developer Command Prompt for VS 2022`" 里执行 `"`{0}`" && cl`" 复现；若报 MSVC 工具集缺失，用 Visual Studio Installer 修复「MSVC v143」组件后重跑。这是环境问题，不是源码问题。" -f $vcVarsPath) `
+        -LogPath $envLog
+}
+Add-LogText $envLog ("cl_version={0}" -f $toolchain.Version)
+Write-Host ("PASS preflight-env (vcvars64.bat: {0}; cl {1}; source: {2})" -f $vcVarsPath, $toolchain.Version, $msvc.Source)
+
 # ---------------------------------------------------------------------------
 # 2. merge (skipped in dry-run)
 # ---------------------------------------------------------------------------
@@ -743,18 +956,24 @@ $dryRunWarnings = 0
 foreach ($target in $targets) {
     $buildLog = New-StepLog -Step ("build-" + $target) -Commit $head
     $buildArgs = @("--build", $BuildDir, "--config", $Config, "--target", $target, "--parallel")
+    $buildArgText = ($buildArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_ + '"' } else { $_ } }) -join " "
+    $buildCommand = "cmake " + $buildArgText
+    $wrappedBuild = Format-MsvcCommand -VcVarsPath $vcVarsPath -CommandLine $buildCommand -WorkingDir $MainRepo
     if ($DryRun) {
         if (-not (Test-Path -LiteralPath $BuildDir)) {
             $dryRunWarnings++
             Write-Host ("DRY-RUN build {0}: WARN build directory missing ({1}); a real run would stop here" -f $target, $BuildDir) -ForegroundColor Yellow
-            Add-LogText $buildLog ("dry_run=1`nwarn=build directory missing`nwould_run=cmake {0}" -f ($buildArgs -join " "))
+            Add-LogText $buildLog ("dry_run=1`nwarn=build directory missing`nvcvars={0}`nwould_run={1}" -f $vcVarsPath, $wrappedBuild)
+            Write-Host ("DRY-RUN build {0}: would run {1}" -f $target, $wrappedBuild)
             continue
         }
-        Add-LogText $buildLog ("dry_run=1`nwould_run=cmake {0}" -f ($buildArgs -join " "))
-        Write-Host ("DRY-RUN build {0}: would run cmake {1}" -f $target, ($buildArgs -join " "))
+        Add-LogText $buildLog ("dry_run=1`nvcvars={0}`nwould_run={1}" -f $vcVarsPath, $wrappedBuild)
+        Write-Host ("DRY-RUN build {0}: would run {1}" -f $target, $wrappedBuild)
         continue
     }
-    $code = Invoke-NativeLogged -Exe "cmake" -ArgList $buildArgs -WorkingDir $MainRepo -LogPath $buildLog
+    Add-LogText $buildLog ("vcvars={0}" -f $vcVarsPath)
+    Add-LogText $buildLog ("build={0}" -f $buildCommand)
+    $code = Invoke-InMsvcEnvironment -VcVarsPath $vcVarsPath -CommandLine $buildCommand -WorkingDir $MainRepo -LogPath $buildLog
     if ($code -ne 0) {
         $advice = Get-BuildFailureAdvice -LogPath $buildLog
         Stop-Pipeline -Step ("build " + $target) -Why ("cmake build failed with exit code {0}{1}" -f $code, $advice.Why) `
