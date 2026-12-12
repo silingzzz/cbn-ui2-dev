@@ -1,6 +1,8 @@
 #include "../src/map/map.h"
 #include "avatar.h"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2_pickup.h"
+#include "cata_imgui_ui2_shell.h"
 #include "catch/catch.hpp"
 #include "calendar.h"
 #include "drop_token.h"
@@ -96,18 +98,46 @@ auto make_state( std::vector<std::list<item_stack::iterator>> rows, int rows_per
 
 auto add_parent_with_children( pickup_panel_testing_stack &stack ) -> void
 {
-    auto parent_iter = stack.insert_with_return( item::spawn( "backpack" ) );
-    auto first_child = stack.insert_with_return( item::spawn( "jeans" ) );
-    auto second_child = stack.insert_with_return( item::spawn( "longshirt" ) );
+    stack.insert_with_return( item::spawn( "backpack" ) );
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    // Inserting into a location_vector reallocates the item pointer buffer behind
+    // every iterator it handed out before, so capture them only once it is full.
+    const auto iters = iterators_of( stack );
 
     drop_token_provider &provider = drop_token::get_provider();
     const item_drop_token parent_token = provider.make_next( calendar::turn );
-    *( *parent_iter )->drop_token = parent_token;
-    for( const item_stack::iterator &child : { first_child, second_child } ) {
+    *( *iters[0] )->drop_token = parent_token;
+    for( const item_stack::iterator &child : { iters[1], iters[2] } ) {
         *( *child )->drop_token = provider.make_next( calendar::turn );
         ( *child )->drop_token->parent_number = parent_token.drop_number;
     }
 }
+
+/// Restores the ImGui overlay and the shell after a case that brings them up
+/// headless, so the next case starts from the same closed state. Every piece of
+/// global state the case can touch is saved and put back, including the shell
+/// bar the standalone open hides and the panel session a case may leave open;
+/// the destructor runs on REQUIRE failures too, so a red case cannot leak it.
+struct imgui_overlay_scope {
+    imgui_overlay_scope()
+        : was_open( cata_imgui::is_open() )
+        , was_shell_bar_visible( ui2::shell::is_shell_bar_visible() ) {}
+    ~imgui_overlay_scope() {
+        ui2::shell::close_all();
+        ui2::shell::set_shell_bar_visible( was_shell_bar_visible );
+        // The panel rows hold item_stack iterators into the case's stack; that
+        // stack dies with the case, so the session must not outlive it.
+        ui2::pickup_panel::reset_session();
+        if( cata_imgui::is_open() != was_open ) {
+            cata_imgui::toggle();
+        }
+    }
+    imgui_overlay_scope( const imgui_overlay_scope & ) = delete;
+    auto operator=( const imgui_overlay_scope & ) -> imgui_overlay_scope & = delete;
+    bool was_open;
+    bool was_shell_bar_visible;
+};
 
 } // namespace
 
@@ -431,4 +461,80 @@ TEST_CASE( "pickup panel resolves all 18 registered actions and any-input fallba
     CHECK( resolve( '`' ) == "ANY_INPUT" );
     // The letter pool is still the legacy 54-character set.
     CHECK( pickup::all_hotkey_chars() == std::string( legacy_pickup_chars ) );
+}
+
+TEST_CASE( "pickup panel builds its state without an ImGui context",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    ui2::pickup_panel::reset_session();
+    const imgui_overlay_scope overlay;
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+
+    // The test binary never creates an ImGui context, so this is exactly the
+    // fresh-session state: the gate reports unavailable.
+    REQUIRE_FALSE( cata_imgui::initialized() );
+    CHECK_FALSE( ui2::pickup_panel::available() );
+    CHECK_FALSE( pickup::uses_imgui_panel() );
+
+    // open() only builds the state; it never raises the overlay on its own, so
+    // there is no second judgment that could disagree with the caller.
+    REQUIRE( ui2::pickup_panel::open( { .rows = rows, .rows_per_page = 10 } ) );
+    CHECK( ui2::pickup_panel::is_open() );
+    CHECK( cata_imgui::is_open() == overlay.was_open );
+    CHECK( ui2::shell::is_shell_bar_visible() == overlay.was_shell_bar_visible );
+}
+
+TEST_CASE( "pickup keeps the legacy window when the overlay is unavailable",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    ui2::pickup_panel::reset_session();
+    const imgui_overlay_scope overlay;
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+
+    REQUIRE_FALSE( ui2::pickup_panel::available() );
+    REQUIRE_FALSE( pickup::uses_imgui_panel() );
+
+    // The production call with the gate answer the caller really computed.
+    // false is the legacy branch: the caller falls through to the window, and
+    // the panel must not have swallowed the screen on the way there.
+    CHECK_FALSE( pickup::try_open_imgui_panel( {
+        .rows = rows,
+        .source = pickup::pickup_source::ground,
+        .panel_available = false,
+    } ) );
+    CHECK_FALSE( ui2::pickup_panel::is_open() );
+    CHECK( ui2::pickup_panel::active_state() == nullptr );
+    CHECK( cata_imgui::is_open() == overlay.was_open );
+}
+
+TEST_CASE( "pickup hands the screen to the panel when the gate reports available",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    ui2::pickup_panel::reset_session();
+    const imgui_overlay_scope overlay;
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+
+    // The test stands in for a live overlay: it tells the branch chooser that
+    // the gate passed. Production always passes uses_imgui_panel(), never a
+    // constant. Taking the panel must also raise the overlay, or the pickup
+    // screen would vanish; open_standalone hides the shell bar while it does.
+    REQUIRE_FALSE( cata_imgui::initialized() );
+    REQUIRE( pickup::try_open_imgui_panel( {
+        .rows = rows,
+        .source = pickup::pickup_source::ground,
+        .panel_available = true,
+    } ) );
+    CHECK( ui2::pickup_panel::is_open() );
+    CHECK( ui2::pickup_panel::active_state() != nullptr );
+    CHECK( cata_imgui::is_open() );
+    CHECK_FALSE( ui2::shell::is_shell_bar_visible() );
 }

@@ -4,6 +4,7 @@
 
 #if defined( TILES )
 #include "cata_imgui_ui2_pickup.h"
+#include "cata_imgui_ui2_shell.h"
 #endif
 
 #include "activity_actor.h"
@@ -122,6 +123,27 @@ auto pickup::uses_imgui_panel() -> bool
     return false;
 #endif
 }
+
+#if defined( TILES )
+auto pickup::try_open_imgui_panel( const imgui_panel_request &request ) -> bool
+{
+    if( !request.panel_available ) {
+        return false;
+    }
+    // The gate passed, so the overlay is the pickup screen now. Raising it here
+    // keeps the decision and its effect together; open() only builds state.
+    ui2::shell::open_standalone( ui2::shell::panel::pickup );
+    const auto items_h = std::min( 25, TERMY / 2 );
+    const auto border_rows = 3;
+    const auto max_rows = TERMY - ( items_h + border_rows );
+    return ui2::pickup_panel::open( {
+        .rows = request.rows,
+        .source = request.source,
+        .rows_per_page = clamp<int>( static_cast<int>( request.rows.size() ), 9, max_rows ),
+        .starting_pos = request.starting_pos,
+    } );
+}
+#endif
 
 static bool select_autopickup_items( const std::vector<std::list<item_stack::iterator>> &here,
                                      pickup::pickup_menu_model &menu )
@@ -668,20 +690,14 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
 #if defined( TILES )
         // UI 2.0 reskin: the same model and the same action set, drawn by ImGui.
         // The legacy window below stays as the fallback when the overlay is off.
-        if( ui2::pickup_panel::available() ) {
-            const auto itemsH = std::min( 25, TERMY / 2 );
-            const auto pickupBorderRows = 3;
-            const auto maxmaxitems = TERMY - ( itemsH + pickupBorderRows );
-            const auto maxitems = clamp<int>( stacked_here.size(), 9, maxmaxitems );
-            auto options = ui2::pickup_panel::open_options{
+        // The gate is read once, here, and handed to the only branch chooser.
+        if( pickup::try_open_imgui_panel( {
                 .rows = stacked_here,
                 .source = source,
-                .rows_per_page = maxitems,
                 .starting_pos = starting_pos,
-            };
-            if( ui2::pickup_panel::open( std::move( options ) ) ) {
-                return;
-            }
+                .panel_available = pickup::uses_imgui_panel(),
+            } ) ) {
+            return;
         }
 #endif
     }

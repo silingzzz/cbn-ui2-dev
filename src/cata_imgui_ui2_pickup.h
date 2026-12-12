@@ -60,12 +60,13 @@ struct panel_state {
     std::optional<tripoint_bub_ms> starting_pos;
 };
 
-/// True when the ImGui overlay is initialized and can host the panel.
+/// True when the ImGui overlay is initialized and can host the panel. The only
+/// gate read in the pickup flow; `pickup::uses_imgui_panel()` forwards it.
 auto available() -> bool;
 
-/// Take over the pickup screen. Returns false when the overlay is unavailable,
-/// in which case the caller keeps the legacy window. Always succeeds when the
-/// overlay exists. Safe to call when the overlay is already open.
+/// Build the panel state on `options` and mark it open. This is pure state: it
+/// never raises or closes the overlay. The caller decides whether the overlay
+/// can host the panel (pickup::try_open_imgui_panel) before calling this.
 auto open( open_options options ) -> bool;
 
 auto is_open() -> bool;
