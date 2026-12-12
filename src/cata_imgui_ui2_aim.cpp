@@ -2149,18 +2149,24 @@ auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool
            !context.text_input_wanted && !context.control_down;
 }
 
-auto apply_row_hotkey( row_hotkey hotkey ) -> bool
+namespace
+{
+
+/// Run one direct row hotkey against the row at `index` in `snap`. `draw()`
+/// dispatches the focused row by its index (the ImGui navigation identity),
+/// while the public apply_row_hotkey() keeps the selected-row behaviour the
+/// direct keys use. Both share this one implementation.
+auto apply_row_hotkey_at( const aim_snapshot &snap, int index, row_hotkey hotkey ) -> bool
 {
     g_last_hotkey = aim_hotkey_event{ .hotkey = hotkey };
     if( hotkey == row_hotkey::none ) {
         return false;
     }
-    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
-    if( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ) {
+    if( index < 0 || index >= static_cast<int>( snap.rows.size() ) ) {
         return false;
     }
     avatar &you = get_avatar();
-    const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+    const aim_row &row = snap.rows[static_cast<std::size_t>( index )];
     g_last_hotkey.row_key = row_key( row );
     const aim_row_resolution resolution = resolve_aim_row( you, row );
     if( resolution.status != aim_row_resolve_status::ok ) {
@@ -2187,6 +2193,13 @@ auto apply_row_hotkey( row_hotkey hotkey ) -> bool
     }
     g_last_hotkey.accepted = queue_row_action( row, row_action_for_hotkey( hotkey ) );
     return g_last_hotkey.accepted;
+}
+
+} // namespace
+
+auto apply_row_hotkey( row_hotkey hotkey ) -> bool
+{
+    return apply_row_hotkey_at( build_aim_snapshot( get_avatar() ), g_selected, hotkey );
 }
 
 auto hotkey_hint( const aim_snapshot &snap ) -> std::string
@@ -2554,6 +2567,16 @@ void draw()
     // through the row hotkey path. The hotkey loop below must not run the same
     // use again on the Enter frame.
     bool row_nav_use_fired = false;
+    // The row the ImGui navigation focus is on this frame. Enter/Space dispatch
+    // uses this index (the ring's row), never g_selected, so Tab can move the
+    // ring without also moving the action to the stale selection.
+    int row_nav_focused_index = -1;
+    // Ctrl+Enter is the panel's move shortcut and Ctrl+A selects all. Neither
+    // may also activate a row/checkbox/button under the keyboard focus, so the
+    // manual key polling below ignores every command-chord modifier. Shift is
+    // not excluded: no panel command binds Shift+Enter/Space and the native
+    // ImGui activation does not treat Shift as a chord either.
+    const bool command_modifier_down = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt;
 
     // One click source for the panel's buttons. ImGui still draws and hit-tests
     // the button, so hover, disabled state and the reason tooltip are unchanged;
@@ -2597,7 +2620,7 @@ void draw()
             ImGui::SetNavCursorVisible( true );
             strip_button_focused = true;
         }
-        const bool nav_fire = enabled && nav_focused &&
+        const bool nav_fire = enabled && nav_focused && !command_modifier_down &&
                               ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
@@ -2640,7 +2663,7 @@ void draw()
             ImGui::SetNavCursorVisible( true );
             strip_button_focused = true;
         }
-        const bool nav_fire = enabled && nav_focused &&
+        const bool nav_fire = enabled && nav_focused && !command_modifier_down &&
                               ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
@@ -2893,12 +2916,16 @@ void draw()
                     // its nav cursor is visible. A checkbox the player focused
                     // by mouse still owns those keys, so accept them here too;
                     // when ImGui already activated the item the same press is
-                    // not repeated.
-                    const bool checkbox_key = checkbox_focused &&
-                                              ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                    // not repeated. ImGui's own activation ignores Ctrl/Alt, so
+                    // a command chord (Ctrl+Enter = move) must suppress that
+                    // press too or the check would toggle before the move.
+                    const bool enter_or_space = ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
-                                                ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
-                    if( checkbox_pressed || checkbox_key ) {
+                                                ImGui::IsKeyPressed( ImGuiKey_Space, false );
+                    const bool command_chord_key = enter_or_space && command_modifier_down;
+                    const bool checkbox_key = checkbox_focused && enter_or_space &&
+                                              !command_modifier_down;
+                    if( !command_chord_key && ( checkbox_pressed || checkbox_key ) ) {
                         const bool now_checked = toggle_checked( snap, idx );
                         if( now_checked ) {
                             select_row_at( idx, aim_select_origin::mouse );
@@ -2952,6 +2979,7 @@ void draw()
                 const bool row_hovered = ImGui::IsItemHovered();
                 if( ImGui::IsItemFocused() ) {
                     row_nav_focused = true;
+                    row_nav_focused_index = static_cast<int>( idx );
                     // Same single focus state as the checkbox: keep the ring on
                     // the row that actually owns Enter/Space.
                     ImGui::SetNavCursorVisible( true );
@@ -2960,9 +2988,13 @@ void draw()
                     // it. Route that activation through the row hotkey path (the
                     // same path the fallback below uses) instead of a new action,
                     // and accept the keys even when a mouse click hid the cursor.
-                    const bool row_use_key = ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
-                                             ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
-                                             ImGui::IsKeyPressed( ImGuiKey_Space, false );
+                    // A command chord (Ctrl+Enter = move, Ctrl+A = select all) is
+                    // never a row activation.
+                    const bool row_use_key =
+                        !command_modifier_down &&
+                        ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                          ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
+                          ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
                     if( row_use_key && ( row_activated || row_nav_focused ) ) {
                         row_nav_use_fired = true;
                     }
@@ -3346,10 +3378,15 @@ void draw()
     ImGui::EndChild();
 
     // A focused row's Selectable activation (Enter/Space) was the dropped return
-    // value this panel's row "use" used to lose. It runs through the same row
-    // hotkey path as the fallback below, once the list layout is finished.
-    if( row_nav_use_fired ) {
-        apply_row_hotkey( row_hotkey::use );
+    // value this panel's row "use" used to lose. The row acted on is the one the
+    // focus ring is on, not g_selected: Tab can move the ring away from the
+    // selection, and the action must follow the ring. The selection is synced to
+    // that row as a derived cache, then the same hotkey path runs.
+    if( row_nav_use_fired && row_nav_focused_index >= 0 ) {
+        if( g_selected != row_nav_focused_index ) {
+            select_row( snap, row_nav_focused_index );
+        }
+        apply_row_hotkey_at( snap, row_nav_focused_index, row_hotkey::use );
     }
 
     ImGui::SameLine();
