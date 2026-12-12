@@ -2827,17 +2827,17 @@ TEST_CASE( "aim whole-item consumption with a colliding row clears instead of re
     REQUIRE( after.rows.size() == 1 );
     CHECK( after.rows.front().identity.fingerprint == collider_identity );
 
-    // The panel reports `use`/`eat` as an in-place change (it cannot know the
-    // whole instance vanished), so the anchor must fall back to the collision
-    // criterion of the removed path: the remaining row still carries the
-    // recorded shape, but the candidate count went from two to one, so it may be
-    // the collider and must not adopt the selection.
+    // The panel reports `use`/`eat` as an in-place change and, because the
+    // instance is no longer carried, sends no post-action fingerprint. That
+    // proves the whole instance left the list, so the row is gone: the remaining
+    // collider shares the reduced shape but not the leftovers' full identities,
+    // and a gone decision can never adopt it.
     const aim_anchor_result anchored =
         aim_anchor_selection( you, after,
                               { .selection = selection,
                                 .mutations = { { .identity = selection.member_identities.front(),
                                                  .change = aim_member_change::changed } } } );
-    CHECK( anchored.status == aim_anchor_status::ambiguous );
+    CHECK( anchored.status == aim_anchor_status::gone );
     CHECK( anchored.row == -1 );
 
     // The panel ran the same anchor while applying the action.
@@ -3121,8 +3121,12 @@ TEST_CASE( "aim batch does not adopt a colliding stack", "[aim][ui][gear]" )
     CHECK( aim_row_key( after.rows[static_cast<std::size_t>( collider_idx )] ) == checked_key );
 
     ui2::aim::revalidate_checks( after );
-    CHECK( ui2::aim::checked_count() == 0 );
-    CHECK( ui2::aim::status_text().find( "冲突" ) != std::string::npos );
+    // Policy: the check is never cancelled because its identity stopped being
+    // unique - that would silently shrink a batch the player already composed.
+    // It stays; the batch planner is what skips it, out loud.
+    CHECK( ui2::aim::checked_count() == 1 );
+    CHECK( ui2::aim::status_text().find( "已取消" ) == std::string::npos );
+    CHECK( ui2::aim::status_text().find( "指纹冲突" ) == std::string::npos );
     ui2::aim::reset_session();
 }
 
@@ -3342,6 +3346,113 @@ TEST_CASE( "aim batch keeps the check when a use rewrites the item's type",
     // no longer part of its record.
     ui2::aim::revalidate_checks( after );
     CHECK( ui2::aim::checked_count() == 2 );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch keeps both checks when eating one charge shrinks the stack",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+
+    // Same in-place rewrite as a drink: eating one charge rewrites the stack
+    // (3 -> 2) and restack may move it, but it is still the same checked row.
+    auto bread_item = item::spawn( "bread" );
+    bread_item->charges = 3;
+    item *bread = &you.i_add( std::move( bread_item ) );
+    item *knife = add_tagged_item( you, "pockknife", "stable" );
+    REQUIRE( bread != nullptr );
+    REQUIRE( knife != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int bread_index = present_row_index( you, snap, bread );
+    const int knife_index = present_row_index( you, snap, knife );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, bread_index ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, knife_index ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+
+    const std::optional<aim_row> bread_row = row_for_pointer( you, snap, bread );
+    REQUIRE( bread_row );
+    REQUIRE( ui2::aim::queue_row_action( *bread_row, ui2::aim::row_action::eat ) );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    REQUIRE( bread->charges == 2 );
+
+    const aim_snapshot after = build_aim_snapshot( you );
+    const std::optional<aim_row> after_bread = row_for_pointer( you, after, bread );
+    REQUIRE( after_bread );
+    CHECK( after_bread->count == 2 );
+
+    // Both checks survive: the acted stack followed its new charge count, and a
+    // shrinking stack is not an identity change of the row.
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::status_text().find( "已取消" ) == std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch keeps a check whose identity is not unique", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    // Two rows the fingerprint cannot tell apart: same type, birthday, damage and
+    // charge count. Only `burnt` keeps the game from merging them, and it is not
+    // in the fingerprint, so no action may guess which instance a row means.
+    auto first_item = item::spawn( "bread" );
+    first_item->charges = 1;
+    item *first = &you.i_add( std::move( first_item ) );
+    auto second_item = item::spawn( "bread" );
+    second_item->charges = 1;
+    second_item->burnt = 1;
+    item *second = &you.i_add( std::move( second_item ) );
+    REQUIRE( first != nullptr );
+    REQUIRE( second != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    // The rows cannot be found through the pointer (`aim_row_item` refuses the
+    // ambiguity on purpose), so name them by their inventory slot instead.
+    const auto stack_slot = [&you]( const item *target ) {
+        const location_inventory &inv = you.get_inv();
+        for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
+            const std::vector<item *> &stack = inv.const_stack( i );
+            if( std::ranges::find( stack, target ) != stack.end() ) {
+                return i;
+            }
+        }
+        return -1;
+    };
+    const auto row_for_slot = [&snap]( int slot ) -> const aim_row * {
+        const auto found = std::ranges::find_if( snap.rows, [slot]( const aim_row &row ) {
+            return row.source == aim_row_source::backpack && row.stack_index == slot;
+        } );
+        return found == snap.rows.end() ? nullptr : &*found;
+    };
+    const int first_slot = stack_slot( first );
+    const int second_slot = stack_slot( second );
+    REQUIRE( first_slot >= 0 );
+    REQUIRE( second_slot >= 0 );
+    REQUIRE( first_slot != second_slot );
+    const aim_row *first_row = row_for_slot( first_slot );
+    const aim_row *second_row = row_for_slot( second_slot );
+    REQUIRE( first_row != nullptr );
+    REQUIRE( second_row != nullptr );
+    REQUIRE( first_row->identity.fingerprint == second_row->identity.fingerprint );
+    REQUIRE( first_row->selection_fingerprint == second_row->selection_fingerprint );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, static_cast<int>( first_row - snap.rows.data() ) ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, static_cast<int>( second_row - snap.rows.data() ) ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+
+    // The per-frame pass keeps both records: not being able to tell the rows
+    // apart is not a reason to cancel what the player checked.
+    ui2::aim::revalidate_checks( snap );
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::status_text().find( "已取消" ) == std::string::npos );
     ui2::aim::reset_session();
 }
 
@@ -3841,9 +3952,9 @@ TEST_CASE( "aim second action inside one hold window keeps both batch notices",
 
     // Policy: the summaries queue and each gets its own hold window, oldest
     // first, so the second action cannot silently swallow the first one's
-    // report. The first action's line is the identity-conflict summary (the
-    // checked stack vanished, changing its candidate count); the second action
-    // drops two checks and reports the batch line.
+    // report. The first action ate a checked stack whole, so that one check is
+    // gone (it left the list); the second action drops the two checks the test
+    // removed by hand. Both summaries must reach the footer.
     aim_imgui_test_context imgui;
     REQUIRE( imgui.valid() );
     ui2::aim::set_open( true );
@@ -3857,7 +3968,7 @@ TEST_CASE( "aim second action inside one hold window keeps both batch notices",
         }
     }
     const auto first_notice = std::ranges::find_if( seen, []( const std::string &text ) {
-        return text.find( "同型物品指纹冲突" ) != std::string::npos;
+        return text.find( "1 行物品已离开列表" ) != std::string::npos;
     } );
     const auto second_notice = std::ranges::find_if( seen, []( const std::string &text ) {
         return text.find( "批量勾选：2 行" ) != std::string::npos;
