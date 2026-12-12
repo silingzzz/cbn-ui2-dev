@@ -260,6 +260,10 @@ bool g_open_drop_confirm = false;
 // footer must then fall back to the selection instead of keeping the prompt.
 bool g_drop_confirm_shown = false;
 bool g_open_container_popup = false;
+// Row whose container picker is open, recorded when the picker is requested so
+// the target does not depend on g_selected (the ring and the selection can be
+// different rows). The picker resolves and commits through this key.
+std::string g_container_row_key;
 // Highlighted destination in the container picker: an index into the rows that
 // can actually accept the item, so a disabled destination never receives the
 // highlight. Kept here (instead of relying on ImGui navigation) because the
@@ -1729,6 +1733,7 @@ void reset_session()
     g_open_drop_confirm = false;
     g_drop_confirm_shown = false;
     g_open_container_popup = false;
+    g_container_row_key.clear();
     g_container_cursor = -1;
     g_container_picker_visible = false;
     g_scroll_to_selected = false;
@@ -2146,21 +2151,27 @@ auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool
     // is the single guard the hotkey loop consults.
     return context.panel_open && context.window_focused && !context.popup_open &&
            context.row_selected && !context.any_item_active &&
-           !context.text_input_wanted && !context.control_down;
+           !context.text_input_wanted && !context.control_down && !context.alt_down;
 }
 
-auto apply_row_hotkey( row_hotkey hotkey ) -> bool
+namespace
+{
+
+/// Run one direct row hotkey against the row at `index` in `snap`. `draw()`
+/// dispatches the focused row by its index (the ImGui navigation identity),
+/// while the public apply_row_hotkey() keeps the selected-row behaviour the
+/// direct keys use. Both share this one implementation.
+auto apply_row_hotkey_at( const aim_snapshot &snap, int index, row_hotkey hotkey ) -> bool
 {
     g_last_hotkey = aim_hotkey_event{ .hotkey = hotkey };
     if( hotkey == row_hotkey::none ) {
         return false;
     }
-    const aim_snapshot snap = build_aim_snapshot( get_avatar() );
-    if( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ) {
+    if( index < 0 || index >= static_cast<int>( snap.rows.size() ) ) {
         return false;
     }
     avatar &you = get_avatar();
-    const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
+    const aim_row &row = snap.rows[static_cast<std::size_t>( index )];
     g_last_hotkey.row_key = row_key( row );
     const aim_row_resolution resolution = resolve_aim_row( you, row );
     if( resolution.status != aim_row_resolve_status::ok ) {
@@ -2176,6 +2187,7 @@ auto apply_row_hotkey( row_hotkey hotkey ) -> bool
         return false;
     }
     if( hotkey == row_hotkey::container ) {
+        g_container_row_key = row_key( row );
         g_open_container_popup = true;
         g_last_hotkey.accepted = true;
         return true;
@@ -2187,6 +2199,13 @@ auto apply_row_hotkey( row_hotkey hotkey ) -> bool
     }
     g_last_hotkey.accepted = queue_row_action( row, row_action_for_hotkey( hotkey ) );
     return g_last_hotkey.accepted;
+}
+
+} // namespace
+
+auto apply_row_hotkey( row_hotkey hotkey ) -> bool
+{
+    return apply_row_hotkey_at( build_aim_snapshot( get_avatar() ), g_selected, hotkey );
 }
 
 auto hotkey_hint( const aim_snapshot &snap ) -> std::string
@@ -2305,9 +2324,10 @@ void draw()
     // The checked batch uses the same identity rule. Restack shifts a checked
     // stack's slot; a vanished or ambiguous row drops only its own check.
     revalidate_checks( snap );
-    if( !g_drop_confirm_key.empty() &&
-        ( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ||
-          row_key( snap.rows[static_cast<std::size_t>( g_selected )] ) != g_drop_confirm_key ) ) {
+    // The drop confirmation is validated through the row key recorded by the
+    // request, not through g_selected: the ring and the selection may be
+    // different rows, and the modal must keep the row the player pressed D on.
+    if( !g_drop_confirm_key.empty() && find_row_index( snap, g_drop_confirm_key ) < 0 ) {
         g_drop_confirm_key.clear();
     }
 
@@ -2507,6 +2527,10 @@ void draw()
     // next overlay frame runs: a synthetic key that is released between two
     // 30 Hz frames would otherwise be invisible to IsKeyPressed().
     const aim_nav_request nav = take_nav_request();
+    // Row the queued arrows move the ring to this frame. It is applied right
+    // after the list child opens, before any row is submitted, so the ring and
+    // the selection move together and Enter later in the frame sees the new row.
+    int nav_focus_row = -1;
     // Where the arrows belong this frame: the container picker's own cursor when
     // it is up, the item list otherwise, nowhere while another popup (the drop
     // confirmation) owns them.
@@ -2534,6 +2558,7 @@ void draw()
         }
         if( next >= 0 ) {
             select_row_at( visible[static_cast<std::size_t>( next )], aim_select_origin::keyboard );
+            nav_focus_row = static_cast<int>( visible[static_cast<std::size_t>( next )] );
             g_scroll_to_selected = true;
             char note[160];
             std::snprintf( note, sizeof( note ),
@@ -2550,6 +2575,26 @@ void draw()
     // default "use".
     bool strip_button_focused = false;
     bool row_nav_focused = false;
+    // The focused row's Selectable activation for this frame, already routed
+    // through the row hotkey path. The hotkey loop below must not run the same
+    // use again on the Enter frame.
+    bool row_nav_use_fired = false;
+    // The row the ImGui navigation focus is on this frame. Enter/Space dispatch
+    // uses this index (the ring's row), never g_selected, so Tab can move the
+    // ring without also moving the action to the stale selection.
+    int focused_row_index = -1;
+    // Ctrl+Enter is the panel's move shortcut and Ctrl+A selects all; Alt+Enter
+    // belongs to the game/OS. A focused item must not also activate on those
+    // chords, so the manual Enter polling below ignores both modifiers. Space is
+    // not a chord key here: Ctrl+Space (or Alt+Space) still behaves like plain
+    // Space, so the checkbox keeps a working key instead of going dead. Shift is
+    // not excluded either: no panel command binds Shift+Enter/Space and ImGui's
+    // native activation does not treat Shift as a chord.
+    const bool command_modifier_down = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt;
+    const bool command_enter_down =
+        command_modifier_down &&
+        ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+          ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) );
 
     // One click source for the panel's buttons. ImGui still draws and hit-tests
     // the button, so hover, disabled state and the reason tooltip are unchanged;
@@ -2593,7 +2638,7 @@ void draw()
             ImGui::SetNavCursorVisible( true );
             strip_button_focused = true;
         }
-        const bool nav_fire = enabled && nav_focused &&
+        const bool nav_fire = enabled && nav_focused && !command_enter_down &&
                               ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
@@ -2633,10 +2678,12 @@ void draw()
         const ImVec2 mx = ImGui::GetItemRectMax();
         const bool nav_focused = ImGui::IsItemFocused();
         if( nav_focused ) {
+            // Ring on one of this row's strip buttons: letters act on this row.
+            focused_row_index = static_cast<int>( idx );
             ImGui::SetNavCursorVisible( true );
             strip_button_focused = true;
         }
-        const bool nav_fire = enabled && nav_focused &&
+        const bool nav_fire = enabled && nav_focused && !command_enter_down &&
                               ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
                                 ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
@@ -2722,6 +2769,7 @@ void draw()
         } );
         action_button( "container", aim_strip_action::container, "放入容器", actions.container,
                        actions.container_reason, [&]() {
+            g_container_row_key = row_key( row );
             g_open_container_popup = true;
         } );
         ImGui::NewLine();
@@ -2787,6 +2835,21 @@ void draw()
     // and reach the rows instead of stopping at the child window boundary.
     if( ImGui::BeginChild( "aim_list", ImVec2( list_width, content_height ),
                            ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened ) ) {
+        if( nav_focus_row >= 0 ) {
+            // Decide the ring first: the queued row navigation is the focus and
+            // the selection for this frame, so an arrow followed by Enter can
+            // never land on the row the ring just left. ImGui also saw the arrow
+            // (the event layer feeds it before deciding ownership), so drop its
+            // pending move request: the row navigation below is the only owner.
+            ImGui::NavMoveRequestCancel();
+            char nav_sel_id[64];
+            std::snprintf( nav_sel_id, sizeof( nav_sel_id ), "##aim_row%d", nav_focus_row );
+            const ImGuiID nav_row_id = ImGui::GetID( nav_sel_id );
+            if( nav_row_id != 0 ) {
+                ImGui::SetFocusID( nav_row_id, ImGui::GetCurrentWindow() );
+                ImGui::SetNavCursorVisible( true );
+            }
+        }
         if( ImGui::Button( "把地面物品拖到这里放入背包（或点击拾取选中）",
                            ImVec2( -1.0f, 30.0f ) ) ) {
             map &here = get_map();
@@ -2876,7 +2939,32 @@ void draw()
                 if( movable ) {
                     char chk_id[64];
                     std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
-                    if( ImGui::Checkbox( chk_id, &checked ) ) {
+                    const bool checkbox_pressed = ImGui::Checkbox( chk_id, &checked );
+                    const bool checkbox_focused = ImGui::IsItemFocused();
+                    if( checkbox_focused ) {
+                        // Ring on the checkbox: letters act on its row.
+                        focused_row_index = static_cast<int>( idx );
+                        // The nav cursor is the focus ring ImGui draws for this
+                        // item. It is one state: making it visible here keeps the
+                        // ring and the Enter/Space target on the same item after
+                        // a mouse click hid the cursor.
+                        ImGui::SetNavCursorVisible( true );
+                    }
+                    // ImGui only routes Enter/Space to a focused checkbox while
+                    // its nav cursor is visible. A checkbox the player focused
+                    // by mouse still owns those keys, so accept them here too;
+                    // when ImGui already activated the item the same press is
+                    // not repeated. ImGui's own activation ignores Ctrl/Alt, so
+                    // a command Enter chord (Ctrl+Enter = move) must suppress
+                    // that press too or the check would toggle before the move.
+                    // Ctrl/Alt+Space is still Space and toggles: it is not a
+                    // panel chord, so the checkbox never goes dead.
+                    const bool enter_or_space = ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                                                ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
+                                                ImGui::IsKeyPressed( ImGuiKey_Space, false );
+                    const bool checkbox_key = checkbox_focused && enter_or_space &&
+                                              !command_enter_down;
+                    if( !command_enter_down && ( checkbox_pressed || checkbox_key ) ) {
                         const bool now_checked = toggle_checked( snap, idx );
                         if( now_checked ) {
                             select_row_at( idx, aim_select_origin::mouse );
@@ -2907,9 +2995,10 @@ void draw()
                 std::snprintf( sel_id, sizeof( sel_id ), "##aim_row%zu", idx );
                 const float row_base = ImGui::GetStyle().FramePadding.y;
                 ImGui::SetCursorScreenPos( ImVec2( text_start.x, band_top - row_base ) );
-                ImGui::Selectable( sel_id, g_selected == static_cast<int>( idx ),
-                                   ImGuiSelectableFlags_AllowDoubleClick,
-                                   ImVec2( ImGui::GetContentRegionAvail().x, row_height ) );
+                const bool row_activated =
+                    ImGui::Selectable( sel_id, g_selected == static_cast<int>( idx ),
+                                       ImGuiSelectableFlags_AllowDoubleClick,
+                                       ImVec2( ImGui::GetContentRegionAvail().x, row_height ) );
                 // Row rect before the inline action strip grows the layout: the
                 // scroll decision below must compare the row, not the strip.
                 const ImVec2 row_min = ImGui::GetItemRectMin();
@@ -2929,6 +3018,25 @@ void draw()
                 const bool row_hovered = ImGui::IsItemHovered();
                 if( ImGui::IsItemFocused() ) {
                     row_nav_focused = true;
+                    focused_row_index = static_cast<int>( idx );
+                    // Same single focus state as the checkbox: keep the ring on
+                    // the row that actually owns Enter/Space.
+                    ImGui::SetNavCursorVisible( true );
+                    // The Selectable's activation was dropped before this frame:
+                    // Enter/Space on a focused row returned true and nothing used
+                    // it. Route that activation through the row hotkey path (the
+                    // same path the fallback below uses) instead of a new action,
+                    // and accept the keys even when a mouse click hid the cursor.
+                    // A command Enter chord (Ctrl+Enter = move, Alt+Enter = game)
+                    // is never a row activation; Ctrl/Alt+Space is still Space.
+                    const bool row_use_key =
+                        !command_enter_down &&
+                        ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                          ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
+                          ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
+                    if( row_use_key && ( row_activated || row_nav_focused ) ) {
+                        row_nav_use_fired = true;
+                    }
                 }
                 if( row_hovered ) {
                     hovered_row = static_cast<int>( idx );
@@ -2990,6 +3098,7 @@ void draw()
                     ImGui::EndDisabled();
                     ImGui::BeginDisabled( busy || !can_resolve );
                     if( movable && ImGui::MenuItem( "放入容器…" ) ) {
+                        g_container_row_key = row_key( row );
                         g_open_container_popup = true;
                     }
                     ImGui::EndDisabled();
@@ -3187,6 +3296,7 @@ void draw()
                                     request_drop( row, *resolution.live, "button" );
                                     break;
                                 case aim_strip_action::container:
+                                    g_container_row_key = row_key( row );
                                     g_open_container_popup = true;
                                     break;
                             }
@@ -3307,6 +3417,14 @@ void draw()
         }
     }
     ImGui::EndChild();
+
+    // A focused row's Selectable activation (Enter/Space) was the dropped return
+    // value this panel's row "use" used to lose. The row acted on is the one the
+    // focus ring is on; the selection is independent, and the same hotkey path
+    // then runs on the ring's index.
+    if( row_nav_use_fired && focused_row_index >= 0 ) {
+        apply_row_hotkey_at( snap, focused_row_index, row_hotkey::use );
+    }
 
     ImGui::SameLine();
     if( ImGui::BeginChild( "aim_right_panel", ImVec2( 0.0f, content_height ), true ) ) {
@@ -3504,9 +3622,11 @@ void draw()
         if( ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
             ImGui::CloseCurrentPopup();
         }
-        const bool has_row = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() );
+        const int container_idx = g_container_row_key.empty() ? -1 :
+                                  find_row_index( snap, g_container_row_key );
+        const bool has_row = container_idx >= 0;
         const aim_row_resolution resolution = has_row ?
-                                              resolve_aim_row( you, snap.rows[static_cast<std::size_t>( g_selected )] ) :
+                                              resolve_aim_row( you, snap.rows[static_cast<std::size_t>( container_idx )] ) :
                                               aim_row_resolution{};
         if( resolution.status != aim_row_resolve_status::ok ) {
             ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
@@ -3571,7 +3691,7 @@ void draw()
                                          ImGuiSelectableFlags_Disabled );
                 ImGui::PopItemFlag();
                 if( accepts && ( clicked || ( highlighted && confirm ) ) ) {
-                    queue_container_action( snap.rows[static_cast<std::size_t>( g_selected )],
+                    queue_container_action( snap.rows[static_cast<std::size_t>( container_idx )],
                                             here[i].key );
                     ImGui::CloseCurrentPopup();
                     break;
@@ -3715,41 +3835,50 @@ void draw()
         }
     }
 
-    // Direct row hotkeys. One guard (aim_hotkey_allowed) decides whether the
-    // keys belong to the panel: window focus, no popup, a selected row, no
-    // active widget (the search box edits text) and no Ctrl chord. Return on a
-    // focused widget belongs to that widget, so "use" keeps the row-fallback
-    // gate; every action then runs through the same apply_row_hotkey path.
+    // Direct row hotkeys. The silence conditions run first: the panel is open,
+    // the window is focused, no popup, no text field wants the letter, no
+    // Ctrl/Alt chord, and a current row exists. Letters then act on the row under
+    // the focus ring (focused_row_index), never on g_selected: Tab cannot make a
+    // letter hit another row, and a row hidden by the filter has no focused row
+    // this frame so its letter is ignored instead of being transferred.
+    const bool has_focused_row = focused_row_index >= 0;
+    const bool has_selected_row = g_selected >= 0;
     const aim_hotkey_context hotkey_context{
         .panel_open = g_open,
         .window_focused = ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ),
         .popup_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
                                           ImGuiPopupFlags_AnyPopupLevel ),
-        .row_selected = g_selected >= 0,
+        .row_selected = has_focused_row || has_selected_row,
         .any_item_active = ImGui::IsAnyItemActive(),
         .text_input_wanted = ImGui::GetIO().WantTextInput,
         .control_down = ImGui::GetIO().KeyCtrl,
+        .alt_down = ImGui::GetIO().KeyAlt,
     };
     const bool row_key_allowed =
         aim_row_key_fallback_allowed( strip_button_focused, row_nav_focused,
                                       ImGui::IsAnyItemFocused() );
     if( aim_hotkey_allowed( hotkey_context ) ) {
-        for( const row_hotkey hotkey : { row_hotkey::use, row_hotkey::eat, row_hotkey::wear,
-                                         row_hotkey::takeoff, row_hotkey::drop,
-                                         row_hotkey::container } ) {
-            if( hotkey == row_hotkey::use && !row_key_allowed ) {
-                continue;
+        bool letter_fired = false;
+        if( has_focused_row ) {
+            for( const row_hotkey hotkey : { row_hotkey::eat, row_hotkey::wear,
+                                             row_hotkey::takeoff, row_hotkey::drop,
+                                             row_hotkey::container } ) {
+                if( ImGui::IsKeyPressed(
+                        static_cast<ImGuiKey>( aim_row_hotkey_key( hotkey ) ), false ) ) {
+                    apply_row_hotkey_at( snap, focused_row_index, hotkey );
+                    letter_fired = true;
+                    break;
+                }
             }
-            const bool pressed =
-                hotkey == row_hotkey::use ?
-                ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
-                  ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) :
-                ImGui::IsKeyPressed( static_cast<ImGuiKey>( aim_row_hotkey_key( hotkey ) ),
-                                      false );
-            if( pressed ) {
-                apply_row_hotkey( hotkey );
-                break;
-            }
+        }
+        // Enter keeps its selected-row fallback only when the ring is not on a
+        // row; with a focused row the activation above (or the strip button /
+        // checkbox itself) already owns the key.
+        if( !letter_fired && !has_focused_row && row_key_allowed && !row_nav_use_fired &&
+            g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) &&
+            ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
+              ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
+            apply_row_hotkey( row_hotkey::use );
         }
     }
 
