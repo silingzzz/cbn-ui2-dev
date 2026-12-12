@@ -9,6 +9,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <imgui.h>
@@ -75,16 +76,12 @@ int g_ground_target = 0;   // index into aim_move_targets()
 int g_selected_ground = -1;
 bool g_pickup_pending = false;
 std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回地图";
-// An inline action's success line is held for a few drawn frames so the next
+// An inline action's success line is held for status_hold_frames so the next
 // frame's derived batch notice cannot hide what just happened. Only notices
-// queue behind it (`post_status_notice`); any other writer ends the hold, and
-// the queued notices are then dropped rather than replacing that newer message.
-// The frame count is drawn overlay frames: long enough to read (about half a
-// second at 60 fps), short enough that a refusal still appears quickly.
-constexpr int status_hold_frames = 30;
-// Notices that may wait behind one held line. A hold outlives a single action
-// (two actions can run inside one window), so a FIFO keeps each summary and
-// each gets its own window; the oldest is dropped past this limit and counted.
+// queue behind it (`post_status_notice`); any other writer ends the hold and
+// drops the queued notices rather than replacing that newer message. A hold can
+// outlive one action, so notices that may wait behind one held line are a FIFO;
+// the oldest past this limit is dropped and counted.
 constexpr std::size_t status_notice_limit = 4;
 struct aim_status_hold {
     std::string text;
@@ -300,33 +297,92 @@ auto utf8_codepoint_length( const std::string &text, std::size_t at ) -> std::si
     return std::min( length, text.size() - at );
 }
 
+/// Prefix of the omitted-count suffix appended to the last queued notice. The
+/// fitter recognises it so the count survives a line that is too wide to show
+/// whole; both the writer and the fitter use this one spelling.
+constexpr const char *omitted_count_prefix = "（另有 ";
+
+/// Trailing "（另有 N 条已省略）", or an empty view when the line has none.
+auto omitted_count_suffix( const std::string &text ) -> std::string_view
+{
+    constexpr std::string_view tail = " 条已省略）";
+    const std::size_t at = text.rfind( omitted_count_prefix );
+    if( at == std::string::npos || !text.ends_with( tail ) ) {
+        return {};
+    }
+    const std::size_t digits_at = at + std::string_view( omitted_count_prefix ).size();
+    const std::size_t digits_end = text.size() - tail.size();
+    if( digits_at >= digits_end ) {
+        return {};
+    }
+    const std::string_view digits_text =
+        std::string_view( text ).substr( digits_at, digits_end - digits_at );
+    const bool all_digits =
+        std::ranges::all_of( digits_text, []( char c ) { return c >= '0' && c <= '9'; } );
+    if( !all_digits ) {
+        return {};
+    }
+    return std::string_view( text ).substr( at );
+}
+
 /// Fit one display string into `max_width` pixels, appending an ellipsis instead
 /// of letting it run past the edge. Used for row names (so they cannot run into
 /// the count/weight columns) and for the footer status line (so a long notice
 /// and its omitted-count suffix stay inside the panel clip instead of vanishing
 /// mid-glyph). UTF-8 continuation bytes are never cut: only whole code points
-/// are kept. A non-positive width leaves the text alone; the caller has no room
-/// to draw either string, and the footer keeps its existing behaviour there.
-auto ellipsize_to_width( const std::string &text, float max_width ) -> std::string
+/// are kept. A non-empty `suffix` that ends `text` is kept whole and only the
+/// body in front of it is cut, because the dropped-count notice is information,
+/// not decoration. A non-positive width leaves the text alone; the caller has no
+/// room to draw either string, and the footer keeps its existing behaviour there.
+auto ellipsize_to_width( const std::string &text, float max_width,
+                         std::string_view suffix ) -> std::string
 {
+    constexpr const char *ellipsis = "…";
     if( text.empty() || max_width <= 0.0f ||
         ImGui::CalcTextSize( text.c_str() ).x <= max_width ) {
         return text;
     }
-    constexpr const char *ellipsis = "…";
     const float ellipsis_width = ImGui::CalcTextSize( ellipsis ).x;
-    std::size_t cut = 0;
-    std::size_t at = 0;
-    while( at < text.size() ) {
-        const std::size_t next = at + utf8_codepoint_length( text, at );
-        if( ImGui::CalcTextSize( text.c_str(), text.c_str() + next ).x + ellipsis_width >
-            max_width ) {
-            break;
+    // Longest whole-code-point prefix of `source` whose width plus the ellipsis
+    // fits in `max_width` minus `reserved`.
+    const auto fit_prefix = [max_width, ellipsis_width]( const std::string &source,
+            std::size_t prefix_size, float reserved ) -> std::size_t {
+        const float budget = max_width - reserved - ellipsis_width;
+        std::size_t cut = 0;
+        std::size_t at = 0;
+        while( at < prefix_size ) {
+            const std::size_t next = at + utf8_codepoint_length( source, at );
+            if( ImGui::CalcTextSize( source.c_str(), source.c_str() + next ).x +
+                ellipsis_width > budget ) {
+                break;
+            }
+            cut = next;
+            at = next;
         }
-        cut = next;
-        at = next;
+        return cut;
+    };
+    if( suffix.empty() || !text.ends_with( suffix ) ) {
+        return text.substr( 0, fit_prefix( text, text.size(), 0.0f ) ) + ellipsis;
     }
-    return text.substr( 0, cut ) + ellipsis;
+    const std::size_t body_size = text.size() - suffix.size();
+    const float suffix_width =
+        ImGui::CalcTextSize( suffix.data(), suffix.data() + suffix.size() ).x;
+    if( suffix_width >= max_width ) {
+        // Even the count alone overflows this panel; fall back to the plain cut.
+        return text.substr( 0, fit_prefix( text, text.size(), 0.0f ) ) + ellipsis;
+    }
+    const std::size_t cut = fit_prefix( text, body_size, suffix_width );
+    if( cut == 0 ) {
+        // No room for one body code point plus the ellipsis: show the count
+        // alone rather than dropping the information it carries.
+        return std::string( suffix );
+    }
+    return text.substr( 0, cut ) + ellipsis + std::string( suffix );
+}
+
+auto ellipsize_to_width( const std::string &text, float max_width ) -> std::string
+{
+    return ellipsize_to_width( text, max_width, {} );
 }
 
 auto row_source_badge( aim_row_source source ) -> const char *
@@ -412,7 +468,7 @@ void restore_selection_status()
 void hold_status( const std::string &text )
 {
     g_status_hold.text = text;
-    g_status_hold.frames = status_hold_frames;
+    g_status_hold.frames = ui2::aim::status_hold_frames;
 }
 
 /// A derived, per-frame notice (a batch check dropping, etc.). While an action
@@ -449,15 +505,15 @@ void show_next_status_notice()
     g_status_hold.notices.pop_front();
     if( g_status_hold.notices.empty() && g_status_hold.dropped_notices > 0 ) {
         char suffix[64];
-        std::snprintf( suffix, sizeof( suffix ), "（另有 %zu 条已省略）",
-                       g_status_hold.dropped_notices );
+        std::snprintf( suffix, sizeof( suffix ), "%s%zu 条已省略）",
+                       omitted_count_prefix, g_status_hold.dropped_notices );
         notice += suffix;
         // The count is now part of this line. Clearing it keeps the count from
         // riding on a notice that arrives later, which was never dropped.
         g_status_hold.dropped_notices = 0;
     }
     g_status_hold.text = notice;
-    g_status_hold.frames = status_hold_frames;
+    g_status_hold.frames = ui2::aim::status_hold_frames;
     g_status = std::move( notice );
 }
 
@@ -1467,11 +1523,6 @@ auto status_geometry() -> aim_status_geometry
 auto status_shown_text() -> std::string
 {
     return g_status_shown;
-}
-
-auto status_hold_frames_for_test() -> int
-{
-    return status_hold_frames;
 }
 
 auto selected_key() -> std::string
@@ -3469,8 +3520,10 @@ void draw()
     }
     // One clipped line inside the fixed footer band: truncate it to the panel
     // width at a code-point boundary so a long notice and its omitted-count
-    // suffix stay inside the 900 px clip instead of vanishing at the edge.
-    const std::string status = ellipsize_to_width( g_status, ImGui::GetContentRegionAvail().x );
+    // suffix stay inside the 900 px clip instead of vanishing at the edge. The
+    // count suffix is information, so only the notice in front of it is cut.
+    const std::string status = ellipsize_to_width(
+        g_status, ImGui::GetContentRegionAvail().x, omitted_count_suffix( g_status ) );
     g_status_shown = status;
     ImGui::TextDisabled( "%s", status.c_str() );
     {

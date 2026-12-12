@@ -156,12 +156,24 @@ auto status_geometry() -> aim_status_geometry;
 
 /// The footer status line exactly as the last drawn frame rendered it, after
 /// fitting it to the panel width. Empty until a frame draws the footer. Test
-/// telemetry: a truncated line can be asserted to end in the ellipsis.
+/// telemetry: a truncated line can be asserted to end in the ellipsis and to
+/// keep its omitted-count suffix whole.
 auto status_shown_text() -> std::string;
 
+/// Drawn overlay frames an inline action's held footer line stays on screen
+/// before the next queued notice advances: long enough to read (about half a
+/// second at 60 fps), short enough that a refusal still appears quickly.
+inline constexpr int status_hold_frames = 30;
+
+#ifdef CBN_TEST_UI_PROBE
 /// Test hook: how many drawn frames a held line stays on screen. Tests derive
-/// their pump bounds from this instead of embedding the frame count.
-auto status_hold_frames_for_test() -> int;
+/// their pump bounds from this instead of embedding the frame count. Test
+/// builds only: the production object carries no such symbol.
+inline auto status_hold_frames_for_test() -> int
+{
+    return status_hold_frames;
+}
+#endif
 
 /// Test hook: hold `text` and queue `notices` behind it exactly as several
 /// actions inside one drawn frame would, so the FIFO, its overflow count and the
