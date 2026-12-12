@@ -293,9 +293,15 @@ if ($TestLog) {
     if (Test-Path -LiteralPath $TestLog) { $resolvedTestLog = (Resolve-Path -LiteralPath $TestLog).Path }
 }
 elseif (Test-Path -LiteralPath $LogDir) {
-    $candidate = Get-ChildItem -LiteralPath $LogDir -Filter "test-*.log" -File -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-    if ($candidate) { $resolvedTestLog = $candidate.FullName }
+    $candidates = @(Get-ChildItem -LiteralPath $LogDir -Filter "test-*.log" -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending)
+    # Prefer a log produced for the commit under test; fall back to the newest one.
+    $matching = @($candidates | Where-Object {
+            $c = Get-LogHeaderCommit $_.FullName
+            $c.Length -eq 40 -and $baseFull -and ((Resolve-Commit $c) -eq $baseFull)
+        })
+    $picked = if ($matching.Count -gt 0) { $matching[0] } elseif ($candidates.Count -gt 0) { $candidates[0] } else { $null }
+    if ($picked) { $resolvedTestLog = $picked.FullName }
 }
 
 if (-not $resolvedTestLog) {
