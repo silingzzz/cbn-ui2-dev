@@ -106,6 +106,9 @@ void focus_search_for_test();
 /// Test hook: the next draw drops the active widget (the search box), so a test
 /// can compare "typing into the box" with "the same key on the selected row".
 void clear_search_focus_for_test();
+/// Test hook: open or close the ground-items window so a regression can focus
+/// it and assert the key bar stops advertising row actions.
+void set_ground_open_for_test( bool open );
 auto search_keyword() -> std::string;
 
 /// PR-2A AIM-2: real backpack view plus a one-item move command.
@@ -286,6 +289,138 @@ enum class aim_nav_action : int {
 /// are always accepted; any other key is resolved through the game's UILIST
 /// UP/DOWN/PAGE_UP/PAGE_DOWN bindings, so a rebind keeps working.
 auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action;
+
+/// Group a key is listed under in the persistent key bar and the F1 table.
+enum class aim_key_group : std::uint8_t {
+    nav,
+    row_action,
+    batch,
+    search_panel,
+};
+
+/// One key the panel really handles. It is the single record the key bar, the
+/// F1 table, the draw-time dispatch and the tests all read, so a displayed key
+/// cannot drift from a handled one.
+enum class aim_key_id : std::uint8_t {
+    nav_up,
+    nav_down,
+    nav_page_up,
+    nav_page_down,
+    nav_home,
+    nav_end,
+    row_wear,
+    row_takeoff,
+    row_container,
+    row_drop,
+    row_eat,
+    row_use,
+    batch_select_all,
+    batch_move,
+    help_keys,
+    dismiss,
+};
+
+/// One catalog entry. `imgui_key` is set for draw-level keys, `sdl_key` for the
+/// event-layer navigation keys; `ctrl` marks a Ctrl chord. `bar_action` is the
+/// short bar text and may contain one %d for the checked count, `action` is the
+/// longer F1-table description.
+struct aim_key_entry {
+    aim_key_id id = aim_key_id::dismiss;
+    aim_key_group group = aim_key_group::search_panel;
+    std::string label;
+    std::string action;
+    std::string bar_action;
+    int imgui_key = 0;
+    int sdl_key = 0;
+    row_hotkey hotkey = row_hotkey::none;
+    aim_nav_action nav = aim_nav_action::none;
+    bool ctrl = false;
+};
+
+/// The panel's complete key catalog. Row letters resolve through the player's
+/// DEFAULTMODE bindings exactly like dispatch, so a rebind reaches the bar and
+/// the table too.
+auto aim_key_catalog() -> std::vector<aim_key_entry>;
+
+/// Look one catalog entry up by id. Returns a default entry (empty label) when
+/// the id is unknown, so callers never need a second constant.
+auto aim_key_by_id( aim_key_id id ) -> aim_key_entry;
+
+/// What the persistent key bar shows this frame. Named fields: a swapped bool
+/// would silently advertise an action key while the search box owns the letters.
+/// `focused_row` is the dispatch's own focused_row_index test, `row_key_allowed`
+/// its row Return fallback, and the input/focus fields mirror
+/// aim_hotkey_allowed(), so the bar cannot outlive the dispatch guards.
+struct aim_keybar_context {
+    bool row_selected = false;
+    int checked = 0;
+    bool search_focused = false;
+    bool popup_open = false;
+    bool help_open = false;
+    bool container_picker_open = false;
+    bool window_focused = true;
+    bool focused_row = false;
+    bool row_key_allowed = true;
+    /// The ring is on the row's own Selectable, not on its checkbox or strip, so
+    /// Enter activates that row instead of a widget.
+    bool row_activation = false;
+    bool any_item_active = false;
+    bool control_down = false;
+    bool alt_down = false;
+    bool move_pending = false;
+};
+
+/// The keys the bar lists for `context`, in display order. This is also the
+/// definition of "handled right now": draw(), the event layer and the bar all
+/// call `aim_key_handles` before acting or rendering a key.
+auto aim_keybar_entries( const aim_keybar_context &context ) -> std::vector<aim_key_entry>;
+
+/// Whether the panel dispatches `id` in `context`. This is the single predicate:
+/// the bar filter, the draw-time dispatch and the event-layer navigation guard
+/// all call it, so a displayed key and a handled key cannot diverge.
+auto aim_key_handles( aim_key_id id, const aim_keybar_context &context ) -> bool;
+
+/// Whether a row action may run at all in `context` (focused panel, no popup,
+/// no active widget, no text input, no Ctrl/Alt, a selected row). `aim_handles`
+/// builds the row-letter answer from this same test.
+auto aim_row_action_ready( const aim_keybar_context &context ) -> bool;
+
+/// Rendered key bar text for `context`, e.g.
+/// "W 穿 · T 脱 · C 放入容器 · D 丢下 · E 吃/喝 · Enter 使用".
+auto aim_keybar_text( const aim_keybar_context &context ) -> std::string;
+
+/// The live context of the current drawn frame. `focused_row`,
+/// `row_key_allowed` and `row_activation` come from the row list's own dispatch
+/// state.
+auto aim_keybar_context_now( const aim_snapshot &snap, bool focused_row,
+                             bool row_key_allowed, bool row_activation ) -> aim_keybar_context;
+
+/// The bar text exactly as the last drawn frame rendered it. The line wraps
+/// instead of truncating, so this is the whole advertised set.
+auto aim_keybar_shown_text() -> std::string;
+
+/// Screen-space rectangles recorded by the last drawn frame for the key bar.
+struct aim_keybar_geometry {
+    bool valid = false;
+    aim_rect panel;
+    aim_rect clip;
+    aim_rect text;
+};
+auto keybar_geometry() -> aim_keybar_geometry;
+
+/// Y scroll of the item list child in the last drawn frame. The F1 overlay is
+/// modal, so opening and closing it must not move this (nor the selection or
+/// the checked batch).
+auto aim_list_scroll_y() -> float;
+
+/// Whether the F1 key table was open in the last drawn frame.
+auto aim_keys_help_open() -> bool;
+
+/// Last key the panel actually dispatched, for the "bar text vs handled keys"
+/// regression. `dismiss` is a real key, so an explicit has_last_handled_key()
+/// tells "nothing dispatched yet" apart from "Esc was dispatched".
+auto last_handled_key() -> aim_key_id;
+auto has_last_handled_key() -> bool;
 
 /// Queue one navigation key for the AIM list. Up/Down/PageUp/PageDown/Home/End
 /// and their numpad equivalents are consumed so they can never reach the paused
