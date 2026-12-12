@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <utility>
@@ -6360,6 +6361,352 @@ TEST_CASE( "aim focus matrix: D keeps the drop confirmation on the ring row", "[
     CHECK( count_avatar_items( you, "rag" ) == 1 );
 
     ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+// ---------------------------------------------------------------------------
+// Key discoverability: the persistent key bar and the F1 key table.
+// ---------------------------------------------------------------------------
+
+TEST_CASE( "aim key bar follows selection checks and search focus", "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "jeans", "wear" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "bread", "food" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+
+    // Nothing selected: navigation and the F1 entry, no action keys that would
+    // do nothing without a row.
+    const std::string idle = ui2::aim::aim_keybar_text( {} );
+    CHECK( idle.find( "↑ 上移" ) != std::string::npos );
+    CHECK( idle.find( "PgUp 翻页" ) != std::string::npos );
+    CHECK( idle.find( "F1 键位表" ) != std::string::npos );
+    CHECK( idle.find( "W 穿" ) == std::string::npos );
+    CHECK( idle.find( "Ctrl+A" ) == std::string::npos );
+
+    // A selected row lists the documented action keys in the documented order.
+    const int jeans_index = aim_row_index_of( snap, "jeans" );
+    REQUIRE( jeans_index >= 0 );
+    ui2::aim::select_row( snap, jeans_index );
+    const ui2::aim::aim_keybar_context selected = ui2::aim::aim_keybar_context_now( snap );
+    REQUIRE( selected.row_selected );
+    CHECK_FALSE( selected.search_focused );
+    const std::string row_text = ui2::aim::aim_keybar_text( selected );
+    const auto in_order = [&row_text]( std::initializer_list<const char *> parts ) {
+        std::size_t at = 0;
+        for( const char *part : parts ) {
+            const std::size_t found = row_text.find( part, at );
+            if( found == std::string::npos ) {
+                return false;
+            }
+            at = found + std::strlen( part );
+        }
+        return true;
+    };
+    CHECK( in_order( { "W 穿", "T 脱", "C 放入容器", "D 丢下", "E 吃/喝", "Enter 使用",
+                       "字母 对该行", "F1 键位表" } ) );
+
+    // One checked row adds the batch keys and the count of rows they move.
+    REQUIRE( ui2::aim::toggle_checked_row( snap, aim_row_index_of( snap, "bread" ) ) );
+    const ui2::aim::aim_keybar_context checked = ui2::aim::aim_keybar_context_now( snap );
+    REQUIRE( checked.checked == 1 );
+    const std::string batch_text = ui2::aim::aim_keybar_text( checked );
+    CHECK( batch_text.find( "Ctrl+A 全选" ) != std::string::npos );
+    CHECK( batch_text.find( "Ctrl+Enter 移动 1 件" ) != std::string::npos );
+
+    // Search focus replaces the action keys with the input hint; no row action
+    // is advertised while the box owns the letters.
+    const std::string search_text = ui2::aim::aim_keybar_text(
+    { .row_selected = true, .checked = 1, .search_focused = true } );
+    CHECK( search_text.find( "输入筛选" ) != std::string::npos );
+    CHECK( search_text.find( "Esc 退出输入" ) != std::string::npos );
+    CHECK( search_text.find( "F1 键位表" ) != std::string::npos );
+    CHECK( search_text.find( "W 穿" ) == std::string::npos );
+    CHECK( search_text.find( "Ctrl+A" ) == std::string::npos );
+    for( const ui2::aim::aim_key_entry &entry :
+         ui2::aim::aim_keybar_entries( { .row_selected = true, .checked = 1,
+                                         .search_focused = true } ) ) {
+        CHECK( entry.group == ui2::aim::aim_key_group::search_panel );
+    }
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim F1 key table keeps selection checks and scroll", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    const char *types[] = { "lighter", "flashlight", "rag", "2x4", "hammer", "pockknife",
+                            "wristwatch", "bottle_plastic", "water_clean", "bread",
+                            "bologna", "glock_17", "hand_crank_charger", "backpack_hiking" };
+    for( const char *type : types ) {
+        REQUIRE( add_tagged_item( you, type, "kbd" ) != nullptr );
+    }
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() >= 10 );
+    ui2::aim::select_row( snap, 2 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, 4 ) );
+    // Scroll the list away from the top so "unchanged" is a real assertion.
+    REQUIRE( ui2::aim::handle_key( SDLK_PAGEDOWN, false ) );
+    frame();
+    frame();
+    const float scroll_before = ui2::aim::aim_list_scroll_y();
+    const std::string selected_before = ui2::aim::selected_key();
+    const int checked_before = ui2::aim::checked_count();
+    REQUIRE( checked_before == 1 );
+    REQUIRE_FALSE( selected_before.empty() );
+
+    // The bar is fully inside the 1280 px panel and is not truncated.
+    const ui2::aim::aim_keybar_geometry bar = ui2::aim::keybar_geometry();
+    REQUIRE( bar.valid );
+    CHECK( bar.text.x0 >= bar.clip.x0 );
+    CHECK( bar.text.x1 <= bar.clip.x1 );
+    CHECK( bar.text.y0 >= bar.clip.y0 );
+    CHECK( bar.text.y1 <= bar.clip.y1 );
+    const std::string bar_text = ui2::aim::aim_keybar_text( ui2::aim::aim_keybar_context_now(
+                                     build_aim_snapshot( you ) ) );
+    CHECK( ui2::aim::aim_keybar_shown_text() == bar_text );
+
+    // F1 opens the table; the panel stays, the row and the check stay.
+    io.AddKeyEvent( ImGuiKey_F1, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_F1, false );
+    frame();
+    CHECK( ui2::aim::aim_keys_help_open() );
+    CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::help_keys );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::checked_count() == checked_before );
+    CHECK( ui2::aim::aim_list_scroll_y() == scroll_before );
+
+    // Esc closes only the table. Selection, checks and scroll survive.
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+    frame();
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+    CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::dismiss );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::checked_count() == checked_before );
+    CHECK( ui2::aim::aim_list_scroll_y() == scroll_before );
+
+    // The batch keys the bar adds for a checked row run through the real draw
+    // path too: Ctrl+A selects the visible rows and Ctrl+Enter is dispatched as
+    // the batch move command.
+    io.AddKeyEvent( ImGuiMod_Ctrl, true );
+    io.AddKeyEvent( ImGuiKey_A, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_A, false );
+    frame();
+    CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::batch_select_all );
+    CHECK( ui2::aim::checked_count() >= checked_before );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    io.AddKeyEvent( ImGuiMod_Ctrl, false );
+    frame();
+    CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::batch_move );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim key bar and key table show only handled keys", "[aim][ui]" )
+{
+    // The catalog is the only key list: every group is present and the table
+    // has the required >=15 keys.
+    const std::vector<ui2::aim::aim_key_entry> catalog = ui2::aim::aim_key_catalog();
+    CHECK( catalog.size() >= 15 );
+    for( const ui2::aim::aim_key_group group :
+         { ui2::aim::aim_key_group::nav, ui2::aim::aim_key_group::row_action,
+           ui2::aim::aim_key_group::batch, ui2::aim::aim_key_group::search_panel } ) {
+        CHECK( std::ranges::any_of( catalog, [group]( const ui2::aim::aim_key_entry &entry ) {
+            return entry.group == group;
+        } ) );
+    }
+
+    const ui2::aim::aim_keybar_context contexts[] = {
+        {},
+        { .row_selected = true },
+        { .row_selected = true, .checked = 2 },
+        { .row_selected = true, .checked = 2, .search_focused = true },
+    };
+    for( const ui2::aim::aim_keybar_context &context : contexts ) {
+        const std::vector<ui2::aim::aim_key_entry> shown =
+            ui2::aim::aim_keybar_entries( context );
+        CHECK( !shown.empty() );
+        // Fixed group order: a context change only adds/removes entries inside
+        // its own group; the line never re-shuffles between groups.
+        const auto group_rank = []( ui2::aim::aim_key_group group ) {
+            switch( group ) {
+                case ui2::aim::aim_key_group::nav:
+                    return 0;
+                case ui2::aim::aim_key_group::row_action:
+                    return 1;
+                case ui2::aim::aim_key_group::batch:
+                    return 2;
+                case ui2::aim::aim_key_group::search_panel:
+                    return 3;
+            }
+            return 3;
+        };
+        int last_rank = -1;
+        for( const ui2::aim::aim_key_entry &entry : shown ) {
+            const int rank = group_rank( entry.group );
+            CHECK( rank >= last_rank );
+            last_rank = rank;
+        }
+        for( const ui2::aim::aim_key_entry &entry : shown ) {
+            // Every displayed row is the catalog's own record, not a second
+            // constant written next to the renderer.
+            const ui2::aim::aim_key_entry canonical = ui2::aim::aim_key_by_id( entry.id );
+            CHECK( canonical.label == entry.label );
+            CHECK( canonical.action == entry.action );
+            CHECK( canonical.group == entry.group );
+            CHECK( ui2::aim::aim_key_handles( entry.id, context ) );
+            switch( entry.group ) {
+                case ui2::aim::aim_key_group::nav:
+                    // Same resolver handle_key() consumes the event with.
+                    CHECK( ui2::aim::aim_nav_action_for_key( entry.sdl_key ) == entry.nav );
+                    break;
+                case ui2::aim::aim_key_group::row_action:
+                    if( entry.hotkey != ui2::aim::row_hotkey::none ) {
+                        // Same resolver draw() dispatches the catalog entry with.
+                        CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( entry.imgui_key ) ==
+                               entry.hotkey );
+                    } else {
+                        CHECK( entry.id == ui2::aim::aim_key_id::row_letter );
+                    }
+                    break;
+                case ui2::aim::aim_key_group::batch: {
+                    CHECK( entry.ctrl );
+                    const bool is_all = entry.imgui_key == ImGuiKey_A;
+                    const bool is_move = entry.imgui_key == ImGuiKey_Enter;
+                    const bool all_or_move = is_all || is_move;
+                    CHECK( all_or_move );
+                    break;
+                }
+                case ui2::aim::aim_key_group::search_panel: {
+                    const bool is_help =
+                        entry.id == ui2::aim::aim_key_id::help_keys &&
+                        entry.imgui_key == ImGuiKey_F1;
+                    const bool is_dismiss =
+                        entry.id == ui2::aim::aim_key_id::dismiss &&
+                        entry.imgui_key == ImGuiKey_Escape;
+                    const bool help_or_dismiss = is_help || is_dismiss;
+                    CHECK( help_or_dismiss );
+                    break;
+                }
+            }
+        }
+        // And the other direction: a catalog key the context says is handled is
+        // shown, so the bar cannot quietly hide a key that still works.
+        for( const ui2::aim::aim_key_entry &entry : catalog ) {
+            if( !ui2::aim::aim_key_handles( entry.id, context ) ) {
+                continue;
+            }
+            CHECK( std::ranges::any_of( shown,
+                                        [&entry]( const ui2::aim::aim_key_entry &row ) {
+                return row.id == entry.id;
+            } ) );
+        }
+    }
+
+    // Drive the navigation keys through the real event-layer handler: each key
+    // the bar lists must be recorded as handled.
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    for( const ui2::aim::aim_key_entry &entry :
+         ui2::aim::aim_keybar_entries( {} ) ) {
+        if( entry.group != ui2::aim::aim_key_group::nav ) {
+            continue;
+        }
+        REQUIRE( ui2::aim::handle_key( entry.sdl_key, false ) );
+        CHECK( ui2::aim::last_handled_key() == entry.id );
+        ui2::aim::take_nav_request();
+    }
+
+    // Drive every row letter and Enter through a real drawn panel with the ring
+    // on a row, each in a fresh ImGui context so a popup cannot leak forward.
+    const auto drive_row_key = []( const ui2::aim::aim_key_entry &entry ) {
+        clear_avatar();
+        ui2::aim::reset_session();
+        avatar &you = get_avatar();
+        REQUIRE( add_tagged_item( you, "flashlight", "kbd" ) != nullptr );
+        REQUIRE( add_tagged_item( you, "bread", "kbd" ) != nullptr );
+        REQUIRE( add_tagged_item( you, "backpack", "kbd" ) != nullptr );
+        REQUIRE( add_tagged_item( you, "jeans", "kbd" ) != nullptr );
+        ui2::aim::set_open( true );
+
+        aim_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        ImGuiIO &io = ImGui::GetIO();
+        const auto frame = []() {
+            ImGui::NewFrame();
+            ui2::aim::draw();
+            ImGui::EndFrame();
+        };
+        frame();
+        const aim_snapshot snap = build_aim_snapshot( you );
+        const int row = aim_row_index_of( snap, "flashlight" );
+        REQUIRE( row >= 0 );
+        ui2::aim::select_row( snap, row );
+        frame();
+
+        ImGuiWindow *list = nullptr;
+        for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+            if( window->ParentWindow != nullptr &&
+                std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+                list = window;
+                break;
+            }
+        }
+        REQUIRE( list != nullptr );
+        char row_label[32];
+        std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", row );
+        const ImGuiID row_id = ImHashStr( row_label, 0, list->ID );
+        REQUIRE( row_id != 0 );
+        ImGui::SetFocusID( row_id, list );
+        ImGui::SetNavCursorVisible( true );
+        frame();
+        REQUIRE( ImGui::GetCurrentContext()->NavId == row_id );
+
+        io.AddKeyEvent( static_cast<ImGuiKey>( entry.imgui_key ), true );
+        frame();
+        io.AddKeyEvent( static_cast<ImGuiKey>( entry.imgui_key ), false );
+        frame();
+        CHECK( ui2::aim::last_handled_key() == entry.id );
+        if( entry.hotkey != ui2::aim::row_hotkey::none ) {
+            CHECK( ui2::aim::last_hotkey_event().hotkey == entry.hotkey );
+        }
+        ui2::aim::set_open( false );
+        ui2::aim::reset_session();
+    };
+
+    for( const ui2::aim::aim_key_entry &entry : catalog ) {
+        if( entry.group != ui2::aim::aim_key_group::row_action ||
+            entry.imgui_key == 0 ) {
+            continue;
+        }
+        drive_row_key( entry );
+    }
+
     ui2::aim::reset_session();
 }
 
