@@ -20,20 +20,40 @@ namespace ui2
 namespace list
 {
 
+namespace
+{
+
+/// A zero page size is a real input: a tiny window can measure zero rows
+/// before the first layout pass. Treat it as one row so navigation never
+/// divides by zero and the list stays usable.
+auto page_size( int maxitems ) -> int
+{
+    return std::max( 1, maxitems );
+}
+
+} // namespace
+
 auto viewport::prev_page( size_t total ) -> void
 {
+    if( total == 0 ) {
+        selected = 0;
+        start = 0;
+        return;
+    }
+    const int page = page_size( maxitems );
     if( start > 0 ) {
-        start -= maxitems;
+        start -= page;
     } else {
-        start = static_cast<int>( ( total - 1 ) / maxitems ) * maxitems;
+        start = static_cast<int>( ( total - 1 ) / static_cast<size_t>( page ) ) * page;
     }
     selected = start;
 }
 
 auto viewport::next_page( size_t total ) -> void
 {
-    if( start + maxitems < static_cast<int>( total ) ) {
-        start += maxitems;
+    const int page = page_size( maxitems );
+    if( start + page < static_cast<int>( total ) ) {
+        start += page;
     } else {
         start = 0;
     }
@@ -42,45 +62,52 @@ auto viewport::next_page( size_t total ) -> void
 
 auto viewport::move_up( size_t total ) -> void
 {
+    if( total == 0 ) {
+        selected = 0;
+        start = 0;
+        return;
+    }
+    const int page = page_size( maxitems );
     selected--;
     if( selected < 0 ) {
         selected = static_cast<int>( total ) - 1;
-        start = static_cast<int>( total / maxitems ) * maxitems;
+        start = static_cast<int>( total / static_cast<size_t>( page ) ) * page;
         if( start >= static_cast<int>( total ) ) {
-            start -= maxitems;
+            start -= page;
         }
     } else if( selected < start ) {
-        start -= maxitems;
+        start -= page;
     }
 }
 
 auto viewport::move_down( size_t total ) -> void
 {
+    const int page = page_size( maxitems );
     selected++;
     if( selected >= static_cast<int>( total ) ) {
         selected = 0;
         start = 0;
-    } else if( selected >= start + maxitems ) {
-        start += maxitems;
+    } else if( selected >= start + page ) {
+        start += page;
     }
 }
 
 auto viewport::focus( int display ) -> void
 {
+    const int page = page_size( maxitems );
     selected = display;
-    if( maxitems > 0 ) {
-        start = ( display / maxitems ) * maxitems;
-    }
+    start = ( display / page ) * page;
 }
 
 auto viewport::clamp_to_selection() -> void
 {
-    start = selected - selected % maxitems;
+    const int page = page_size( maxitems );
+    start = selected - selected % page;
 }
 
 auto viewport::visible_end( size_t total ) const -> int
 {
-    return std::min( start + maxitems, static_cast<int>( total ) );
+    return std::min( start + page_size( maxitems ), static_cast<int>( total ) );
 }
 
 auto filtered_indices( size_t count, const std::function<bool( size_t )> &keep )
@@ -159,12 +186,9 @@ auto colors_for( bool focused, nc_color item_color, bool has_parent,
 }
 
 #if defined( TILES )
-namespace
-{
-
 /// Tiles render curses colors through windowsPalette. Map the ncurses pair
 /// back to the exact RGB the legacy window would have shown.
-auto color_to_imgui( const nc_color &color ) -> ImVec4
+auto imgui_color( const nc_color &color ) -> ImVec4
 {
     const auto &pair = cata_cursesport::colorpairs[color.to_color_pair_index()];
     const SDL_Color rgb = windowsPalette[static_cast<size_t>( pair.FG )];
@@ -173,12 +197,10 @@ auto color_to_imgui( const nc_color &color ) -> ImVec4
                    static_cast<float>( rgb.b ) / 255.0f, 1.0f );
 }
 
-auto text_color() -> ImVec4
+auto imgui_text_color() -> ImVec4
 {
     return ImGui::GetStyleColorVec4( ImGuiCol_Text );
 }
-
-} // namespace
 
 auto draw_row( int display, float width, bool focused, const row_cells &cells,
                const row_colors &colors ) -> row_event
@@ -204,16 +226,16 @@ auto draw_row( int display, float width, bool focused, const row_cells &cells,
             pos, ImGui::ColorConvertFloat4ToU32( color ), text.c_str() );
         pos.x += ImGui::CalcTextSize( text.c_str() ).x;
     };
-    const auto default_color = text_color();
-    const auto letter_color = color_to_imgui( colors.letter );
+    const auto default_color = imgui_text_color();
+    const auto letter_color = imgui_color( colors.letter );
     draw_segment( letter_color, cells.letter );
-    draw_segment( colors.parent_marker ? color_to_imgui( *colors.parent_marker ) :
+    draw_segment( colors.parent_marker ? imgui_color( *colors.parent_marker ) :
                   default_color, cells.parent_marker );
-    draw_segment( colors.selection_mark ? color_to_imgui( *colors.selection_mark ) :
+    draw_segment( colors.selection_mark ? imgui_color( *colors.selection_mark ) :
                   default_color, cells.selection_mark );
     draw_segment( default_color, " " );
     if( cells.name.starts_with( "! " ) ) {
-        draw_segment( color_to_imgui( c_light_red ), "! " );
+        draw_segment( imgui_color( c_light_red ), "! " );
         draw_segment( letter_color, cells.name.substr( 2 ) );
     } else {
         draw_segment( letter_color, cells.name );

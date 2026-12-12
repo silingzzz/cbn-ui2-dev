@@ -15,6 +15,8 @@
 #include "aim_action.h"
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_gear.h"
+#include "item.h"
 #include "slash_inventory.h"
 #include "uistate.h"
 #include "units.h"
@@ -102,6 +104,8 @@ auto same_source( const slash_source &a, const slash_source &b ) -> bool
         case slash_source_kind::dragged_vehicle:
             // These kinds ignore the retained per-pane offset.
             return true;
+        case slash_source_kind::container:
+            return slash_same_container( a.container, b.container );
         case slash_source_kind::ground:
         case slash_source_kind::vehicle:
             return a.offset == b.offset;
@@ -202,23 +206,6 @@ auto checked_totals( const pane_state &pane, const slash_snapshot &snap, units::
     return rows;
 }
 
-auto source_kind_label( slash_source_kind kind ) -> const char *
-{
-    switch( kind ) {
-        case slash_source_kind::inventory:
-            return "背包";
-        case slash_source_kind::ground:
-            return "地面";
-        case slash_source_kind::vehicle:
-            return "载具货舱";
-        case slash_source_kind::all_around:
-            return "全部周围";
-        case slash_source_kind::dragged_vehicle:
-            return "Grabbed Vehicle（GR）";
-    }
-    return "未知";
-}
-
 auto pane_source_label( const slash_source &source ) -> std::string
 {
     switch( source.kind ) {
@@ -234,6 +221,9 @@ auto pane_source_label( const slash_source &source ) -> std::string
             return "全部周围（9 格）";
         case slash_source_kind::dragged_vehicle:
             return "Grabbed Vehicle（GR）";
+        case slash_source_kind::container:
+            return "容器 · " + ( source.container.path.empty() ? std::string( "未选择" ) :
+                               source.container.path );
     }
     return "未知";
 }
@@ -268,14 +258,29 @@ void execute_move( int from_index, bool all )
 void draw_pane( int index, const slash_snapshot &snap )
 {
     pane_state &pane = g_panes[index];
+    avatar &you = get_avatar();
     ImGui::PushID( index );
     if( ImGui::BeginChild( "pane", ImVec2( 0.0f, 0.0f ), true ) ) {
         // ---- source selector -------------------------------------------------
         ImGui::TextColored( ImVec4( 0.55f, 0.82f, 1.0f, 1.0f ), "%s", index == 0 ? "左栏" : "右栏" );
         ImGui::SameLine();
         ImGui::SetNextItemWidth( 260.0f );
-        const char *kind_label = source_kind_label( pane.source.kind );
-        if( ImGui::BeginCombo( "##source_kind", kind_label ) ) {
+        const std::string kind_label = pane_source_label( pane.source );
+        const std::vector<ui2::gear::container_target> targets =
+            ui2::gear::container_targets( you );
+        struct container_option {
+            const ui2::gear::container_target *target = nullptr;
+            std::optional<slash_container_ref> ref;
+        };
+        std::vector<container_option> options;
+        options.reserve( targets.size() );
+        for( const ui2::gear::container_target &target : targets ) {
+            if( target.ptr != nullptr ) {
+                options.push_back( { .target = &target,
+                                     .ref = slash_container_ref_of( you, *target.ptr ) } );
+            }
+        }
+        if( ImGui::BeginCombo( "##source_kind", kind_label.c_str() ) ) {
             const std::pair<slash_source_kind, const char *> kinds[] = {
                 { slash_source_kind::inventory, "背包" },
                 { slash_source_kind::ground, "地面" },
@@ -287,6 +292,32 @@ void draw_pane( int index, const slash_snapshot &snap )
                 if( ImGui::Selectable( label, pane.source.kind == kind ) ) {
                     pane.source.kind = kind;
                     pane.checked.clear();
+                }
+            }
+            // Container sources are listed directly instead of adding a second
+            // combo: selecting the source and the container is one decision.
+            ImGui::Separator();
+            if( options.empty() ) {
+                ImGui::TextDisabled( "（身上没有可用容器）" );
+            }
+            int menu_index = 0;
+            for( const container_option &option : options ) {
+                const std::optional<slash_container_ref> &ref = option.ref;
+                const bool selected = ref && pane.source.kind == slash_source_kind::container &&
+                                      slash_same_container( pane.source.container, *ref );
+                char label[384];
+                std::snprintf( label, sizeof( label ), "容器：%s##container_menu%d",
+                               option.target->path.c_str(), menu_index++ );
+                if( !ref ) {
+                    ImGui::BeginDisabled();
+                }
+                if( ImGui::Selectable( label, selected ) && ref ) {
+                    pane.source.kind = slash_source_kind::container;
+                    pane.source.container = *ref;
+                    pane.checked.clear();
+                }
+                if( !ref ) {
+                    ImGui::EndDisabled();
                 }
             }
             ImGui::EndCombo();
@@ -324,6 +355,42 @@ void draw_pane( int index, const slash_snapshot &snap )
 
         ImGui::SetNextItemWidth( -1.0f );
         ImGui::InputTextWithHint( "##filter", "过滤名称…", pane.filter, IM_ARRAYSIZE( pane.filter ) );
+
+        // One-click container picks: selecting the source and the container is
+        // the first step of `put into container`, so it must cost one click.
+        // The row wraps instead of growing a second selector, and nested
+        // containers are included so every container keeps the same cost.
+        const bool any_container = std::ranges::any_of( options, []( const container_option &option ) {
+            return option.ref.has_value();
+        } );
+        if( any_container ) {
+            ImGui::TextDisabled( "容器快捷：" );
+            const float available_width = ImGui::GetContentRegionAvail().x;
+            float used_width = 0.0f;
+            int shown = 0;
+            for( const container_option &option : options ) {
+                if( !option.ref ) {
+                    continue;
+                }
+                char label[320];
+                std::snprintf( label, sizeof( label ), "%s##quick_container%d",
+                               option.target->path.c_str(), shown++ );
+                const float button_width = ImGui::CalcTextSize( option.target->path.c_str() ).x +
+                                           ImGui::GetStyle().FramePadding.x * 2.0f +
+                                           ImGui::GetStyle().ItemSpacing.x;
+                if( used_width > 0.0f && used_width + button_width > available_width ) {
+                    used_width = 0.0f;
+                } else {
+                    ImGui::SameLine();
+                }
+                if( ImGui::SmallButton( label ) ) {
+                    pane.source.kind = slash_source_kind::container;
+                    pane.source.container = *option.ref;
+                    pane.checked.clear();
+                }
+                used_width += button_width;
+            }
+        }
 
         if( !snap.available ) {
             ImGui::TextColored( ImVec4( 0.95f, 0.55f, 0.35f, 1.0f ), "%s",

@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_SLASH_INVENTORY_H
 #define CATA_SRC_SLASH_INVENTORY_H
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,8 @@ enum class slash_source_kind {
     all_around,
     /// AIM_DRAGGED: the vehicle the avatar is currently grabbing.
     dragged_vehicle,
+    /// One reachable item container (worn/wielded/backpack or nested).
+    container,
 };
 
 enum class slash_sort {
@@ -36,10 +39,53 @@ enum class slash_sort {
     count,
 };
 
+/// Where a container's root item is carried. The key intentionally ignores the
+/// container's contents: a container pane stays on the same container while its
+/// contents change in place, which a content fingerprint could not do.
+enum class slash_container_root {
+    backpack,
+    worn,
+    wielded,
+};
+
+/// One validated step of a nested container chain. The index alone is not an
+/// identity: adding/removing a sibling shifts it, so every level also records
+/// the exact item address, type and shell fingerprint captured with that index.
+struct slash_container_level {
+    /// Position inside the parent's all_items_top() at capture time.
+    int index = -1;
+    /// Exact instance captured at that position. Compared, never dereferenced,
+    /// when the reference is resolved again.
+    item *ptr = nullptr;
+    itype_id type;
+    /// Type, birthday and damage at capture time; rejects address reuse.
+    std::string shell;
+};
+
+struct slash_container_ref {
+    slash_container_root root = slash_container_root::backpack;
+    itype_id root_type;
+    /// Type, birthday and damage of the root item, i.e. stable instance state
+    /// that does not change when its contents move in or out.
+    std::string root_shell;
+    /// Exact root instance captured with the reference.
+    item *root_ptr = nullptr;
+    /// One entry per nested level, root's direct children first. Resolution
+    /// re-checks index, address, type and shell at every level and fails
+    /// explicitly on any mismatch instead of redirecting to a sibling.
+    std::vector<slash_container_level> chain;
+    /// Type of the selected container, checked after walking `chain`.
+    itype_id container_type;
+    /// Display only, never used for resolution.
+    std::string path;
+};
+
 struct slash_source {
     slash_source_kind kind = slash_source_kind::inventory;
     /// Only used by ground/vehicle sources; relative to the avatar.
     tripoint_rel_ms offset = tripoint_rel_ms::zero();
+    /// Only used by the container source.
+    slash_container_ref container;
 };
 
 struct slash_row {
@@ -96,6 +142,20 @@ struct slash_move_report {
 /// Stable identity for a row inside one snapshot: category|type|stack slot.
 auto slash_row_key( const slash_row &row ) -> std::string;
 
+/// Build a persistent container reference for a reachable container item.
+/// Returns nothing when the item is not carried or cannot be named uniquely.
+auto slash_container_ref_of( Character &who, item &container )
+-> std::optional<slash_container_ref>;
+
+/// Resolve a container reference against the live character. Every level is
+/// re-validated (index, address, type, shell) on each use; any drift or removal
+/// returns null so callers show "container invalid, select again" instead of
+/// silently moving items into a same-type sibling.
+auto slash_resolve_container( Character &who, const slash_container_ref &ref ) -> item *;
+
+/// Structural equality; the display path is ignored.
+auto slash_same_container( const slash_container_ref &a, const slash_container_ref &b ) -> bool;
+
 auto slash_source_label( const slash_source &source ) -> std::string;
 
 /// Build the rows for one pane. The snapshot is cheap and rebuilt every frame.
@@ -113,6 +173,12 @@ auto slash_visible_rows( const slash_snapshot &snap, const std::string &needle,
 /// The whole selection is validated first (same source, capacity, liquids), so a
 /// rejected batch leaves every item untouched. On success the panel rebuilds its
 /// snapshots on the next frame and shows the new totals without closing.
+///
+/// A checked row is a whole stack, so this moves every item in it for every
+/// destination, container included. The equipment window's "move into
+/// container" moves one instance per click; the difference is deliberate (the
+/// dual pane's existing contract is whole-row movement) and per-item quantity
+/// control is stage 2. A single item, the common case, behaves identically.
 auto slash_move_rows( Character &who, const slash_source &from, const slash_source &to,
                       const std::vector<slash_move_request> &requests ) -> slash_move_report;
 
