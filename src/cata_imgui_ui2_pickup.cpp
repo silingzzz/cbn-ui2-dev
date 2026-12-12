@@ -50,6 +50,9 @@ namespace
 
 std::optional<panel_state> g_state;
 bool g_open = false;
+// Empty means "ask the live ImGui context"; tests pin one side of the gate so
+// the panel and the legacy fallback can both be proven headless.
+std::optional<bool> g_available_override;
 // Enter also produces a text event on some platforms; swallow that duplicate so
 // one press confirms once, exactly like the legacy input loop.
 bool g_swallow_enter_text = false;
@@ -327,7 +330,12 @@ panel_state::panel_state( open_options options )
 
 auto available() -> bool
 {
-    return cata_imgui::initialized();
+    return g_available_override.value_or( cata_imgui::initialized() );
+}
+
+void set_available_for_test( std::optional<bool> available )
+{
+    g_available_override = available;
 }
 
 auto open( open_options options ) -> bool

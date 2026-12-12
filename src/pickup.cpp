@@ -668,7 +668,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
 #if defined( TILES )
         // UI 2.0 reskin: the same model and the same action set, drawn by ImGui.
         // The legacy window below stays as the fallback when the overlay is off.
-        if( ui2::pickup_panel::available() ) {
+        if( pickup::uses_imgui_panel() ) {
             const auto itemsH = std::min( 25, TERMY / 2 );
             const auto pickupBorderRows = 3;
             const auto maxmaxitems = TERMY - ( itemsH + pickupBorderRows );

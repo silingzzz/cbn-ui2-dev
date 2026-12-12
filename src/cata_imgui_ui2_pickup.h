@@ -63,6 +63,10 @@ struct panel_state {
 /// True when the ImGui overlay is initialized and can host the panel.
 auto available() -> bool;
 
+/// Test seam: force availability so both the panel and the legacy fallback can
+/// be exercised without a live ImGui context. Pass std::nullopt to restore.
+void set_available_for_test( std::optional<bool> available );
+
 /// Take over the pickup screen. Returns false when the overlay is unavailable,
 /// in which case the caller keeps the legacy window. Always succeeds when the
 /// overlay exists. Safe to call when the overlay is already open.

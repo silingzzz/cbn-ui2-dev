@@ -1,5 +1,6 @@
 #include "../src/map/map.h"
 #include "avatar.h"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2_pickup.h"
 #include "catch/catch.hpp"
 #include "calendar.h"
@@ -431,4 +432,53 @@ TEST_CASE( "pickup panel resolves all 18 registered actions and any-input fallba
     CHECK( resolve( '`' ) == "ANY_INPUT" );
     // The letter pool is still the legacy 54-character set.
     CHECK( pickup::all_hotkey_chars() == std::string( legacy_pickup_chars ) );
+}
+
+TEST_CASE( "pickup panel opens before the ImGui overlay is initialized",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    ui2::pickup_panel::set_available_for_test( std::nullopt );
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+
+    // The test binary never creates an ImGui context, so this is exactly the
+    // fresh-session state: the gate must report unavailable so the caller can
+    // keep the legacy window.
+    REQUIRE_FALSE( cata_imgui::initialized() );
+    CHECK_FALSE( ui2::pickup_panel::available() );
+    CHECK_FALSE( pickup::uses_imgui_panel() );
+
+    // Building the state still succeeds when the overlay is unavailable; it is
+    // the caller's gate, not open(), that decides to fall back.
+    REQUIRE( ui2::pickup_panel::open( { .rows = rows, .rows_per_page = 10 } ) );
+    CHECK( ui2::pickup_panel::is_open() );
+    ui2::pickup_panel::reset_session();
+    ui2::pickup_panel::set_available_for_test( std::nullopt );
+}
+
+TEST_CASE( "pickup gate follows availability and keeps the legacy fallback",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+
+    // Forced unavailable: the caller must keep the legacy window.
+    ui2::pickup_panel::set_available_for_test( false );
+    CHECK_FALSE( ui2::pickup_panel::available() );
+    CHECK_FALSE( pickup::uses_imgui_panel() );
+
+    // Forced available: the same gate and the panel both take the request.
+    ui2::pickup_panel::set_available_for_test( true );
+    CHECK( ui2::pickup_panel::available() );
+    CHECK( pickup::uses_imgui_panel() );
+    REQUIRE( ui2::pickup_panel::open( { .rows = rows, .rows_per_page = 10 } ) );
+    CHECK( ui2::pickup_panel::is_open() );
+
+    ui2::pickup_panel::reset_session();
+    ui2::pickup_panel::set_available_for_test( std::nullopt );
+    CHECK_FALSE( ui2::pickup_panel::available() );
 }
