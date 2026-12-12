@@ -102,6 +102,32 @@ failed summary (`Failed X test cases`, `test cases: N | M passed | K failed` or
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/selftest.ps1
 ```
 
+## Timeouts
+
+Builds and the targeted test run must have a timeout. A targeted run once stayed
+silent for 46 minutes; nothing looked wrong until it was killed by hand, and the
+kill revealed it had crashed with SIGSEGV. Without a deadline the only symptom
+of a hang or a crash is silence, so both steps are now bounded:
+
+- `-TestTimeoutSec` (default `900`): the targeted run is killed, treated as a
+  failure, and `NEXT: 超时: ...` points at the flaky/hung case (SIGSEGV or a
+  deadlock) instead of leaving someone to guess from the elapsed time.
+- `-BuildTimeoutSec` (default `1800`): each build target gets the same
+  treatment (stuck MSBuild/linker, locked output file).
+
+A timed-out step is killed as a whole process tree (`taskkill /T /F`, so the
+`cmd.exe -> cmake -> cl.exe/link.exe` chain dies too). Its partial stdout/stderr
+is written to the log before the process is reaped, followed by a
+`TIMEOUT>Ns` marker (for example `TIMEOUT>900s`) and `timeout_elapsed=<n>s`.
+Exit code and output after that point are not trustworthy evidence of a real
+test result. Pass `0` to disable a timeout; do not use `0` for unattended runs.
+
+```sh
+tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -SkipFull `
+    -TestTimeoutSec 900 -BuildTimeoutSec 1800 `
+    -ExpectCases 143 -ExpectAssertions 1957
+```
+
 ## Full suite gate
 
 `run-full-sharded.ps1` runs the whole `cata_test-tiles` suite as one serial

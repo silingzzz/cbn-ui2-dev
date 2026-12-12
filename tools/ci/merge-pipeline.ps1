@@ -29,6 +29,13 @@
   environment STOPS with NEXT "环境未就绪: ..." (environment not ready) and never
   blames the source. -VcVars also lets a machine override the probe.
 
+  Every build target and the targeted test run is bounded by a timeout
+  (-BuildTimeoutSec, default 1800; -TestTimeoutSec, default 900). A step that
+  exceeds it is killed as a whole process tree, treated as a failure, and its
+  log keeps the output it already printed plus a `TIMEOUT>Ns` line. This exists
+  because a hung targeted run once stayed silent for 46 minutes; only killing it
+  by hand revealed it had already crashed with SIGSEGV. 0 disables a timeout.
+
   The test log ends with `TEST_EXIT=<code>` and `TEST_SUMMARY=pass|fail` so
   tools/ci/self-check.ps1 can cross-check the exit code against the Catch2
   summary. A green log requires an integer `TEST_EXIT=0`; a non-zero host exit
@@ -100,6 +107,15 @@ param(
     # assertions. Must be non-zero: tests/test_main.cpp skips --rng-seed 0.
     [uint32]$RngSeed = 1234567,
 
+    # Kill the test run after this many seconds and treat it as a failure. A
+    # hung suite used to block the pipeline with no output at all; 0 disables
+    # the timeout (do not use it for unattended runs).
+    [int]$TestTimeoutSec = 900,
+
+    # Kill each build target after this many seconds and treat it as a failure.
+    # 0 disables the timeout (do not use it for unattended runs).
+    [int]$BuildTimeoutSec = 1800,
+
     # Test executable. Defaults to <BuildDir>/tests/<Config>/cata_test-tiles.exe.
     [string]$TestExe = "",
 
@@ -135,6 +151,14 @@ if ($ExpectAssertions -le 0) {
 }
 if ($RngSeed -eq 0) {
     Write-Host "ERROR: -RngSeed must be non-zero: tests/test_main.cpp only applies the seed when it is non-zero, so --rng-seed 0 leaves the game RNG unseeded and runs are not reproducible." -ForegroundColor Red
+    exit 2
+}
+if ($TestTimeoutSec -lt 0) {
+    Write-Host "ERROR: -TestTimeoutSec must be >= 0 (0 disables the timeout); the default is 900 seconds." -ForegroundColor Red
+    exit 2
+}
+if ($BuildTimeoutSec -lt 0) {
+    Write-Host "ERROR: -BuildTimeoutSec must be >= 0 (0 disables the timeout); the default is 1800 seconds." -ForegroundColor Red
     exit 2
 }
 
@@ -206,7 +230,10 @@ function Invoke-NativeLogged {
         [string]$WorkingDir,
         [string]$LogPath,
         # Log this instead of "> <exe> <args>" (used for the MSVC wrapper).
-        [string]$LogCommand = ""
+        [string]$LogCommand = "",
+        # Kill the process tree after this many seconds (0 = no timeout). A run
+        # that hangs must fail loudly instead of blocking the pipeline forever.
+        [int]$TimeoutSec = 0
     )
 
     $argText = ($ArgList | ForEach-Object {
@@ -241,9 +268,43 @@ function Invoke-NativeLogged {
 
         $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($outStream)
         $errTask = $proc.StandardError.BaseStream.CopyToAsync($errStream)
-        $proc.WaitForExit()
+
+        # Poll instead of a blocking WaitForExit(): a hung run (deadlocked test,
+        # crashed-but-alive process, stuck linker) would otherwise block this
+        # script with no output, and "no output for a long time" is the only
+        # symptom. The clock starts after the process is up.
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $timedOut = $false
+        while (-not $proc.WaitForExit(250)) {
+            if ($TimeoutSec -gt 0 -and $clock.Elapsed.TotalSeconds -ge $TimeoutSec) {
+                $timedOut = $true
+                break
+            }
+        }
+        if ($timedOut) {
+            # Kill the whole tree: the build runs behind cmd.exe -> cmake ->
+            # cl.exe/link.exe, and killing only cmd.exe leaves the work running.
+            # taskkill writes to stderr when the pid is already gone, so keep
+            # EAP=Continue for this call only.
+            $previous = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $null = & taskkill /PID $proc.Id /T /F 2>&1
+            }
+            catch { }
+            finally {
+                $ErrorActionPreference = $previous
+            }
+            try { $proc.Kill() } catch { }
+            $null = $proc.WaitForExit(30000)
+        }
+        # Collect what the run produced before it was killed: the partial
+        # stdout/stderr is the evidence for why it hung. Bounded so a child that
+        # still holds a pipe cannot block the pipeline again.
         $null = $outTask.Wait(30000)
         $null = $errTask.Wait(30000)
+
+        $elapsedSec = [int][math]::Round($clock.Elapsed.TotalSeconds)
 
         $outStream.Dispose()
         $outStream = $null
@@ -252,8 +313,20 @@ function Invoke-NativeLogged {
 
         Add-LogBytes $LogPath $tmpOut
         Add-LogBytes $LogPath $tmpErr
-        Add-LogText $LogPath ("exit_code={0}" -f $proc.ExitCode)
-        return $proc.ExitCode
+
+        $exitCode = -1
+        try { if ($proc.HasExited) { $exitCode = $proc.ExitCode } } catch { }
+        Add-LogText $LogPath ("exit_code={0}" -f $exitCode)
+        if ($timedOut) {
+            Add-LogText $LogPath ("TIMEOUT>{0}s" -f $TimeoutSec)
+            Add-LogText $LogPath ("timeout_elapsed={0}s" -f $elapsedSec)
+        }
+        return [pscustomobject]@{
+            Code       = $exitCode
+            TimedOut   = $timedOut
+            TimeoutSec = $TimeoutSec
+            ElapsedSec = $elapsedSec
+        }
     }
     finally {
         if ($outStream) { $outStream.Dispose() }
@@ -377,13 +450,20 @@ function New-MsvcWrapperScript {
 }
 
 function Invoke-InMsvcEnvironment {
-    # Run one command inside the developer environment; returns the child exit code.
-    param([string]$VcVarsPath, [string]$CommandLine, [string]$WorkingDir, [string]$LogPath)
+    # Run one command inside the developer environment; returns the child result
+    # (exit code, timeout flag, elapsed seconds).
+    param(
+        [string]$VcVarsPath,
+        [string]$CommandLine,
+        [string]$WorkingDir,
+        [string]$LogPath,
+        [int]$TimeoutSec = 0
+    )
 
     $wrapper = New-MsvcWrapperScript -VcVarsPath $VcVarsPath -CommandLine $CommandLine -WorkingDir $WorkingDir
     try {
         $display = Format-MsvcCommand -VcVarsPath $VcVarsPath -CommandLine $CommandLine -WorkingDir $WorkingDir
-        return Invoke-NativeLogged -Exe "cmd" -ArgList @("/d", "/c", $wrapper) -WorkingDir $WorkingDir -LogPath $LogPath -LogCommand $display
+        return Invoke-NativeLogged -Exe "cmd" -ArgList @("/d", "/c", $wrapper) -WorkingDir $WorkingDir -LogPath $LogPath -LogCommand $display -TimeoutSec $TimeoutSec
     }
     finally {
         Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue
@@ -393,10 +473,11 @@ function Invoke-InMsvcEnvironment {
 function Test-MsvcToolchain {
     # Prove cl.exe is usable inside the wrapper and read its version. Missing
     # toolset -> 9001; unreadable working dir -> 9002; no cl -> 9009.
-    param([string]$VcVarsPath, [string]$LogPath)
+    param([string]$VcVarsPath, [string]$LogPath, [int]$TimeoutSec = 0)
 
-    $code = Invoke-InMsvcEnvironment -VcVarsPath $VcVarsPath -CommandLine "cl" `
-        -WorkingDir ([System.IO.Path]::GetTempPath()) -LogPath $LogPath
+    $probe = Invoke-InMsvcEnvironment -VcVarsPath $VcVarsPath -CommandLine "cl" `
+        -WorkingDir ([System.IO.Path]::GetTempPath()) -LogPath $LogPath -TimeoutSec $TimeoutSec
+    $code = $probe.Code
 
     $text = ""
     if (Test-Path -LiteralPath $LogPath) { $text = Get-Content -LiteralPath $LogPath -Raw }
@@ -408,15 +489,17 @@ function Test-MsvcToolchain {
     }
 
     $detail = ""
-    if ($code -eq 9001) { $detail = "（vcvars64.bat 自身失败：MSVC 工具集可能未安装）" }
+    if ($probe.TimedOut) { $detail = ("（cl.exe 在 {0} 秒内没有返回，已按超时终止）" -f $probe.TimeoutSec) }
+    elseif ($code -eq 9001) { $detail = "（vcvars64.bat 自身失败：MSVC 工具集可能未安装）" }
     elseif ($code -eq 9002) { $detail = "（工作目录不可进入）" }
     elseif ($code -eq 9009 -or -not $version) { $detail = ("（cl.exe 没有运行，exit {0}）" -f $code) }
 
     return [pscustomobject]@{
-        Ok      = ($code -eq 0 -and [bool]$version)
-        Code    = $code
-        Version = $version
-        Detail  = $detail
+        Ok       = ($code -eq 0 -and [bool]$version -and -not $probe.TimedOut)
+        Code     = $code
+        Version  = $version
+        Detail   = $detail
+        TimedOut = $probe.TimedOut
     }
 }
 
@@ -803,6 +886,7 @@ Write-Host ("  script repo : {0}" -f $scriptRepo)
 Write-Host ("  main repo   : {0}" -f $MainRepo)
 Write-Host ("  build dir   : {0}" -f $BuildDir)
 Write-Host ("  log root    : {0}" -f $LogRoot)
+Write-Host ("  timeouts    : test {0}s, build {1}s (0 = none)" -f $TestTimeoutSec, $BuildTimeoutSec)
 Write-Host ("  dry run     : {0}" -f [bool]$DryRun)
 
 # ---------------------------------------------------------------------------
@@ -901,7 +985,7 @@ Add-LogText $preLog ("msvc_vcvars={0}" -f $vcVarsPath)
 
 $envLog = New-StepLog -Step "msvc-env" -Commit $head
 Add-LogText $envLog ("vcvars={0}`nsource={1}" -f $vcVarsPath, $msvc.Source)
-$toolchain = Test-MsvcToolchain -VcVarsPath $vcVarsPath -LogPath $envLog
+$toolchain = Test-MsvcToolchain -VcVarsPath $vcVarsPath -LogPath $envLog -TimeoutSec $BuildTimeoutSec
 if (-not $toolchain.Ok) {
     Stop-Pipeline -Step "preflight-env" `
         -Why ("环境未就绪：找到 vcvars64.bat（{0}）但 cl.exe 不可用{1}" -f $vcVarsPath, $toolchain.Detail) `
@@ -963,17 +1047,25 @@ foreach ($target in $targets) {
         if (-not (Test-Path -LiteralPath $BuildDir)) {
             $dryRunWarnings++
             Write-Host ("DRY-RUN build {0}: WARN build directory missing ({1}); a real run would stop here" -f $target, $BuildDir) -ForegroundColor Yellow
-            Add-LogText $buildLog ("dry_run=1`nwarn=build directory missing`nvcvars={0}`nwould_run={1}" -f $vcVarsPath, $wrappedBuild)
-            Write-Host ("DRY-RUN build {0}: would run {1}" -f $target, $wrappedBuild)
+            Add-LogText $buildLog ("dry_run=1`nwarn=build directory missing`nvcvars={0}`ntimeout_sec={1}`nwould_run={2}" -f $vcVarsPath, $BuildTimeoutSec, $wrappedBuild)
+            Write-Host ("DRY-RUN build {0}: would run {1} (timeout {2}s)" -f $target, $wrappedBuild, $BuildTimeoutSec)
             continue
         }
-        Add-LogText $buildLog ("dry_run=1`nvcvars={0}`nwould_run={1}" -f $vcVarsPath, $wrappedBuild)
-        Write-Host ("DRY-RUN build {0}: would run {1}" -f $target, $wrappedBuild)
+        Add-LogText $buildLog ("dry_run=1`nvcvars={0}`ntimeout_sec={1}`nwould_run={2}" -f $vcVarsPath, $BuildTimeoutSec, $wrappedBuild)
+        Write-Host ("DRY-RUN build {0}: would run {1} (timeout {2}s)" -f $target, $wrappedBuild, $BuildTimeoutSec)
         continue
     }
     Add-LogText $buildLog ("vcvars={0}" -f $vcVarsPath)
     Add-LogText $buildLog ("build={0}" -f $buildCommand)
-    $code = Invoke-InMsvcEnvironment -VcVarsPath $vcVarsPath -CommandLine $buildCommand -WorkingDir $MainRepo -LogPath $buildLog
+    Add-LogText $buildLog ("timeout_sec={0}" -f $BuildTimeoutSec)
+    $build = Invoke-InMsvcEnvironment -VcVarsPath $vcVarsPath -CommandLine $buildCommand -WorkingDir $MainRepo -LogPath $buildLog -TimeoutSec $BuildTimeoutSec
+    if ($build.TimedOut) {
+        Stop-Pipeline -Step ("build " + $target) `
+            -Why ("TIMEOUT>{0}s: cmake build for {1} produced no exit within the timeout and was killed; only the output it already printed is in the log" -f $BuildTimeoutSec, $target) `
+            -Next ("超时：build {0} 在 {1} 秒内没有结束，已强制终止（已产出的输出保留在日志里）。可能是 MSBuild/链接器挂死或文件被占用；先看日志末尾，确认没有残留的 cata_test-tiles/cataclysm-bn-tiles/cl/link 进程（必要时 taskkill /T），再重跑；确认构建本身很慢时再加 -BuildTimeoutSec 放宽。这是超时，不是源码错误：{2}" -f $target, $BuildTimeoutSec, $buildLog) `
+            -LogPath $buildLog
+    }
+    $code = $build.Code
     if ($code -ne 0) {
         $advice = Get-BuildFailureAdvice -LogPath $buildLog
         Stop-Pipeline -Step ("build " + $target) -Why ("cmake build failed with exit code {0}{1}" -f $code, $advice.Why) `
@@ -1003,16 +1095,24 @@ if ($DryRun) {
     if (-not (Test-Path -LiteralPath $TestExe)) {
         $dryRunWarnings++
         Write-Host ("DRY-RUN test: WARN test executable missing ({0}); a real run would stop here" -f $TestExe) -ForegroundColor Yellow
-        Add-LogText $testLog ("dry_run=1`nwarn=test executable missing`nwould_run={0} {1}`nworking_dir={2}" -f $TestExe, $testArgText, $MainRepo)
-        Write-Host ("DRY-RUN test: would run `"{0}`" {1} in {2}" -f $TestExe, $testArgText, $MainRepo)
+        Add-LogText $testLog ("dry_run=1`nwarn=test executable missing`ntimeout_sec={0}`nwould_run={1} {2}`nworking_dir={3}" -f $TestTimeoutSec, $TestExe, $testArgText, $MainRepo)
+        Write-Host ("DRY-RUN test: would run `"{0}`" {1} in {2} (timeout {3}s)" -f $TestExe, $testArgText, $MainRepo, $TestTimeoutSec)
     }
     else {
-        Add-LogText $testLog ("dry_run=1`nwould_run={0} {1}`nworking_dir={2}" -f $TestExe, $testArgText, $MainRepo)
-        Write-Host ("DRY-RUN test: would run `"{0}`" {1} in {2}" -f $TestExe, $testArgText, $MainRepo)
+        Add-LogText $testLog ("dry_run=1`ntimeout_sec={0}`nwould_run={1} {2}`nworking_dir={3}" -f $TestTimeoutSec, $TestExe, $testArgText, $MainRepo)
+        Write-Host ("DRY-RUN test: would run `"{0}`" {1} in {2} (timeout {3}s)" -f $TestExe, $testArgText, $MainRepo, $TestTimeoutSec)
     }
 }
 else {
-    $code = Invoke-NativeLogged -Exe $TestExe -ArgList $testArgs -WorkingDir $MainRepo -LogPath $testLog
+    Add-LogText $testLog ("timeout_sec={0}" -f $TestTimeoutSec)
+    $testRun = Invoke-NativeLogged -Exe $TestExe -ArgList $testArgs -WorkingDir $MainRepo -LogPath $testLog -TimeoutSec $TestTimeoutSec
+    $code = $testRun.Code
+    if ($testRun.TimedOut) {
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "fail"
+        Stop-Pipeline -Step "test" -Why ("TIMEOUT>{0}s: targeted run for filter {1} produced no exit within the timeout and was killed ({2}s elapsed); only the output it already printed is in the log" -f $TestTimeoutSec, $filterText, $testRun.ElapsedSec) `
+            -Next ("超时：定向测试在 {0} 秒内没有结束，已强制终止并保留已产出的输出。可能是 flaky 挂死，先查是否有 SIGSEGV/挂起用例：看日志末尾（崩溃码 0xC0000005 即 SIGSEGV，无输出即挂起），再单独重跑该用例；确认无残留 cata_test-tiles 进程后重跑，必要时加 -TestTimeoutSec 放宽。这是超时，不是计数不足：{1}" -f $TestTimeoutSec, $testLog) `
+            -LogPath $testLog
+    }
 
     $content = Get-Content -LiteralPath $testLog -Raw
     $summary = Get-CatchSummary $content

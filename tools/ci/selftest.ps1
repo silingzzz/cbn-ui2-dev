@@ -15,7 +15,10 @@
        process from this repo's own build output, and stops with "cannot
        confirm" when process information is unreadable;
     5. the test command line must pin a non-zero `--rng-seed` so reruns are
-       reproducible (missing seed and `--rng-seed 0` are rejected).
+       reproducible (missing seed and `--rng-seed 0` are rejected);
+    6. build and test steps are bounded by a timeout: a process that never exits
+       is killed as a tree, the output it already produced is still logged, and
+       `TIMEOUT>Ns` makes the pipeline STOP as a failure.
 
   Runs without a build. Exit code 0 when all cases pass.
 #>
@@ -487,6 +490,54 @@ $run = Invoke-PsFile $mergePipeline $dryArgs
 $buildLine = @($run.Output -split "`r?`n" | Where-Object { $_ -match "DRY-RUN build cata_test-tiles: would run" }) | Select-Object -First 1
 Assert-Case "env-vcvars-in-build-command" ($run.Code -eq 0 -and $buildLine -and $buildLine.Contains($expectedVcVars) -and $buildLine -match "cmd /c" -and $buildLine -match "cmake --build") `
     ("the wrapped build command must name {0}; line: {1}" -f $expectedVcVars, $buildLine)
+
+# 9. a step that never exits must be killed at its timeout, still log what it
+#    printed before the hang, and STOP as a failure (46 minutes of silence once
+#    hid a SIGSEGV). Hang binaries print a marker first so the partial-output
+#    capture is verified, not just the kill.
+$hangBuildBin = Join-Path $tempRoot "fake-bin-hang-build"
+New-FakeExe (Join-Path $hangBuildBin "cmake.exe") 'public class FakeHangCmake { public static int Main(string[] a) { System.Console.WriteLine("PARTIAL-BUILD-OUTPUT-BEFORE-HANG"); System.Console.Out.Flush(); System.Threading.Thread.Sleep(3600000); return 0; } }'
+$hangTestExe = Join-Path $tempRoot "fake-bin-hang-test\cata_test-tiles.exe"
+New-FakeExe $hangTestExe 'public class FakeHangTest { public static int Main(string[] a) { System.Console.WriteLine("PARTIAL-OUTPUT-BEFORE-HANG"); System.Console.Out.Flush(); System.Threading.Thread.Sleep(3600000); return 0; } }'
+
+$timeoutArgsBasic = @("-Branch", "feat/selftest", "-Message", "selftest merge", "-MainRepo", $pipelineRepo,
+    "-BuildDir", $fakeBuild, "-SkipFull", "-AllowDiverged", "-VcVars", $fakeVcVars,
+    "-ExpectCases", "144", "-ExpectAssertions", "1958")
+
+# 9a. test timeout.
+$testTimeoutLogs = Join-Path $tempRoot "logs-test-timeout"
+New-Item -ItemType Directory -Force -Path $testTimeoutLogs | Out-Null
+try {
+    $env:PATH = $fakeBin + ";" + $env:PATH
+    $run = Invoke-PsFile $mergePipeline ($timeoutArgsBasic + @("-TestExe", $hangTestExe, "-LogRoot", $testTimeoutLogs, "-TestTimeoutSec", "2"))
+}
+finally {
+    $env:PATH = $oldPath
+}
+$testTimeoutLog = @(Get-ChildItem -LiteralPath $testTimeoutLogs -Filter "test-*.log" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime | Select-Object -Last 1)
+$testTimeoutText = if ($testTimeoutLog.Count -gt 0) { Get-Content -LiteralPath $testTimeoutLog[0].FullName -Raw } else { "" }
+$testTimeoutKeptOutput = $testTimeoutText -match "PARTIAL-OUTPUT-BEFORE-HANG"
+Assert-Case "test-timeout-kills-and-fails" ($run.Code -ne 0 -and $run.Output -match "STOPPED at step: test" -and $run.Output -match "TIMEOUT>2s" -and $testTimeoutText -match "TIMEOUT>2s" -and $testTimeoutKeptOutput) `
+    ("exit={0}; a hung test run must be killed at -TestTimeoutSec, log TIMEOUT>2s plus the partial output, and STOP" -f $run.Code)
+
+# 9b. build timeout: the hang lives in the fake cmake behind cmd/vcvars, so the
+#     whole process tree (cmd -> cmake) must die.
+$buildTimeoutLogs = Join-Path $tempRoot "logs-build-timeout"
+New-Item -ItemType Directory -Force -Path $buildTimeoutLogs | Out-Null
+try {
+    $env:PATH = $hangBuildBin + ";" + $fakeBin + ";" + $env:PATH
+    $run = Invoke-PsFile $mergePipeline ($timeoutArgsBasic + @("-TestExe", $fakeTestExe, "-LogRoot", $buildTimeoutLogs, "-BuildTimeoutSec", "2"))
+}
+finally {
+    $env:PATH = $oldPath
+}
+$buildTimeoutLog = @(Get-ChildItem -LiteralPath $buildTimeoutLogs -Filter "build-cata_test-tiles-*.log" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime | Select-Object -Last 1)
+$buildTimeoutText = if ($buildTimeoutLog.Count -gt 0) { Get-Content -LiteralPath $buildTimeoutLog[0].FullName -Raw } else { "" }
+$buildTimeoutKeptOutput = $buildTimeoutText -match "PARTIAL-BUILD-OUTPUT-BEFORE-HANG"
+Assert-Case "build-timeout-kills-and-fails" ($run.Code -ne 0 -and $run.Output -match "STOPPED at step: build cata_test-tiles" -and $run.Output -match "TIMEOUT>2s" -and $buildTimeoutText -match "TIMEOUT>2s" -and $buildTimeoutKeptOutput) `
+    ("exit={0}; a hung build must be killed at -BuildTimeoutSec, log TIMEOUT>2s plus the partial output, and STOP" -f $run.Code)
 
 Write-Host ""
 if ($script:failures -eq 0) {
