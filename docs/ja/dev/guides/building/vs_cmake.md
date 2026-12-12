@@ -142,7 +142,7 @@ cmake --build --preset windows-msvc-relwithdebinfo --target translations_compile
 cmake --install out\build\windows-tiles-sounds-x64-msvc --config RelWithDebInfo
 ```
 
-> **注:** 通常のターミナル（VS 開発者ターミナルではない）から `cmake --build` を実行すると、`CMakeUserPresets.json` に保存された VS 環境に依存します。このファイルがない場合は `setup.ps1` で再生成するか、VS 開発者コマンドプロンプトを使ってください。
+> **注:** 通常のターミナル（VS 開発者ターミナルではない）から `cmake --build` を実行すると、`CMakeUserPresets.json` に保存された VS 環境に依存します。このビルドプリセットは構成プリセットと同じ名前なので、`cmake --build --preset windows-tiles-sounds-x64-msvc` は通常の PowerShell からも動作し、VS Build Tools のみをインストールしたマシンでも同様です。このファイルがない場合は `setup.ps1` で再生成するか、VS 開発者コマンドプロンプトを使ってください。
 
 ---
 

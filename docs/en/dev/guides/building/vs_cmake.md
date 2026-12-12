@@ -206,7 +206,10 @@ cmake --install out\build\windows-tiles-sounds-x64-msvc --config RelWithDebInfo
 
 > **Note:** `cmake --build` from a plain terminal (not a VS Developer
 > terminal) relies on the baked VS environment in `CMakeUserPresets.json`.
-> If that file is missing, run `setup.ps1` to regenerate it, or use a
+> That build preset is named after the configure preset, so
+> `cmake --build --preset windows-tiles-sounds-x64-msvc` works from a normal
+> PowerShell window, including on machines that have only the VS Build Tools
+> installed. If the file is missing, run `setup.ps1` to regenerate it, or use a
 > VS Developer Command Prompt instead.
 
 ---

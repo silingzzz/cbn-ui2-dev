@@ -142,7 +142,7 @@ cmake --build --preset windows-msvc-relwithdebinfo --target translations_compile
 cmake --install out\build\windows-tiles-sounds-x64-msvc --config RelWithDebInfo
 ```
 
-> **참고:** 일반 터미널(VS 개발자 터미널이 아님)에서 `cmake --build`를 실행하면 `CMakeUserPresets.json`에 저장된 VS 환경을 사용합니다. 이 파일이 없으면 `setup.ps1`로 다시 생성하거나 VS 개발자 명령 프롬프트를 사용하세요.
+> **참고:** 일반 터미널(VS 개발자 터미널이 아님)에서 `cmake --build`를 실행하면 `CMakeUserPresets.json`에 저장된 VS 환경을 사용합니다. 이 빌드 사전 설정은 구성 사전 설정과 같은 이름이므로 `cmake --build --preset windows-tiles-sounds-x64-msvc`가 일반 PowerShell 창에서도 동작하며, VS Build Tools만 설치된 컴퓨터에서도 마찬가지입니다. 이 파일이 없으면 `setup.ps1`로 다시 생성하거나 VS 개발자 명령 프롬프트를 사용하세요.
 
 ---
 
