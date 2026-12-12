@@ -5262,4 +5262,292 @@ TEST_CASE( "aim focus matrix: strip button Enter runs that button", "[aim][ui]" 
     ui2::aim::reset_session();
 }
 
+namespace
+{
+
+/// The list child holds the checkbox/row/button ids the focus tests target.
+auto aim_test_list_window() -> ImGuiWindow *
+{
+    ImGuiContext *ctx = ImGui::GetCurrentContext();
+    if( ctx == nullptr ) {
+        return nullptr;
+    }
+    for( ImGuiWindow *window : ctx->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+auto aim_test_item_id( const char *label ) -> ImGuiID
+{
+    ImGuiWindow *list = aim_test_list_window();
+    return list == nullptr ? 0 : ImHashStr( label, 0, list->ID );
+}
+
+auto aim_test_nav_id() -> ImGuiID
+{
+    ImGuiContext *ctx = ImGui::GetCurrentContext();
+    return ctx == nullptr ? 0 : ctx->NavId;
+}
+
+} // namespace
+
+TEST_CASE( "aim focus matrix: Ctrl+Enter on a focused row never uses it", "[aim][ui]" )
+{
+    // Ctrl+Enter is the move shortcut. The row's manual Enter/Space polling used
+    // to run first and queue a "use", so the player asked to move and the item
+    // got used instead.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "move_me" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+    REQUIRE( ui2::aim::selected_index() == idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", idx );
+    const ImGuiID row_id = aim_test_item_id( row_label );
+    REQUIRE( row_id != 0 );
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( aim_test_nav_id() == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return aim_test_nav_id() == target;
+    };
+    REQUIRE( tab_to( row_id ) );
+
+    io.AddKeyEvent( ImGuiMod_Ctrl, true );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    io.AddKeyEvent( ImGuiMod_Ctrl, false );
+    draw_frame();
+
+    // No use was dispatched; the move shortcut still ran on the selected row.
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK( ui2::aim::status_text().find( "已提交" ) != std::string::npos );
+    CHECK( ui2::aim::status_text().find( "使用" ) == std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: Ctrl+Enter on a focused checkbox never toggles it", "[aim][ui]" )
+{
+    // Same chord with the checkbox focused: ImGui's own activation ignores Ctrl,
+    // so the checkbox had to drop that press explicitly instead of toggling the
+    // batch before the move ran.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "move_me" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    char chk_label[32];
+    std::snprintf( chk_label, sizeof( chk_label ), "##aim_chk%d", idx );
+    const ImGuiID chk_id = aim_test_item_id( chk_label );
+    REQUIRE( chk_id != 0 );
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( aim_test_nav_id() == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return aim_test_nav_id() == target;
+    };
+    REQUIRE( tab_to( chk_id ) );
+
+    io.AddKeyEvent( ImGuiMod_Ctrl, true );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    io.AddKeyEvent( ImGuiMod_Ctrl, false );
+    draw_frame();
+
+    CHECK( ui2::aim::checked_count() == 0 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    // The move still ran for the selected row.
+    CHECK( ui2::aim::status_text().find( "已提交" ) != std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: a refused move leaves no queued use", "[aim][ui]" )
+{
+    // A wielded row cannot be moved. Ctrl+Enter must reach that refusal without
+    // having queued a use first: the old order left the use pending and the next
+    // frame executed it.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.wield( item::spawn( "flashlight" ) );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( idx >= 0 );
+    REQUIRE( snap.rows[static_cast<std::size_t>( idx )].source != aim_row_source::backpack );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", idx );
+    const ImGuiID row_id = aim_test_item_id( row_label );
+    REQUIRE( row_id != 0 );
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( aim_test_nav_id() == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return aim_test_nav_id() == target;
+    };
+    REQUIRE( tab_to( row_id ) );
+
+    io.AddKeyEvent( ImGuiMod_Ctrl, true );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    io.AddKeyEvent( ImGuiMod_Ctrl, false );
+    draw_frame();
+
+    CHECK( ui2::aim::status_text().find( "不能直接移动" ) != std::string::npos );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    // Nothing survives into the next frame to be executed later.
+    draw_frame();
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: Enter on a Tab-focused row acts on the ring row", "[aim][ui]" )
+{
+    // The action identity is the ImGui navigation focus (the ring), not the
+    // stale g_selected. Tab to a different row and Enter must use that row and
+    // make it the selection, instead of using the previously selected one.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "first" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "lighter", "second" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int selected_idx = aim_row_index_of( snap, "flashlight" );
+    const int ring_idx = aim_row_index_of( snap, "lighter" );
+    REQUIRE( selected_idx >= 0 );
+    REQUIRE( ring_idx >= 0 );
+    REQUIRE( selected_idx != ring_idx );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, selected_idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", ring_idx );
+    const ImGuiID ring_id = aim_test_item_id( row_label );
+    REQUIRE( ring_id != 0 );
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( aim_test_nav_id() == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return aim_test_nav_id() == target;
+    };
+    REQUIRE( tab_to( ring_id ) );
+    REQUIRE( ui2::aim::selected_index() == selected_idx );
+
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    draw_frame();
+
+    const std::string ring_key = aim_row_key( snap.rows[static_cast<std::size_t>( ring_idx )] );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::use );
+    CHECK( ui2::aim::last_hotkey_event().row_key == ring_key );
+    CHECK( ui2::aim::selected_key() == ring_key );
+    CHECK( ui2::aim::has_deferred_action() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 #endif // TILES
