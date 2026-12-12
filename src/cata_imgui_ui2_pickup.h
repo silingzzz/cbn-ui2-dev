@@ -70,6 +70,19 @@ auto open( open_options options ) -> bool;
 auto is_open() -> bool;
 void set_open( bool open );
 void close();
+
+/// F10 hides the ImGui overlay while the map becomes playable again. Pickup
+/// rows hold map iterators, so hiding must fully close the panel and discard
+/// them; the next `g` captures a fresh list. Choice (a) from review.
+void on_overlay_hidden();
+
+/// Test seam: the live panel state while open, otherwise nullptr.
+auto active_state() -> const panel_state *;
+
+/// Recompute rows per page for the current terminal height, matching the
+/// legacy on_screen_resize formula and clamping the page start.
+auto apply_terminal_height( panel_state &state, int terminal_height ) -> void;
+
 void reset_session();
 
 /// Draw the panel and handle mouse widgets. Called from ui2::draw().

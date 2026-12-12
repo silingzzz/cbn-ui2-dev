@@ -175,6 +175,83 @@ TEST_CASE( "pickup panel letters, digits and two-letter codes drive the model",
            ui2::pickup_panel::effect::none );
 }
 
+TEST_CASE( "pickup panel hides fully for F10 and recaptures on reopen",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    stack.insert_with_return( item::spawn( "backpack" ) );
+    REQUIRE( stack.size() == 3 );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+
+    REQUIRE( ui2::pickup_panel::open( { .rows = rows, .rows_per_page = 10 } ) );
+    REQUIRE( ui2::pickup_panel::active_state() != nullptr );
+    CHECK( ui2::pickup_panel::active_state()->model.size() == 3 );
+
+    // F10 hides the overlay while the world becomes playable. Choice (a): the
+    // panel closes and drops every map iterator instead of keeping them alive.
+    ui2::pickup_panel::on_overlay_hidden();
+    CHECK_FALSE( ui2::pickup_panel::is_open() );
+    CHECK( ui2::pickup_panel::active_state() == nullptr );
+    CHECK_FALSE( ui2::pickup_panel::has_deferred_action() );
+
+    // The world changed while the panel was gone; reopening must recapture.
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    stack.insert_with_return( item::spawn( "backpack" ) );
+    REQUIRE( stack.size() == 5 );
+    const auto fresh_rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( ui2::pickup_panel::open( { .rows = fresh_rows, .rows_per_page = 10 } ) );
+    REQUIRE( ui2::pickup_panel::active_state() != nullptr );
+    CHECK( ui2::pickup_panel::active_state()->model.size() == 5 );
+    CHECK( ui2::pickup_panel::active_state()->matches.size() == 5 );
+    ui2::pickup_panel::reset_session();
+}
+
+TEST_CASE( "pickup panel filters its hotkey pool before the first frame",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+
+    REQUIRE( ui2::pickup_panel::open( { .rows = rows, .rows_per_page = 10 } ) );
+    REQUIRE( ui2::pickup_panel::active_state() != nullptr );
+    const auto &hotkeys = ui2::pickup_panel::active_state()->model.hotkeys();
+    const auto &all = pickup::all_hotkey_chars();
+    // Action bindings take letters out of the pool; the first label must already
+    // use the filtered pool, not the unfiltered 54-character one.
+    CHECK( hotkeys.chars() != all );
+    CHECK( hotkeys.chars().size() < all.size() );
+    REQUIRE( !hotkeys.chars().empty() );
+    CHECK( hotkeys.label( 0 ) == std::string( 1, hotkeys.chars()[0] ) );
+    ui2::pickup_panel::reset_session();
+}
+
+TEST_CASE( "pickup panel recomputes rows per page after a resize",
+           "[pickup][pickup_panel]" )
+{
+    clear_all_state();
+    pickup_panel_testing_stack stack;
+    for( int i = 0; i < 25; i++ ) {
+        stack.insert_with_return( item::spawn( "jeans" ) );
+    }
+    auto state = make_state( one_row_per_item( iterators_of( stack ) ), 10 );
+
+    ui2::pickup_panel::apply_terminal_height( state, 60 );
+    CHECK( state.viewport.maxitems == 25 );
+    state.viewport.selected = 24;
+    state.viewport.start = 20;
+    ui2::pickup_panel::apply_terminal_height( state, 40 );
+    CHECK( state.viewport.maxitems == 17 );
+    CHECK( state.viewport.start == 17 );
+    ui2::pickup_panel::apply_terminal_height( state, 20 );
+    CHECK( state.viewport.maxitems == 9 );
+    CHECK( state.viewport.start == 18 );
+}
+
 TEST_CASE( "pickup panel digit prefix becomes an explicit stack quantity",
            "[pickup][pickup_panel]" )
 {
@@ -304,10 +381,17 @@ TEST_CASE( "pickup panel W and w request the immediate path for the selected row
            ui2::pickup_panel::effect::changed );
     CHECK( state.viewport.selected == 0 );
     CHECK_FALSE( state.model.row( 0 ).pick );
+    state.scroll = 7;
     CHECK( ui2::pickup_panel::apply_mouse_row( state, 0, true ) ==
            ui2::pickup_panel::effect::changed );
     CHECK( state.model.row( 0 ).pick );
     CHECK( state.model.row( 1 ).pick == false );
+    // Legacy SELECT resets the description scroll; hover alone leaves it.
+    CHECK( state.scroll == 0 );
+    state.scroll = 5;
+    CHECK( ui2::pickup_panel::apply_mouse_row( state, 1, false ) ==
+           ui2::pickup_panel::effect::changed );
+    CHECK( state.scroll == 5 );
 }
 
 TEST_CASE( "pickup panel resolves all 18 registered actions and any-input fallback",

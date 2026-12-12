@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -14,8 +15,11 @@
 #include "avatar.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_shell.h"
+#include "cata_imgui_ui2_style.h"
 #include "cata_utility.h"
 #include "catacharset.h"
+#include "color.h"
+#include "cursesport.h"
 #include "game.h"
 #include "input.h"
 #include "item.h"
@@ -27,6 +31,7 @@
 #include "pickup.h"
 #include "popup.h"
 #include "rot.h"
+#include "sdltiles.h"
 #include "string_formatter.h"
 #include "string_input_popup.h"
 #include "translations.h"
@@ -268,6 +273,72 @@ auto draw_row_mark( const pickup::pickup_row &row ) -> std::string
     return "- ";
 }
 
+/// Tiles render curses colors through windowsPalette. Map the ncurses pair back
+/// to the exact RGB the legacy window would have shown.
+auto nc_color_to_imgui( const nc_color &color ) -> ImVec4
+{
+    const auto &pair = cata_cursesport::colorpairs[color.to_color_pair_index()];
+    const SDL_Color rgb = windowsPalette[static_cast<size_t>( pair.FG )];
+    return ImVec4( static_cast<float>( rgb.r ) / 255.0f,
+                   static_cast<float>( rgb.g ) / 255.0f,
+                   static_cast<float>( rgb.b ) / 255.0f, 1.0f );
+}
+
+auto default_text_color() -> ImVec4
+{
+    return ImGui::GetStyleColorVec4( ImGuiCol_Text );
+}
+
+/// Draw a translated format with `%N$s` placeholders, coloring each argument
+/// independently. Keeps the legacy load line text byte-identical while restoring
+/// the red over-capacity numbers.
+auto draw_colored_format( const std::string &format,
+                          const std::vector<std::pair<std::string, ImVec4>> &args ) -> void
+{
+    auto first_segment = true;
+    const auto emit = [&]( const std::string &text, const ImVec4 &color ) {
+        if( text.empty() ) {
+            return;
+        }
+        if( !first_segment ) {
+            ImGui::SameLine( 0.0f, 0.0f );
+        }
+        first_segment = false;
+        ImGui::PushStyleColor( ImGuiCol_Text, color );
+        ImGui::TextUnformatted( text.c_str() );
+        ImGui::PopStyleColor();
+    };
+
+    std::string literal;
+    size_t pos = 0;
+    while( pos < format.size() ) {
+        if( format[pos] == '%' && pos + 1 < format.size() &&
+            std::isdigit( static_cast<unsigned char>( format[pos + 1] ) ) ) {
+            size_t digit_end = pos + 1;
+            auto index = 0;
+            while( digit_end < format.size() &&
+                   std::isdigit( static_cast<unsigned char>( format[digit_end] ) ) ) {
+                index = index * 10 + ( format[digit_end] - '0' );
+                digit_end++;
+            }
+            if( digit_end + 1 < format.size() && format[digit_end] == '$' &&
+                format[digit_end + 1] == 's' ) {
+                emit( literal, default_text_color() );
+                literal.clear();
+                if( index >= 1 && index <= static_cast<int>( args.size() ) ) {
+                    emit( args[static_cast<size_t>( index - 1 )].first,
+                          args[static_cast<size_t>( index - 1 )].second );
+                }
+                pos = digit_end + 2;
+                continue;
+            }
+        }
+        literal.push_back( format[pos] );
+        pos++;
+    }
+    emit( literal, default_text_color() );
+}
+
 } // namespace
 
 panel_state::panel_state( open_options options )
@@ -297,6 +368,11 @@ auto open( open_options options ) -> bool
     g_state.emplace( std::move( options ) );
     g_open = true;
     g_swallow_enter_text = false;
+    // Filter the hotkey pool before the first frame too; otherwise a key that
+    // arrives between open() and the first draw could see action-bound letters.
+    input_context ctxt = make_context();
+    g_state->model.set_hotkeys(
+        ctxt.get_available_single_char_hotkeys( pickup::all_hotkey_chars() ) );
     return true;
 }
 
@@ -317,6 +393,33 @@ void set_open( bool open )
 void close()
 {
     set_open( false );
+}
+
+void on_overlay_hidden()
+{
+    // Discard every world iterator held by the panel; no handle survives while
+    // the map can change. Reopening goes through open() and recaptures. Pending
+    // filter/help/direct requests belong to the closed screen, so drop them too.
+    g_request = pending_request{};
+    set_open( false );
+}
+
+auto active_state() -> const panel_state *
+{
+    return g_state ? &*g_state : nullptr;
+}
+
+auto apply_terminal_height( panel_state &state, int terminal_height ) -> void
+{
+    const auto items_height = std::min( 25, terminal_height / 2 );
+    const auto border_rows = 3;
+    const auto max_rows = terminal_height - ( items_height + border_rows );
+    const auto rows_per_page = clamp<int>( static_cast<int>( state.model.size() ), 9, max_rows );
+    if( rows_per_page == state.viewport.maxitems ) {
+        return;
+    }
+    state.viewport.maxitems = rows_per_page;
+    state.viewport.clamp_to_selection();
 }
 
 void reset_session()
@@ -425,6 +528,8 @@ auto apply_mouse_row( panel_state &state, int visible_row, bool clicked ) -> eff
     if( !clicked ) {
         return effect::changed;
     }
+    // Legacy SELECT resets the item-description scroll; hover (MOUSE_MOVE) does not.
+    state.scroll = 0;
     return apply_display_index( state, visible_row,
                                 pickup::pickup_menu_model::toggle_mode::flip );
 }
@@ -537,6 +642,7 @@ void draw()
     if( state.matches.empty() ) {
         return;
     }
+    apply_terminal_height( state, TERMY );
     avatar &you = get_avatar();
     const auto item_symbols = get_option<bool>( "ITEM_SYMBOLS" );
     input_context ctxt = make_context();
@@ -558,20 +664,22 @@ void draw()
     ImGui::PushItemFlag( ImGuiItemFlags_NoNav, true );
 
     const auto prediction = state.model.prediction( you );
-    const auto fmted_weight_predict = colorize(
-                string_format( "%.1f", round_up( convert_weight( prediction.weight ), 1 ) ),
-                prediction.weight > you.weight_capacity() ? c_red : c_white );
+    const auto over_weight = prediction.weight > you.weight_capacity();
+    const auto over_volume = prediction.volume > you.volume_capacity();
+    const auto fmted_weight_predict = string_format(
+                "%.1f", round_up( convert_weight( prediction.weight ), 1 ) );
     const auto fmted_weight_capacity = string_format(
                 "%.1f", round_up( convert_weight( you.weight_capacity() ), 1 ) );
-    const auto fmted_volume_predict = colorize(
-                format_volume( prediction.volume ),
-                prediction.volume > you.volume_capacity() ? c_red : c_white );
+    const auto fmted_volume_predict = format_volume( prediction.volume );
     const auto fmted_volume_capacity = format_volume( you.volume_capacity() );
-    const auto load_text = remove_color_tags( string_format(
-                                      _( "PICK Wgt %1$s/%2$s  Vol %3$s/%4$s" ),
-                                      fmted_weight_predict, fmted_weight_capacity,
-                                      fmted_volume_predict, fmted_volume_capacity ) );
-    ImGui::TextUnformatted( load_text.c_str() );
+    const auto default_color = default_text_color();
+    const auto danger_color = nc_color_to_imgui( c_red );
+    draw_colored_format( _( "PICK Wgt %1$s/%2$s  Vol %3$s/%4$s" ), {
+        { fmted_weight_predict, over_weight ? danger_color : default_color },
+        { fmted_weight_capacity, default_color },
+        { fmted_volume_predict, over_volume ? danger_color : default_color },
+        { fmted_volume_capacity, default_color },
+    } );
     const auto weight_cap = static_cast<double>( units::to_gram( you.weight_capacity() ) );
     const auto volume_cap = static_cast<double>( units::to_milliliter( you.volume_capacity() ) );
     const auto weight_ratio = weight_cap > 0.0 ?
@@ -580,11 +688,17 @@ void draw()
     const auto volume_ratio = volume_cap > 0.0 ?
                                static_cast<float>( static_cast<double>( units::to_milliliter( prediction.volume ) ) /
                                        volume_cap ) : 0.0f;
+    ImGui::PushStyleColor( ImGuiCol_PlotHistogram,
+                           over_weight ? style::danger : style::accent );
     ImGui::ProgressBar( std::clamp( weight_ratio, 0.0f, 1.0f ), ImVec2( 300.0f, 4.0f ),
                         "Wgt" );
+    ImGui::PopStyleColor();
     ImGui::SameLine();
+    ImGui::PushStyleColor( ImGuiCol_PlotHistogram,
+                           over_volume ? style::danger : style::accent );
     ImGui::ProgressBar( std::clamp( volume_ratio, 0.0f, 1.0f ), ImVec2( 300.0f, 4.0f ),
                         "Vol" );
+    ImGui::PopStyleColor();
     ImGui::Separator();
 
     const auto row_height = ImGui::GetTextLineHeightWithSpacing();
@@ -597,25 +711,59 @@ void draw()
         for( int cur_it = start; cur_it < limit; cur_it++ ) {
             const auto true_it = state.matches[static_cast<size_t>( cur_it )];
             const auto &row = state.model.row( static_cast<size_t>( true_it ) );
+            const auto &this_item = state.model.front_item( static_cast<size_t>( true_it ) );
 
             auto letter = state.model.hotkeys().label( static_cast<size_t>( cur_it ) );
             const auto letter_width = static_cast<size_t>(
                                             std::max( 0, std::min( 3, utf8_width( letter ) ) ) );
             letter.append( 3 - letter_width, ' ' );
             const auto marker = row.parent ? "\\" : " ";
+            const auto mark = draw_row_mark( row );
             const auto name = remove_color_tags(
-                                         state.model.row_name( you, static_cast<size_t>( true_it ),
-                                                 item_symbols ) );
-            const auto line = letter + marker + draw_row_mark( row ) + " " + name;
-            const auto label = string_format( "%s##pickup_row%d", line.c_str(), cur_it );
+                                  state.model.row_name( you, static_cast<size_t>( true_it ),
+                                          item_symbols ) );
             const auto is_selected = cur_it == state.viewport.selected;
+            const auto row_color = nc_color_to_imgui( is_selected ? hilite( c_white ) :
+                                    this_item.color_in_inventory() );
+            auto marker_color = default_text_color();
+            if( row.parent ) {
+                const auto &parent = state.model.row( *row.parent );
+                marker_color = nc_color_to_imgui( parent.pick ?
+                                                  ( parent.all_children_picked ? c_light_blue : c_yellow ) :
+                                                  c_dark_gray );
+            }
+            const auto mark_color = row.pick ? nc_color_to_imgui( c_light_blue ) :
+                                    default_text_color();
 
             ImGui::PushID( cur_it );
-            if( ImGui::Selectable( label.c_str(), is_selected, ImGuiSelectableFlags_None,
+            const ImVec2 row_pos = ImGui::GetCursorScreenPos();
+            const auto row_id = string_format( "##pickup_row%d", cur_it );
+            if( ImGui::Selectable( row_id.c_str(), is_selected, ImGuiSelectableFlags_None,
                                    ImVec2( 640.0f, 0.0f ) ) ) {
                 handle_effect( apply_mouse_row( state, cur_it, true ) );
             } else if( ImGui::IsItemHovered() ) {
                 handle_effect( apply_mouse_row( state, cur_it, false ) );
+            }
+            // Colored segments keep the legacy cues: item color, hilited
+            // selected row, parent marker state, picked mark and red theft `!`.
+            auto pos = row_pos;
+            const auto draw_segment = [&]( const ImVec4 &color, const std::string &text ) {
+                if( text.empty() ) {
+                    return;
+                }
+                ImGui::GetWindowDrawList()->AddText(
+                    pos, ImGui::ColorConvertFloat4ToU32( color ), text.c_str() );
+                pos.x += ImGui::CalcTextSize( text.c_str() ).x;
+            };
+            draw_segment( row_color, letter );
+            draw_segment( marker_color, marker );
+            draw_segment( mark_color, mark );
+            draw_segment( default_text_color(), " " );
+            if( name.starts_with( "! " ) ) {
+                draw_segment( nc_color_to_imgui( c_light_red ), "! " );
+                draw_segment( row_color, name.substr( 2 ) );
+            } else {
+                draw_segment( row_color, name );
             }
             ImGui::PopID();
             if( !g_state ) {
@@ -669,7 +817,10 @@ void draw()
             const item &selected_item = state.model.front_item( static_cast<size_t>( true_it ) );
             const auto temperature = rot::temp::for_location( get_map(), selected_item );
             const auto title = "< " + remove_color_tags( selected_item.display_name() ) + " >";
+            ImGui::PushStyleColor( ImGuiCol_Text,
+                                   nc_color_to_imgui( selected_item.color_in_inventory() ) );
             ImGui::TextUnformatted( title.c_str() );
+            ImGui::PopStyleColor();
             ImGui::Separator();
             for( const iteminfo &info : selected_item.info( temperature ) ) {
                 auto line = info.bDrawName ? info.sName : "";

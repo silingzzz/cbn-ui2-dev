@@ -726,6 +726,10 @@ auto process_event( const SDL_Event &event ) -> bool
         // F10 toggles the overlay and belongs to it for this press (including
         // auto-repeat), so the game never sees the key up or the repeats.
         if( !event.key.repeat ) {
+            // (a) Hiding the overlay fully closes the pickup panel. Its rows are
+            // map item_stack iterators; keeping them while the world is playable
+            // would leave dangling handles, so the next `g` recaptures them.
+            ui2::pickup_panel::on_overlay_hidden();
             toggle();
         }
         key_owner_table[key_slot( event.key.scancode )] = KEY_OWNER_IMGUI;
