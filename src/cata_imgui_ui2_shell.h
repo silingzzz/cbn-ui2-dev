@@ -24,6 +24,7 @@ enum class panel {
     trade,
     vehicle,
     character,
+    pickup,
 };
 
 /// Draw the always-available console while the ImGui overlay is open.

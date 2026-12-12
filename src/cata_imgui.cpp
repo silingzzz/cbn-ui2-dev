@@ -19,6 +19,7 @@
 
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_interaction.h"
+#include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_world.h"
@@ -725,6 +726,10 @@ auto process_event( const SDL_Event &event ) -> bool
         // F10 toggles the overlay and belongs to it for this press (including
         // auto-repeat), so the game never sees the key up or the repeats.
         if( !event.key.repeat ) {
+            // (a) Hiding the overlay fully closes the pickup panel. Its rows are
+            // map item_stack iterators; keeping them while the world is playable
+            // would leave dangling handles, so the next `g` recaptures them.
+            ui2::pickup_panel::on_overlay_hidden();
             toggle();
         }
         key_owner_table[key_slot( event.key.scancode )] = KEY_OWNER_IMGUI;
@@ -739,6 +744,19 @@ auto process_event( const SDL_Event &event ) -> bool
     switch( event.type ) {
         case SDL_EVENT_KEY_DOWN: {
             const size_t slot = key_slot( event.key.scancode );
+            // The pickup panel is a modal re-skin of a legacy screen: every key
+            // belongs to it, including letters that arrive as TEXT_INPUT later.
+            if( g_open && ui2::pickup_panel::is_open() &&
+                ui2::pickup_panel::handle_key( static_cast<int>( event.key.key ),
+                                               ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                               ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, "pickup_key" );
+                return true;
+            }
             // Escape is layered at the event layer, in arrival order with the
             // shell hotkeys below. Drawing-time handling made `Esc` then `i`
             // inside one 30 Hz frame a race: `i` opened the panel immediately
@@ -832,6 +850,13 @@ auto process_event( const SDL_Event &event ) -> bool
                                io.WantTextInput ? 1 : 0 );
                 trace_note( note );
             }
+            if( g_open && ui2::pickup_panel::is_open() && !io.WantTextInput ) {
+                ui2::pickup_panel::handle_text( event.text.text );
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                return true;
+            }
             return g_open && io.WantTextInput;
         default:
             break;
@@ -873,6 +898,10 @@ auto process_event( const SDL_Event &event ) -> bool
         case SDL_EVENT_MOUSE_WHEEL:
             if( g_mouse_passthrough ) {
                 return pointer_over_interactive_window( event_mouse );
+            }
+            if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::pickup_panel::is_open() ) {
+                ui2::pickup_panel::handle_wheel( event.wheel.y );
+                return true;
             }
             return io.WantCaptureMouse;
         default:
@@ -985,7 +1014,8 @@ auto render( SDL_Renderer *renderer ) -> void
     // Keep SDL text input in step with whoever currently owns the keyboard:
     // the game whenever the overlay is hidden, an ImGui text widget while one
     // is focused, and neither while a button-only overlay owns the keys.
-    sync_text_input( !g_open || ImGui::GetIO().WantTextInput );
+    sync_text_input( !g_open || ImGui::GetIO().WantTextInput ||
+                     ui2::pickup_panel::is_open() );
     trace_frame();
     if( g_clear_text_focus ) {
         // Drop any focused widget so a closed overlay stops consuming keys.
