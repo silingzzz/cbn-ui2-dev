@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "aim_action.h"
 #include "aim_snapshot.h"
@@ -4963,6 +4964,299 @@ TEST_CASE( "aim move block with worn row and batch selection", "[aim][ui]" )
     CHECK( state.row_key == ui2::aim::selected_key() );
     CHECK( state.amount >= 1 );
     CHECK( state.amount <= state.amount_max );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: row Space uses the selected row", "[aim][ui]" )
+{
+    // The row's own Selectable owns Enter/Space while the row has keyboard
+    // focus. Space used to be a dead key: the Selectable returned true and the
+    // return value was dropped, so the selected row was never used. Keep the
+    // mouse-ring state irrelevant here: a mouse click hides ImGui's nav cursor,
+    // and the row must still take the key.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "use_me" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+    REQUIRE( ui2::aim::selected_index() == idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+    ImGui::SetNavCursorVisible( false );
+
+    ImGuiWindow *list = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+            list = window;
+            break;
+        }
+    }
+    REQUIRE( list != nullptr );
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", idx );
+    const ImGuiID row_id = ImHashStr( row_label, 0, list->ID );
+    REQUIRE( row_id != 0 );
+
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( ImGui::GetCurrentContext()->NavId == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return ImGui::GetCurrentContext()->NavId == target;
+    };
+    REQUIRE( tab_to( row_id ) );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    // A mouse click hid the cursor; the focused row still owns Space.
+    ImGui::SetNavCursorVisible( false );
+    io.AddKeyEvent( ImGuiKey_Space, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Space, false );
+    draw_frame();
+
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::use );
+    CHECK( ui2::aim::last_hotkey_event().accepted );
+    CHECK( ui2::aim::has_deferred_action() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: checkbox Enter only toggles the check", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "check_me" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    ImGuiWindow *list = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+            list = window;
+            break;
+        }
+    }
+    REQUIRE( list != nullptr );
+    char chk_label[32];
+    std::snprintf( chk_label, sizeof( chk_label ), "##aim_chk%d", idx );
+    const ImGuiID chk_id = ImHashStr( chk_label, 0, list->ID );
+    REQUIRE( chk_id != 0 );
+
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( ImGui::GetCurrentContext()->NavId == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return ImGui::GetCurrentContext()->NavId == target;
+    };
+    REQUIRE( tab_to( chk_id ) );
+
+    // The checkbox really reached the tab sequence, and the ring it shows is the
+    // actual focused item. A mouse click may hide that ring while the item keeps
+    // focus; Enter must still toggle it and never run the row's use.
+    ImGui::SetNavCursorVisible( false );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    draw_frame();
+
+    CHECK( ui2::aim::checked_count() == 1 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    draw_frame();
+    CHECK( ui2::aim::checked_count() == 0 );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: checkbox Space only toggles the check", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "check_me" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    ImGuiWindow *list = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+            list = window;
+            break;
+        }
+    }
+    REQUIRE( list != nullptr );
+    char chk_label[32];
+    std::snprintf( chk_label, sizeof( chk_label ), "##aim_chk%d", idx );
+    const ImGuiID chk_id = ImHashStr( chk_label, 0, list->ID );
+    REQUIRE( chk_id != 0 );
+
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( ImGui::GetCurrentContext()->NavId == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return ImGui::GetCurrentContext()->NavId == target;
+    };
+    REQUIRE( tab_to( chk_id ) );
+
+    // The matrix's second Space cell: a focused checkbox toggles its check and
+    // never falls through to the row's use.
+    ImGui::SetNavCursorVisible( false );
+    io.AddKeyEvent( ImGuiKey_Space, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Space, false );
+    draw_frame();
+
+    CHECK( ui2::aim::checked_count() == 1 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    io.AddKeyEvent( ImGuiKey_Space, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Space, false );
+    draw_frame();
+    CHECK( ui2::aim::checked_count() == 0 );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: strip button Enter runs that button", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "jeans", "wear_me" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "jeans" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    ImGuiWindow *list = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+            list = window;
+            break;
+        }
+    }
+    REQUIRE( list != nullptr );
+    char wear_label[64];
+    std::snprintf( wear_label, sizeof( wear_label ), "穿##aimact%d", idx );
+    const ImGuiID wear_id = ImHashStr( wear_label, 0, list->ID );
+    REQUIRE( wear_id != 0 );
+
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( ImGui::GetCurrentContext()->NavId == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return ImGui::GetCurrentContext()->NavId == target;
+    };
+    REQUIRE( tab_to( wear_id ) );
+
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    draw_frame();
+
+    // The focused strip button executes itself (wear), not the row-level use:
+    // no row hotkey event was recorded and the queued action is not a use.
+    CHECK( ui2::aim::has_deferred_action() );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
