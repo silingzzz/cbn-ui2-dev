@@ -302,15 +302,18 @@ void draw_pane( int index, const slash_snapshot &snap )
             if( options.empty() ) {
                 ImGui::TextDisabled( "（身上没有可用容器）" );
             }
+            int menu_index = 0;
             for( const container_option &option : options ) {
                 const std::optional<slash_container_ref> &ref = option.ref;
                 const bool selected = ref && pane.source.kind == slash_source_kind::container &&
                                       slash_same_container( pane.source.container, *ref );
-                const std::string label = "容器：" + option.target->path;
+                char label[384];
+                std::snprintf( label, sizeof( label ), "容器：%s##container_menu%d",
+                               option.target->path.c_str(), menu_index++ );
                 if( !ref ) {
                     ImGui::BeginDisabled();
                 }
-                if( ImGui::Selectable( label.c_str(), selected ) && ref ) {
+                if( ImGui::Selectable( label, selected ) && ref ) {
                     pane.source.kind = slash_source_kind::container;
                     pane.source.container = *ref;
                     pane.checked.clear();
