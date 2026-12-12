@@ -1583,7 +1583,7 @@ void set_open( bool open )
 
 auto handle_key( int sdl_key, bool text_input ) -> bool
 {
-    if( !g_open || text_input ) {
+    if( !g_open ) {
         return false;
     }
     const aim_nav_action action = aim_nav_action_for_key( sdl_key );
@@ -1592,9 +1592,16 @@ auto handle_key( int sdl_key, bool text_input ) -> bool
     }
     // The container picker owns the arrows while it is up: they move its cursor.
     // Any other popup (drop confirmation) keeps them to itself, so the list
-    // behind a modal never moves.
-    if( !g_container_picker_visible && ImGui::GetCurrentContext() != nullptr &&
-        ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
+    // behind a modal never moves. This asks the same aim_key_handles() the bar
+    // and draw() use, so an advertised navigation key cannot be refused here.
+    const bool has_context = ImGui::GetCurrentContext() != nullptr;
+    const bool popup_open = has_context && ImGui::IsPopupOpen(
+                                "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+    if( !aim_key_handles( key_id_for_nav( action ), {
+            .search_focused = text_input,
+            .popup_open = popup_open,
+            .container_picker_open = g_container_picker_visible,
+        } ) ) {
         return false;
     }
     switch( action ) {
@@ -2287,13 +2294,6 @@ auto aim_key_catalog() -> std::vector<aim_key_entry>
                                   _( "吃/喝" ) ) );
     keys.push_back( make_row_key( aim_key_id::row_use, row_hotkey::use, _( "使用选中行" ),
                                   _( "使用" ) ) );
-    keys.push_back( aim_key_entry{
-        .id = aim_key_id::row_letter,
-        .group = aim_key_group::row_action,
-        .label = _( "字母" ),
-        .action = _( "对当前行执行对应动作" ),
-        .bar_action = _( "对该行" ),
-    } );
 
     keys.push_back( aim_key_entry{
         .id = aim_key_id::batch_select_all,
@@ -2343,38 +2343,64 @@ auto aim_key_by_id( aim_key_id id ) -> aim_key_entry
     return {};
 }
 
+auto aim_row_action_ready( const aim_keybar_context &context ) -> bool
+{
+    // The one gate every row action shares. Keep this the only place the
+    // conditions are written: aim_hotkey_allowed() maps the legacy named struct
+    // onto it and the draw-time dispatch reads it through aim_key_handles().
+    return context.window_focused && !context.popup_open && !context.any_item_active &&
+           !context.search_focused && !context.control_down && !context.alt_down &&
+           context.row_selected;
+}
+
 auto aim_key_handles( aim_key_id id, const aim_keybar_context &context ) -> bool
 {
-    if( context.popup_open ) {
-        return id == aim_key_id::help_keys || id == aim_key_id::dismiss;
-    }
     switch( id ) {
+        case aim_key_id::help_keys:
+            // F1 opens the table, or closes it while the modal is up. Another
+            // popup owns the keyboard, so the table cannot stack over it.
+            return context.help_open || !context.popup_open;
+        case aim_key_id::dismiss:
+            // Escape is the search box's own exit and the key table's close.
+            return context.search_focused || context.help_open;
         case aim_key_id::nav_up:
         case aim_key_id::nav_down:
         case aim_key_id::nav_page_up:
         case aim_key_id::nav_page_down:
         case aim_key_id::nav_home:
         case aim_key_id::nav_end:
-            // The event layer refuses navigation while a text field owns the
-            // key. With a row selected the bar shows that row's actions (the
-            // documented selected-row line) instead of mixing both groups.
-            return !context.search_focused && !context.row_selected;
+            // handle_key() refuses navigation only while a text field owns the
+            // key or a modal popup is up; the container picker consumes arrows
+            // for its own cursor, so the nav keys still work there.
+            return !context.search_focused &&
+                   ( !context.popup_open || context.container_picker_open );
         case aim_key_id::row_wear:
         case aim_key_id::row_takeoff:
         case aim_key_id::row_container:
         case aim_key_id::row_drop:
         case aim_key_id::row_eat:
+            // Letters act on the row under the focus ring; without one the
+            // dispatch loop skips every letter, so the bar must skip them too.
+            return context.focused_row && aim_row_action_ready( context );
         case aim_key_id::row_use:
-        case aim_key_id::row_letter:
-            // Same guard draw() applies through aim_hotkey_allowed().
-            return context.row_selected && !context.search_focused;
+            // Enter activates the row's own Selectable, or falls back to the
+            // selected row when the ring is elsewhere and no widget owns Return.
+            // A focused checkbox/strip button keeps Enter for itself.
+            return aim_row_action_ready( context ) &&
+                   ( ( context.focused_row && context.row_activation ) ||
+                     ( !context.focused_row && context.row_key_allowed &&
+                       context.row_selected ) );
         case aim_key_id::batch_select_all:
+            // Ctrl+A needs only the focused panel and no text field; it works
+            // with zero checks, so it is shown even before anything is checked.
+            return context.window_focused && !context.search_focused &&
+                   !context.popup_open;
         case aim_key_id::batch_move:
-            return context.checked > 0 && !context.search_focused;
-        case aim_key_id::help_keys:
-            return true;
-        case aim_key_id::dismiss:
-            return context.search_focused;
+            // Ctrl+Enter moves the checked batch, or the selected row; with
+            // neither (or while a move is pending) it does nothing.
+            return context.window_focused && !context.search_focused &&
+                   !context.popup_open && !context.move_pending &&
+                   ( context.checked > 0 || context.row_selected );
     }
     return false;
 }
@@ -2416,18 +2442,35 @@ auto aim_keybar_text( const aim_keybar_context &context ) -> std::string
     return text;
 }
 
-auto aim_keybar_context_now( const aim_snapshot &snap ) -> aim_keybar_context
+auto aim_keybar_context_now( const aim_snapshot &snap, bool focused_row,
+                             bool row_key_allowed, bool row_activation )
+    -> aim_keybar_context
 {
-    // Liveness follows the panel's own state: a selected row, the checked
-    // count, and the search box actually wanting text input this frame.
+    // Liveness follows the panel's own state. The focus/input fields mirror the
+    // dispatch's aim_hotkey_context exactly, so the bar only advertises a row
+    // action the same frame would really run.
     const bool has_context = ImGui::GetCurrentContext() != nullptr;
+    const bool ctrl_down = has_context && ImGui::GetIO().KeyCtrl;
+    const bool alt_down = has_context && ImGui::GetIO().KeyAlt;
     return {
-        .row_selected = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ),
+        .row_selected = focused_row ||
+                        ( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ),
         .checked = static_cast<int>( g_checked_anchors.size() ),
         .search_focused = has_context && ImGui::GetIO().WantTextInput,
         // A modal prompt or the container picker owns the keys this frame, so
         // the bar does not advertise row actions that cannot run behind it.
         .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible,
+        .help_open = g_help_shown,
+        .container_picker_open = g_container_picker_visible,
+        .window_focused = has_context &&
+                          ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ),
+        .focused_row = focused_row,
+        .row_key_allowed = row_key_allowed,
+        .row_activation = row_activation,
+        .any_item_active = has_context && ImGui::IsAnyItemActive(),
+        .control_down = ctrl_down,
+        .alt_down = alt_down,
+        .move_pending = g_move_pending,
     };
 }
 
@@ -2464,11 +2507,21 @@ auto has_last_handled_key() -> bool
 auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool
 {
     // A focused search box is an active ImGui item and also wants text input;
-    // both checks are kept because a widget can report either one alone. This
-    // is the single guard the hotkey loop consults.
-    return context.panel_open && context.window_focused && !context.popup_open &&
-           context.row_selected && !context.any_item_active &&
-           !context.text_input_wanted && !context.control_down && !context.alt_down;
+    // both checks are kept because a widget can report either one alone. The
+    // row-action gate itself lives in aim_row_action_ready(), shared with the
+    // key bar and the draw-time dispatch.
+    if( !context.panel_open ) {
+        return false;
+    }
+    return aim_row_action_ready( {
+        .row_selected = context.row_selected,
+        .search_focused = context.text_input_wanted,
+        .popup_open = context.popup_open,
+        .window_focused = context.window_focused,
+        .any_item_active = context.any_item_active,
+        .control_down = context.control_down,
+        .alt_down = context.alt_down,
+    } );
 }
 
 namespace
@@ -2590,6 +2643,11 @@ void post_status_notice_for_test( const std::string &msg )
 void clear_search_focus_for_test()
 {
     g_clear_search_focus_pending = true;
+}
+
+void set_ground_open_for_test( bool open )
+{
+    g_ground_open = open;
 }
 
 auto search_keyword() -> std::string
@@ -2792,8 +2850,6 @@ void draw()
         g_checked_anchors.clear();
         g_status = "已清空批量勾选";
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled( "Ctrl+A 全选 ｜ Ctrl+Enter 移动 ｜ 回车 使用 ｜ D 丢下" );
 
     ImGui::Separator();
 
@@ -3145,8 +3201,8 @@ void draw()
     // line + their spacing). The hint line is reserved even when nothing is
     // selected so the list height never jumps when a row is picked.
     const auto &footer_style = ImGui::GetStyle();
-    const float footer_height = ImGui::GetTextLineHeight() * 3.0f +
-                                footer_style.ItemSpacing.y * 5.0f + 1.0f;
+    const float footer_height = ImGui::GetTextLineHeight() * 4.0f +
+                                footer_style.ItemSpacing.y * 6.0f + 1.0f;
     const float content_height = -footer_height;
     // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
     // and reach the rows instead of stopping at the child window boundary.
@@ -4092,21 +4148,34 @@ void draw()
     // F1 key table. The modal renders the same catalog the dispatch reads, so a
     // key listed here cannot be a key the panel stopped handling. Escape and F1
     // both close it; neither touches the selection, the checks or the scroll.
+    // The title's visible part is translated; the "##aim" id stays untranslated.
+    const std::string help_title = std::string( _( "键位表" ) ) + "##aim";
     const aim_key_entry help_key = aim_key_by_id( aim_key_id::help_keys );
     const aim_key_entry dismiss_key = aim_key_by_id( aim_key_id::dismiss );
+    const aim_keybar_context help_context{
+        .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible,
+        .help_open = g_help_shown,
+    };
     bool help_opened_now = false;
-    if( !g_help_shown && help_key.imgui_key != 0 &&
+    if( aim_key_handles( aim_key_id::help_keys, help_context ) && !g_help_shown &&
+        help_key.imgui_key != 0 &&
         ImGui::IsKeyPressed( static_cast<ImGuiKey>( help_key.imgui_key ), false ) ) {
         g_help_requested = true;
         note_handled_key( aim_key_id::help_keys );
     }
     if( g_help_requested ) {
-        ImGui::OpenPopup( "键位表##aim" );
+        ImGui::OpenPopup( help_title.c_str() );
         g_help_requested = false;
         help_opened_now = true;
     }
-    ImGui::SetNextWindowSize( ImVec2( 560.0f, 560.0f ), ImGuiCond_Appearing );
-    if( ImGui::BeginPopupModal( "键位表##aim", nullptr, ImGuiWindowFlags_NoSavedSettings ) ) {
+    // The table scrolls inside a bounded window instead of assuming a font and
+    // line count: at 1366x768 it is at most 620 px tall (144 px of margin above
+    // and below), and a taller/short display only changes that bound.
+    const float help_max_height = std::max( 360.0f, ImGui::GetIO().DisplaySize.y - 148.0f );
+    ImGui::SetNextWindowSize( ImVec2( 600.0f, std::min( 620.0f, help_max_height ) ),
+                              ImGuiCond_Appearing );
+    if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
+                                ImGuiWindowFlags_NoSavedSettings ) ) {
         ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开面板" ) );
         const std::pair<aim_key_group, const char *> groups[] = {
             { aim_key_group::nav, _( "导航" ) },
@@ -4114,21 +4183,28 @@ void draw()
             { aim_key_group::batch, _( "批量" ) },
             { aim_key_group::search_panel, _( "搜索与面板" ) },
         };
-        for( const auto &[group, title] : groups ) {
-            ImGui::Spacing();
-            ImGui::SeparatorText( title );
-            for( const aim_key_entry &entry : aim_key_catalog() ) {
-                if( entry.group != group ) {
-                    continue;
+        if( ImGui::BeginChild( "keytable_body", ImVec2( 0.0f, -ImGui::GetTextLineHeightWithSpacing() * 2.0f ),
+                               false ) ) {
+            for( const auto &[group, title] : groups ) {
+                ImGui::Spacing();
+                ImGui::SeparatorText( title );
+                for( const aim_key_entry &entry : aim_key_catalog() ) {
+                    if( entry.group != group ) {
+                        continue;
+                    }
+                    ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
                 }
-                ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+                if( group == aim_key_group::row_action ) {
+                    ImGui::TextDisabled( "%s", _( "行动作字母作用于当前焦点行。" ) );
+                }
             }
         }
-        ImGui::Spacing();
+        ImGui::EndChild();
         ImGui::Separator();
         ImGui::TextDisabled( "%s", _( "关闭后选中行、勾选与滚动位置保持不变。" ) );
         bool close_help = false;
         if( !help_opened_now && dismiss_key.imgui_key != 0 &&
+            aim_key_handles( aim_key_id::dismiss, { .help_open = true } ) &&
             ImGui::IsKeyPressed( static_cast<ImGuiKey>( dismiss_key.imgui_key ), false ) ) {
             close_help = true;
             note_handled_key( aim_key_id::dismiss );
@@ -4143,17 +4219,23 @@ void draw()
         }
         ImGui::EndPopup();
     }
-    g_help_shown = ImGui::IsPopupOpen( "键位表##aim" );
+    g_help_shown = ImGui::IsPopupOpen( help_title.c_str() );
 
     ImGui::Separator();
     // The persistent key bar: the keys that really work in the current context.
-    // It is fitted to the panel width; a 1280 px screen still shows the whole
-    // line, and the F1 table carries the full descriptions when it does not.
-    const std::string keybar = aim_keybar_text( aim_keybar_context_now( snap ) );
-    const std::string keybar_shown =
-        ellipsize_to_width( keybar, ImGui::GetContentRegionAvail().x, std::string{} );
-    g_keybar_shown = keybar_shown;
-    ImGui::TextDisabled( "%s", keybar_shown.c_str() );
+    // It wraps instead of truncating, so every advertised key stays visible at
+    // 1280 px. The row-list focus flags below are the dispatch's own, not a
+    // second opinion.
+    const bool has_focused_row = focused_row_index >= 0;
+    const bool row_key_allowed =
+        aim_row_key_fallback_allowed( strip_button_focused, row_nav_focused,
+                                      ImGui::IsAnyItemFocused() );
+    const aim_keybar_context key_context =
+        aim_keybar_context_now( snap, has_focused_row, row_key_allowed,
+                                row_nav_focused );
+    const std::string keybar = aim_keybar_text( key_context );
+    g_keybar_shown = keybar;
+    ImGui::TextWrapped( "%s", keybar.c_str() );
     {
         const ImVec2 text_min = ImGui::GetItemRectMin();
         const ImVec2 text_max = ImGui::GetItemRectMax();
@@ -4222,83 +4304,61 @@ void draw()
         _( "Data: backpack + worn + wielded (ground items: \"Ground items\" pane, or press g)" );
     ImGui::TextDisabled( "｜%s", carried_note );
 
-    // Ctrl shortcuts keep their text-input guard: they are panel commands, not
-    // row actions, and must not fire while the search box is being edited. The
-    // chord keys come from the catalog so the bar and the dispatch agree.
+    // Ctrl shortcuts ask the same predicate the bar used. The chord keys come
+    // from the catalog so a rebind moves the bar and the dispatch together.
     const aim_key_entry select_all_key = aim_key_by_id( aim_key_id::batch_select_all );
     const aim_key_entry move_key = aim_key_by_id( aim_key_id::batch_move );
-    if( !ImGui::GetIO().WantTextInput &&
-        ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) &&
-        !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
-        if( select_all_key.imgui_key != 0 &&
-            ImGui::IsKeyChordPressed( ImGuiMod_Ctrl |
-                                      static_cast<ImGuiKey>( select_all_key.imgui_key ) ) ) {
-            select_all_visible();
-            g_status = "已全选当前筛选中的背包行";
-            note_handled_key( aim_key_id::batch_select_all );
-        }
-        if( move_key.imgui_key != 0 && !g_move_pending &&
-            ImGui::IsKeyChordPressed( ImGuiMod_Ctrl |
-                                      static_cast<ImGuiKey>( move_key.imgui_key ) ) ) {
-            commit_current();
-            note_handled_key( aim_key_id::batch_move );
-        }
+    if( aim_key_handles( aim_key_id::batch_select_all, key_context ) &&
+        select_all_key.imgui_key != 0 &&
+        ImGui::IsKeyChordPressed( ImGuiMod_Ctrl |
+                                  static_cast<ImGuiKey>( select_all_key.imgui_key ) ) ) {
+        select_all_visible();
+        g_status = "已全选当前筛选中的背包行";
+        note_handled_key( aim_key_id::batch_select_all );
+    }
+    if( aim_key_handles( aim_key_id::batch_move, key_context ) &&
+        move_key.imgui_key != 0 &&
+        ImGui::IsKeyChordPressed( ImGuiMod_Ctrl |
+                                  static_cast<ImGuiKey>( move_key.imgui_key ) ) ) {
+        commit_current();
+        note_handled_key( aim_key_id::batch_move );
     }
 
-    // Direct row hotkeys. The silence conditions run first: the panel is open,
-    // the window is focused, no popup, no text field wants the letter, no
-    // Ctrl/Alt chord, and a current row exists. Letters then act on the row under
-    // the focus ring (focused_row_index), never on g_selected: Tab cannot make a
-    // letter hit another row, and a row hidden by the filter has no focused row
-    // this frame so its letter is ignored instead of being transferred.
-    const bool has_focused_row = focused_row_index >= 0;
-    const bool has_selected_row = g_selected >= 0;
-    const aim_hotkey_context hotkey_context{
-        .panel_open = g_open,
-        .window_focused = ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ),
-        .popup_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
-                                          ImGuiPopupFlags_AnyPopupLevel ),
-        .row_selected = has_focused_row || has_selected_row,
-        .any_item_active = ImGui::IsAnyItemActive(),
-        .text_input_wanted = ImGui::GetIO().WantTextInput,
-        .control_down = ImGui::GetIO().KeyCtrl,
-        .alt_down = ImGui::GetIO().KeyAlt,
-    };
-    const bool row_key_allowed =
-        aim_row_key_fallback_allowed( strip_button_focused, row_nav_focused,
-                                      ImGui::IsAnyItemFocused() );
-    if( aim_hotkey_allowed( hotkey_context ) ) {
-        bool letter_fired = false;
+    // Direct row hotkeys. Letters act on the row under the focus ring
+    // (focused_row_index), never on g_selected: Tab cannot make a letter hit
+    // another row, and a row hidden by the filter has no focused row this frame
+    // so its letter is ignored instead of being transferred. Each entry asks
+    // aim_key_handles() first, so a key the bar hides is also not dispatched.
+    bool letter_fired = false;
+    for( const aim_key_entry &entry : aim_key_catalog() ) {
+        if( entry.group != aim_key_group::row_action ||
+            entry.hotkey == row_hotkey::none ||
+            entry.hotkey == row_hotkey::use || entry.imgui_key == 0 ) {
+            continue;
+        }
+        if( !aim_key_handles( entry.id, key_context ) ) {
+            continue;
+        }
+        if( ImGui::IsKeyPressed( static_cast<ImGuiKey>( entry.imgui_key ), false ) ) {
+            apply_row_hotkey_at( snap, focused_row_index, entry.hotkey );
+            note_handled_key( entry.id );
+            letter_fired = true;
+            break;
+        }
+    }
+    // Enter keeps its selected-row fallback only when the ring is not on a
+    // row; with a focused row the row activation already owns the key.
+    const aim_key_entry use_key = aim_key_by_id( aim_key_id::row_use );
+    if( !letter_fired && !row_nav_use_fired && use_key.imgui_key != 0 &&
+        aim_key_handles( aim_key_id::row_use, key_context ) &&
+        ( ImGui::IsKeyPressed( static_cast<ImGuiKey>( use_key.imgui_key ) ) ||
+          ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
         if( has_focused_row ) {
-            // Walk the catalog's row keys, not a second hand-written list. A
-            // rebind therefore moves the bar, the table and the dispatch at once.
-            for( const aim_key_entry &entry : aim_key_catalog() ) {
-                if( entry.group != aim_key_group::row_action ||
-                    entry.hotkey == row_hotkey::none ||
-                    entry.hotkey == row_hotkey::use || entry.imgui_key == 0 ) {
-                    continue;
-                }
-                if( ImGui::IsKeyPressed(
-                        static_cast<ImGuiKey>( entry.imgui_key ), false ) ) {
-                    apply_row_hotkey_at( snap, focused_row_index, entry.hotkey );
-                    note_handled_key( entry.id );
-                    letter_fired = true;
-                    break;
-                }
-            }
-        }
-        // Enter keeps its selected-row fallback only when the ring is not on a
-        // row; with a focused row the activation above (or the strip button /
-        // checkbox itself) already owns the key.
-        const aim_key_entry use_key = aim_key_by_id( aim_key_id::row_use );
-        if( !letter_fired && !has_focused_row && row_key_allowed && !row_nav_use_fired &&
-            g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) &&
-            use_key.imgui_key != 0 &&
-            ( ImGui::IsKeyPressed( static_cast<ImGuiKey>( use_key.imgui_key ) ) ||
-              ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
+            apply_row_hotkey_at( snap, focused_row_index, row_hotkey::use );
+        } else {
             apply_row_hotkey( row_hotkey::use );
-            note_handled_key( aim_key_id::row_use );
         }
+        note_handled_key( aim_key_id::row_use );
     }
 
     ImGui::End();

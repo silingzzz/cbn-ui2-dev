@@ -6385,13 +6385,18 @@ TEST_CASE( "aim key bar follows selection checks and search focus", "[aim][ui]" 
     CHECK( idle.find( "PgUp 翻页" ) != std::string::npos );
     CHECK( idle.find( "F1 键位表" ) != std::string::npos );
     CHECK( idle.find( "W 穿" ) == std::string::npos );
-    CHECK( idle.find( "Ctrl+A" ) == std::string::npos );
+    // Ctrl+A works with zero checks and is part of the batch group.
+    CHECK( idle.find( "Ctrl+A 全选" ) != std::string::npos );
 
     // A selected row lists the documented action keys in the documented order.
     const int jeans_index = aim_row_index_of( snap, "jeans" );
     REQUIRE( jeans_index >= 0 );
     ui2::aim::select_row( snap, jeans_index );
-    const ui2::aim::aim_keybar_context selected = ui2::aim::aim_keybar_context_now( snap );
+    const ui2::aim::aim_keybar_context selected{
+        .row_selected = true,
+        .focused_row = true,
+        .row_activation = true,
+    };
     REQUIRE( selected.row_selected );
     CHECK_FALSE( selected.search_focused );
     const std::string row_text = ui2::aim::aim_keybar_text( selected );
@@ -6406,12 +6411,18 @@ TEST_CASE( "aim key bar follows selection checks and search focus", "[aim][ui]" 
         }
         return true;
     };
-    CHECK( in_order( { "W 穿", "T 脱", "C 放入容器", "D 丢下", "E 吃/喝", "Enter 使用",
-                       "字母 对该行", "F1 键位表" } ) );
+    CHECK( in_order( { "↑ 上移", "↓ 下移", "W 穿", "T 脱", "C 放入容器", "D 丢下", "E 吃/喝",
+                       "Enter 使用", "Ctrl+A 全选", "F1 键位表" } ) );
+    CHECK( row_text.find( "字母" ) == std::string::npos );
 
     // One checked row adds the batch keys and the count of rows they move.
     REQUIRE( ui2::aim::toggle_checked_row( snap, aim_row_index_of( snap, "bread" ) ) );
-    const ui2::aim::aim_keybar_context checked = ui2::aim::aim_keybar_context_now( snap );
+    const ui2::aim::aim_keybar_context checked{
+        .row_selected = true,
+        .checked = 1,
+        .focused_row = true,
+        .row_activation = true,
+    };
     REQUIRE( checked.checked == 1 );
     const std::string batch_text = ui2::aim::aim_keybar_text( checked );
     CHECK( batch_text.find( "Ctrl+A 全选" ) != std::string::npos );
@@ -6472,6 +6483,9 @@ TEST_CASE( "aim F1 key table keeps selection checks and scroll", "[aim][ui]" )
     const int checked_before = ui2::aim::checked_count();
     REQUIRE( checked_before == 1 );
     REQUIRE_FALSE( selected_before.empty() );
+    // PageDown really scrolled the list: otherwise "unchanged" would pass even
+    // if navigation had stopped working.
+    REQUIRE( scroll_before > 0.0f );
 
     // The bar is fully inside the 1280 px panel and is not truncated.
     const ui2::aim::aim_keybar_geometry bar = ui2::aim::keybar_geometry();
@@ -6480,8 +6494,8 @@ TEST_CASE( "aim F1 key table keeps selection checks and scroll", "[aim][ui]" )
     CHECK( bar.text.x1 <= bar.clip.x1 );
     CHECK( bar.text.y0 >= bar.clip.y0 );
     CHECK( bar.text.y1 <= bar.clip.y1 );
-    const std::string bar_text = ui2::aim::aim_keybar_text( ui2::aim::aim_keybar_context_now(
-                                     build_aim_snapshot( you ) ) );
+    const std::string bar_text = ui2::aim::aim_keybar_text(
+    { .row_selected = true, .checked = 1, .focused_row = true, .row_activation = true } );
     CHECK( ui2::aim::aim_keybar_shown_text() == bar_text );
 
     // F1 opens the table; the panel stays, the row and the check stay.
@@ -6543,8 +6557,8 @@ TEST_CASE( "aim key bar and key table show only handled keys", "[aim][ui]" )
 
     const ui2::aim::aim_keybar_context contexts[] = {
         {},
-        { .row_selected = true },
-        { .row_selected = true, .checked = 2 },
+        { .row_selected = true, .focused_row = true, .row_activation = true },
+        { .row_selected = true, .checked = 2, .focused_row = true, .row_activation = true },
         { .row_selected = true, .checked = 2, .search_focused = true },
     };
     for( const ui2::aim::aim_keybar_context &context : contexts ) {
@@ -6586,13 +6600,11 @@ TEST_CASE( "aim key bar and key table show only handled keys", "[aim][ui]" )
                     CHECK( ui2::aim::aim_nav_action_for_key( entry.sdl_key ) == entry.nav );
                     break;
                 case ui2::aim::aim_key_group::row_action:
-                    if( entry.hotkey != ui2::aim::row_hotkey::none ) {
-                        // Same resolver draw() dispatches the catalog entry with.
-                        CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( entry.imgui_key ) ==
-                               entry.hotkey );
-                    } else {
-                        CHECK( entry.id == ui2::aim::aim_key_id::row_letter );
-                    }
+                    // Every row entry is a real letter with a resolver mapping;
+                    // "letters act on the row" is a table note, not a fake key.
+                    CHECK( entry.hotkey != ui2::aim::row_hotkey::none );
+                    CHECK( ui2::aim::aim_row_hotkey_for_imgui_key( entry.imgui_key ) ==
+                           entry.hotkey );
                     break;
                 case ui2::aim::aim_key_group::batch: {
                     CHECK( entry.ctrl );
@@ -6645,6 +6657,14 @@ TEST_CASE( "aim key bar and key table show only handled keys", "[aim][ui]" )
     // Drive every row letter and Enter through a real drawn panel with the ring
     // on a row, each in a fresh ImGui context so a popup cannot leak forward.
     const auto drive_row_key = []( const ui2::aim::aim_key_entry &entry ) {
+        // Cleanup runs even when a REQUIRE below fails, so a missing item or a
+        // focus mismatch cannot leak an open panel into the next iteration.
+        struct panel_cleanup {
+            ~panel_cleanup() {
+                ui2::aim::set_open( false );
+                ui2::aim::reset_session();
+            }
+        } cleanup;
         clear_avatar();
         ui2::aim::reset_session();
         avatar &you = get_avatar();
@@ -6707,6 +6727,128 @@ TEST_CASE( "aim key bar and key table show only handled keys", "[aim][ui]" )
         drive_row_key( entry );
     }
 
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim key bar hides keys the dispatch cannot run", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "kbd" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "bread", "kbd" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "jeans", "kbd" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    const auto find_window = []( const char *part ) -> ImGuiWindow * {
+        for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+            if( std::string( window->Name ).find( part ) != std::string::npos ) {
+                return window;
+            }
+        }
+        return nullptr;
+    };
+
+    frame();
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int row = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( row >= 0 );
+    ui2::aim::select_row( snap, row );
+    frame();
+
+    // Positive control: ring on the row, so the bar advertises and dispatches
+    // the action keys.
+    ImGuiWindow *list_window = find_window( "aim_list" );
+    REQUIRE( list_window != nullptr );
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", row );
+    const ImGuiID row_id = ImHashStr( row_label, 0, list_window->ID );
+    ImGui::SetFocusID( row_id, list_window );
+    ImGui::SetNavCursorVisible( true );
+    frame();
+    CHECK( ui2::aim::aim_keybar_shown_text().find( "W 穿" ) != std::string::npos );
+
+    // Toolbar button owns the ring: no row is focused, so no row letter is
+    // dispatched and the bar must stop advertising them. Navigation and Ctrl+A
+    // still work and stay listed.
+    ImGuiWindow *toolbar_window = find_window( "新版 AIM" );
+    REQUIRE( toolbar_window != nullptr );
+    const ImGuiID toolbar_button_id = ImHashStr( "装备/容器", 0, toolbar_window->ID );
+    ImGui::SetFocusID( toolbar_button_id, toolbar_window );
+    ImGui::SetNavCursorVisible( true );
+    frame();
+    CHECK( ImGui::GetCurrentContext()->NavId == toolbar_button_id );
+    const std::string toolbar_bar = ui2::aim::aim_keybar_shown_text();
+    CHECK( toolbar_bar.find( "W 穿" ) == std::string::npos );
+    for( const ui2::aim::aim_key_entry &entry : ui2::aim::aim_key_catalog() ) {
+        if( entry.group == ui2::aim::aim_key_group::row_action &&
+            entry.hotkey != ui2::aim::row_hotkey::use ) {
+            CHECK( toolbar_bar.find( entry.label + " " ) == std::string::npos );
+        }
+    }
+    CHECK( toolbar_bar.find( "↑ 上移" ) != std::string::npos );
+    CHECK( toolbar_bar.find( "Ctrl+A 全选" ) != std::string::npos );
+
+    const ui2::aim::aim_key_id before_w = ui2::aim::last_handled_key();
+    io.AddKeyEvent( ImGuiKey_W, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_W, false );
+    frame();
+    CHECK( ui2::aim::last_handled_key() == before_w );
+
+    // Ctrl+A is still advertised here and really fires.
+    io.AddKeyEvent( ImGuiMod_Ctrl, true );
+    io.AddKeyEvent( ImGuiKey_A, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_A, false );
+    io.AddKeyEvent( ImGuiMod_Ctrl, false );
+    frame();
+    CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::batch_select_all );
+
+    // The ground window takes focus: the aim panel no longer owns the keyboard,
+    // so its row actions and Ctrl+A disappear from the bar and do not fire.
+    ui2::aim::set_ground_open_for_test( true );
+    frame();
+    ImGuiWindow *ground = find_window( "aim_ground" );
+    REQUIRE( ground != nullptr );
+    ImGui::NewFrame();
+    ImGui::SetWindowFocus( ground->Name );
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    const std::string ground_bar = ui2::aim::aim_keybar_shown_text();
+    CHECK( ground_bar.find( "W 穿" ) == std::string::npos );
+    CHECK( ground_bar.find( "Ctrl+A" ) == std::string::npos );
+    CHECK( ground_bar.find( "↑ 上移" ) != std::string::npos );
+
+    const ui2::aim::aim_key_id before_ground_w = ui2::aim::last_handled_key();
+    io.AddKeyEvent( ImGuiKey_W, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_W, false );
+    frame();
+    CHECK( ui2::aim::last_handled_key() == before_ground_w );
+    ui2::aim::set_ground_open_for_test( false );
+
+    // No selection at all: the row group is empty and a bare letter cannot run.
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    frame();
+    CHECK( ui2::aim::aim_keybar_shown_text().find( "W 穿" ) == std::string::npos );
+    CHECK_FALSE( ui2::aim::has_last_handled_key() );
+    io.AddKeyEvent( ImGuiKey_W, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_W, false );
+    frame();
+    CHECK_FALSE( ui2::aim::has_last_handled_key() );
+
+    ui2::aim::set_open( false );
     ui2::aim::reset_session();
 }
 
