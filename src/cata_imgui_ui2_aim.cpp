@@ -302,16 +302,19 @@ auto utf8_codepoint_length( std::string_view text, std::size_t at ) -> std::size
 /// whole; both the writer and the fitter use this one spelling.
 constexpr std::string_view omitted_count_prefix = "（另有 ";
 
+/// Tail that closes the omitted-count suffix. The writer and the fitter's
+/// recogniser share this one spelling instead of each carrying its own copy.
+constexpr std::string_view omitted_count_tail = " 条已省略）";
+
 /// Trailing "（另有 N 条已省略）", or an empty view when the line has none.
 auto omitted_count_suffix( std::string_view text ) -> std::string_view
 {
-    constexpr std::string_view tail = " 条已省略）";
     const std::size_t at = text.rfind( omitted_count_prefix );
-    if( at == std::string_view::npos || !text.ends_with( tail ) ) {
+    if( at == std::string_view::npos || !text.ends_with( omitted_count_tail ) ) {
         return {};
     }
     const std::size_t digits_at = at + omitted_count_prefix.size();
-    const std::size_t digits_end = text.size() - tail.size();
+    const std::size_t digits_end = text.size() - omitted_count_tail.size();
     if( digits_at >= digits_end ) {
         return {};
     }
@@ -329,10 +332,12 @@ auto omitted_count_suffix( std::string_view text ) -> std::string_view
 /// the count/weight columns) and for the footer status line (so a long notice
 /// and its omitted-count suffix stay inside the panel clip instead of vanishing
 /// mid-glyph). UTF-8 continuation bytes are never cut: only whole code points
-/// are kept. A non-empty `suffix` that ends `text` is kept whole and only the
-/// body in front of it is cut, because the dropped-count notice is information,
-/// not decoration. A non-positive width leaves the text alone; the caller has no
-/// room to draw either string, and the footer keeps its existing behaviour there.
+/// are kept. A non-empty `suffix` that ends `text` is kept whole while it fits:
+/// only the body in front of it is cut, because the dropped-count notice is
+/// information, not decoration. When even the suffix is wider than `max_width`
+/// it cannot be shown in full, so the line falls back to a plain cut. A
+/// non-positive width leaves the text alone; the caller has no room to draw
+/// either string, and the footer keeps its existing behaviour there.
 auto ellipsize_to_width( std::string_view text, float max_width,
                          std::string_view suffix ) -> std::string
 {
@@ -365,21 +370,22 @@ auto ellipsize_to_width( std::string_view text, float max_width,
         return std::string( text.substr( 0, fit_prefix( text, text.size(), 0.0f ) ) ) +
                std::string( ellipsis );
     }
-    // Width is short: keep the count suffix whole and let the body yield. The
-    // reader cannot reconstruct the count once it is gone, while the body is
-    // one notice among several, so losing a character of it costs less than
-    // losing the only statement that the queue overflowed.
     const std::size_t body_size = text.size() - suffix.size();
     const float suffix_width =
         ImGui::CalcTextSize( suffix.data(), suffix.data() + suffix.size() ).x;
     if( suffix_width >= max_width ) {
-        // Narrow panel: even the count alone overflows, so the two cannot both
-        // be kept. Prefer the plain cut of the whole line: drawing the suffix
-        // past the clip would hide part of the count anyway, and a clipped
-        // count is worse than a readable truncated notice.
+        // Narrow panel: even the count alone overflows, so the suffix cannot be
+        // shown whole and the two cannot both be kept. Prefer the plain cut of
+        // the whole line: drawing the suffix past the clip would hide part of
+        // the count anyway, and a clipped count is worse than a readable
+        // truncated notice.
         return std::string( text.substr( 0, fit_prefix( text, text.size(), 0.0f ) ) ) +
                std::string( ellipsis );
     }
+    // The suffix fits, so let the body yield. The reader cannot reconstruct the
+    // count once it is gone, while the body is one notice among several, so
+    // losing characters of it costs less than losing the only statement that
+    // the queue overflowed.
     const std::size_t cut = fit_prefix( text, body_size, suffix_width );
     if( cut == 0 ) {
         // Narrow panel: the count fits but no body code point plus the ellipsis
@@ -517,7 +523,7 @@ void show_next_status_notice()
     if( g_status_hold.notices.empty() && g_status_hold.dropped_notices > 0 ) {
         notice += omitted_count_prefix;
         notice += std::to_string( g_status_hold.dropped_notices );
-        notice += " 条已省略）";
+        notice += omitted_count_tail;
         // The count is now part of this line. Clearing it keeps the count from
         // riding on a notice that arrives later, which was never dropped.
         g_status_hold.dropped_notices = 0;
