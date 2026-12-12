@@ -3995,6 +3995,9 @@ TEST_CASE( "aim omitted-count suffix stays inside the 900 px status line",
     REQUIRE_FALSE( aim_rect_is_empty( status.text ) );
     CHECK( status.text.x0 >= status.clip.x0 );
     CHECK( status.text.x1 <= status.clip.x1 );
+    // The cut lands at the boundary: the whole fitted line, suffix included, is
+    // no wider than the panel clip it is drawn inside.
+    CHECK( ImGui::CalcTextSize( shown.c_str() ).x <= status.clip.x1 - status.clip.x0 );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
