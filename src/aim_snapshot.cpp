@@ -390,12 +390,20 @@ auto anchor_after_action( Character &who, const aim_snapshot &snap,
     // over both the key and the collision criterion. A row that is gone (whole
     // item consumed) reports no result identity and falls through to the
     // existing rules, so it can never adopt a colliding row.
+    //
+    // The search deliberately ignores the type recorded before the action: a
+    // `use` may rewrite the instance's itype in place (a transform use action:
+    // `smart_phone` becomes `smart_phone_flashlight`, `flashlight` becomes
+    // `flashlight_on`), so the old type no longer describes the row while the
+    // instance is still the same object. The result fingerprint was taken from
+    // that very instance and already carries its new type, which makes the
+    // fingerprint comparison strictly narrower than the recorded type.
     for( const std::string &result_fingerprint : expected.result_identities ) {
         int found = -1;
         int found_count = 0;
         for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
             const aim_row &row = snap.rows[i];
-            if( row.source != selection.source || row.type_id != selection.type ||
+            if( row.source != selection.source ||
                 row.identity.fingerprint != result_fingerprint ) {
                 continue;
             }
