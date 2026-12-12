@@ -1,10 +1,13 @@
 #pragma once
 
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "coordinates.h"
 #include "item_stack.h"
 
+class input_context;
 class item;
 class Character;
 class JsonIn;
@@ -18,6 +21,27 @@ namespace pickup
 {
 
 struct pick_drop_selection;
+struct pickup_pick_value;
+
+/// Register the 18 PICKUP actions on a fresh input context. The legacy window
+/// and the ImGui panel call this one function so their action set cannot drift.
+auto register_actions( input_context &ctxt ) -> void;
+
+/// The 54 characters row hotkeys are drawn from, in legacy order.
+auto all_hotkey_chars() -> const std::string &;
+
+/// True when the ImGui pickup panel can take over the legacy window.
+auto uses_imgui_panel() -> bool;
+
+/// Assign the pickup activity from an already built plan. Shared by the legacy
+/// tail of the window and the ImGui panel's deferred confirm action.
+auto assign_pickup_activity( const std::vector<pickup_pick_value> &pick_values,
+                             const std::optional<tripoint_bub_ms> &starting_pos,
+                             bool auto_resume ) -> void;
+
+/// Run the immediate W/w path on the row's front item plus its children.
+/// Returns true when the pickup happened (the caller must leave the screen).
+auto execute_direct_action( const std::vector<item *> &locations, bool wear ) -> bool;
 
 struct nearby_pickup_items {
     std::vector<item_stack::iterator> items;

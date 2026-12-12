@@ -8,6 +8,7 @@
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
+#include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
@@ -1979,6 +1980,11 @@ bool game::handle_action()
     if( ui2::aim::take_deferred_action() ) {
         return false;
     }
+    if( ui2::pickup_panel::take_deferred_action() ) {
+        // Confirming assigns the pickup activity; the other kinds run a legacy
+        // popup or the immediate W/w path. Never fall through with the wake click.
+        return false;
+    }
     if( ui2::missions::take_deferred_action() ) {
         return false;
     }
@@ -2031,6 +2037,11 @@ bool game::handle_action()
                     ui2::world::set_result( "太远，拾取需站在相邻格", true );
                 } else if( get_map().i_at( target ).empty() ) {
                     ui2::world::set_result( "这里没有可拾取的物品", true );
+                } else if( pickup::uses_imgui_panel() ) {
+                    // The reskinned pickup panel draws over the world panel; no
+                    // legacy popup loop is involved, so no hold is needed.
+                    pickup::pick_up( target, 0 );
+                    ui2::world::set_result( "已进入拾取流程", false );
                 } else {
                     // Bypass game::pickup(), which delegates the new pickup menu
                     // to a deferred activity and would restore the UI2 shell

@@ -2,6 +2,10 @@
 
 #include "pickup_menu.h"
 
+#if defined( TILES )
+#include "cata_imgui_ui2_pickup.h"
+#endif
+
 #include "activity_actor.h"
 #include "activity_actor_definitions.h"
 #include "auto_pickup.h"
@@ -78,6 +82,46 @@ static void show_pickup_message( const pickup_map &mapPickup );
 static std::optional<tripoint_abs_omt> get_note_pos_from_item( const item &it );
 static void maybe_remove_favorite_drop_note( const tripoint_abs_omt &note_pos,
         const std::string &item_name );
+
+auto pickup::all_hotkey_chars() -> const std::string &
+{
+    static const std::string chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:;";
+    return chars;
+}
+
+auto pickup::register_actions( input_context &ctxt ) -> void
+{
+    ctxt.register_action( "UP" );
+    ctxt.register_action( "DOWN" );
+    ctxt.register_action( "RIGHT" );
+    ctxt.register_action( "LEFT" );
+    ctxt.register_action( "NEXT_TAB", to_translation( "Next page" ) );
+    ctxt.register_action( "PREV_TAB", to_translation( "Previous page" ) );
+    ctxt.register_action( "SCROLL_UP" );
+    ctxt.register_action( "SCROLL_DOWN" );
+    ctxt.register_action( "MOUSE_MOVE" );
+    ctxt.register_action( "SELECT" );
+    ctxt.register_action( "CONFIRM" );
+    ctxt.register_action( "SELECT_ALL" );
+    ctxt.register_action( "QUIT", to_translation( "Cancel" ) );
+    ctxt.register_action( "ANY_INPUT" );
+    ctxt.register_action( "HELP_KEYBINDINGS" );
+    ctxt.register_action( "FILTER" );
+    ctxt.register_action( "WEAR", to_translation( "Wear" ) );
+    ctxt.register_action( "WIELD", to_translation( "Wield" ) );
+#if defined(__ANDROID__)
+    ctxt.allow_text_entry = true; // allow user to specify pickup amount
+#endif
+}
+
+auto pickup::uses_imgui_panel() -> bool
+{
+#if defined( TILES )
+    return ui2::pickup_panel::available();
+#else
+    return false;
+#endif
+}
 
 static bool select_autopickup_items( const std::vector<std::list<item_stack::iterator>> &here,
                                      pickup::pickup_menu_model &menu )
@@ -617,10 +661,33 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
     // To avoid having to rewrite things.
     // TODO: Remove flattening
     const auto stacked_here = pickup::flatten( stacked_here_new );
-    const std::string all_pickup_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:;";
-    pickup::pickup_menu_model menu( stacked_here, pickup::pickup_hotkeys( all_pickup_chars ),
-                                    starting_pos ? pickup::pickup_source::ground :
-                                    pickup::pickup_source::cargo );
+    const auto source = starting_pos ? pickup::pickup_source::ground :
+                                         pickup::pickup_source::cargo;
+
+    if( min != -1 ) {
+#if defined( TILES )
+        // UI 2.0 reskin: the same model and the same action set, drawn by ImGui.
+        // The legacy window below stays as the fallback when the overlay is off.
+        if( ui2::pickup_panel::available() ) {
+            const auto itemsH = std::min( 25, TERMY / 2 );
+            const auto pickupBorderRows = 3;
+            const auto maxmaxitems = TERMY - ( itemsH + pickupBorderRows );
+            const auto maxitems = clamp<int>( stacked_here.size(), 9, maxmaxitems );
+            auto options = ui2::pickup_panel::open_options{
+                .rows = stacked_here,
+                .source = source,
+                .rows_per_page = maxitems,
+                .starting_pos = starting_pos,
+            };
+            if( ui2::pickup_panel::open( std::move( options ) ) ) {
+                return;
+            }
+        }
+#endif
+    }
+
+    pickup::pickup_menu_model menu( stacked_here, pickup::pickup_hotkeys( pickup::all_hotkey_chars() ),
+                                    source );
 
     if( min == -1 ) { //Auto Pickup, select matching items
         if( !select_autopickup_items( stacked_here, menu ) ) {
@@ -689,27 +756,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
         std::string action;
         int raw_input_char = ' ';
         input_context ctxt( "PICKUP" );
-        ctxt.register_action( "UP" );
-        ctxt.register_action( "DOWN" );
-        ctxt.register_action( "RIGHT" );
-        ctxt.register_action( "LEFT" );
-        ctxt.register_action( "NEXT_TAB", to_translation( "Next page" ) );
-        ctxt.register_action( "PREV_TAB", to_translation( "Previous page" ) );
-        ctxt.register_action( "SCROLL_UP" );
-        ctxt.register_action( "SCROLL_DOWN" );
-        ctxt.register_action( "MOUSE_MOVE" );
-        ctxt.register_action( "SELECT" );
-        ctxt.register_action( "CONFIRM" );
-        ctxt.register_action( "SELECT_ALL" );
-        ctxt.register_action( "QUIT", to_translation( "Cancel" ) );
-        ctxt.register_action( "ANY_INPUT" );
-        ctxt.register_action( "HELP_KEYBINDINGS" );
-        ctxt.register_action( "FILTER" );
-        ctxt.register_action( "WEAR", to_translation( "Wear" ) );
-        ctxt.register_action( "WIELD", to_translation( "Wield" ) );
-#if defined(__ANDROID__)
-        ctxt.allow_text_entry = true; // allow user to specify pickup amount
-#endif
+        pickup::register_actions( ctxt );
 
         bool update = true;
         int iScrollPos = 0;
@@ -750,7 +797,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
             wprintw( w_item_info, " >" );
             wnoutrefresh( w_item_info );
 
-            menu.set_hotkeys( ctxt.get_available_single_char_hotkeys( all_pickup_chars ) );
+            menu.set_hotkeys( ctxt.get_available_single_char_hotkeys( pickup::all_hotkey_chars() ) );
 
             werase( w_pickup );
             for( int cur_it = start; cur_it < start + maxitems; cur_it++ ) {
@@ -839,7 +886,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
         // Now print the two lists; those on the ground and about to be added to inv
         // Continue until we hit return or space
         do {
-            menu.set_hotkeys( ctxt.get_available_single_char_hotkeys( all_pickup_chars ) );
+            menu.set_hotkeys( ctxt.get_available_single_char_hotkeys( pickup::all_hotkey_chars() ) );
             int idx = -1;
 
             if( action == "ANY_INPUT" &&
@@ -1019,8 +1066,15 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
     }
 
     // At this point we've selected our items, register an activity to pick them up.
-    const std::vector<pickup::pickup_pick_value> pick_values = menu.commit_plan();
+    pickup::assign_pickup_activity( menu.commit_plan(), starting_pos, min == -1 );
+}
 
+} // namespace
+
+auto pickup::assign_pickup_activity( const std::vector<pickup::pickup_pick_value> &pick_values,
+                                     const std::optional<tripoint_bub_ms> &starting_pos,
+                                     bool auto_resume ) -> void
+{
     std::vector<item *> locations;
     std::vector<int> quantities;
 
@@ -1034,7 +1088,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
     g->u.assign_activity( std::make_unique<player_activity>( std::make_unique<pickup_activity_actor>
                           ( targets,
                             starting_pos ) ) );
-    if( min == -1 ) {
+    if( auto_resume ) {
         // Auto pickup will need to auto resume since there can be several of them on the stack.
         g->u.activity->auto_resume = true;
     }
@@ -1042,7 +1096,48 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
     g->reenter_fullscreen();
 }
 
-} // namespace
+auto pickup::execute_direct_action( const std::vector<item *> &locations, bool wear ) -> bool
+{
+    if( locations.empty() ) {
+        return false;
+    }
+    const auto &selected_item = *locations.front();
+    const auto preferred_option = wear ? WEAR : WIELD;
+    const auto can_handle = wear ? g->u.can_wear( selected_item ) :
+                            g->u.can_wield( selected_item );
+    if( !can_handle.success() ) {
+        add_msg( m_info, "%s", can_handle.c_str() );
+        return false;
+    }
+
+    auto quantities = std::vector<int>( locations.size(), 0 );
+    auto targets = pickup::optimize_pickup( locations, quantities );
+    if( targets.empty() ) {
+        return false;
+    }
+
+    auto got_water = false;
+    auto offered_swap = false;
+    auto map_pickup = pickup_map{};
+    auto target = targets.front();
+    const auto handled = pick_one_up( pick_one_up_options{ .selection = target,
+                                                           .got_water = got_water,
+                                                           .offered_swap = offered_swap,
+                                                           .map_pickup = map_pickup,
+                                                           .autopickup = false,
+                                                           .preferred_option = preferred_option } );
+    if( !map_pickup.empty() ) {
+        show_pickup_message( map_pickup );
+    }
+    if( got_water ) {
+        add_msg( m_info, _( "You can't pick up a liquid!" ) );
+    }
+    if( handled ) {
+        g->reenter_fullscreen();
+        return true;
+    }
+    return false;
+}
 
 // Pick up items at (pos).
 auto pickup::pick_up( const tripoint_bub_ms &p, int min, from_where get_items_from ) -> void

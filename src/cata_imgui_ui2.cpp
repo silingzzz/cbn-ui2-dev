@@ -4,6 +4,7 @@
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
+#include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
@@ -32,6 +33,7 @@ void reset_session()
     ui2::veh::reset_session();
     ui2::character::reset_session();
     ui2::world::reset_session();
+    ui2::pickup_panel::reset_session();
 }
 
 auto has_pending_deferred_action() -> bool
@@ -46,7 +48,8 @@ auto has_pending_deferred_action() -> bool
            ui2::missions::has_deferred_action() ||
            ui2::trade::has_deferred_action() ||
            ui2::veh::has_deferred_action() ||
-           ui2::world::has_request();
+           ui2::world::has_request() ||
+           ui2::pickup_panel::has_deferred_action();
 }
 
 void draw()
@@ -78,6 +81,8 @@ void draw()
     ui2::character::draw();
     // PR-6A: hover card for the tile under the game cursor.
     ui2::mapview::draw();
+    // Stage 1b pickup reskin: same model and actions, drawn as an ImGui panel.
+    ui2::pickup_panel::draw();
 }
 
 } // namespace ui2
