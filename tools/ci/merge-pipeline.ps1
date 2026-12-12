@@ -24,6 +24,12 @@
   summary. A green log requires an integer `TEST_EXIT=0`; a non-zero host exit
   after a passing suite is a STOP (rerun until the host exits cleanly).
 
+  After merge + build + tests, the pipeline runs tools/ci/self-check.ps1 with
+  the same -Base/-ExpectCases/-ExpectAssertions. A non-zero self-check exits the
+  pipeline non-zero and no push is attempted or suggested. Pass -ProofLog to
+  forward a real ancestor red log; without it self-check normally FAILS
+  red-proof and the NEXT line explains what to pass.
+
   -ExpectCases and -ExpectAssertions are REQUIRED, with no defaults.
   Current targeted baseline: 143 test cases and 1,957 assertions. For a full
   run, read the exact case count from the current `full-*.log` and pass it
@@ -84,6 +90,11 @@ param(
 
     # Directory for step logs. Defaults to <script repo>/_out/ci.
     [string]$LogRoot = "",
+
+    # Red-proof log (a failed run on an ancestor commit) forwarded to
+    # self-check.ps1. When omitted self-check searches LogRoot and normally
+    # FAILS red-proof; pass the log to make the gate pass.
+    [string]$ProofLog = "",
 
     [string[]]$Filters = @("[aim]", "[snapshot]", "[ui]", "[pickup]", "[character]")
 )
@@ -518,6 +529,50 @@ function Get-BuildFailureAdvice {
     }
 }
 
+function Invoke-SelfCheck {
+    # Run tools/ci/self-check.ps1 with the pipeline's own inputs and return its
+    # exit code plus output. Kept as a function so the selftest can exercise the
+    # wiring without a build.
+    param(
+        [string]$SelfCheckPath,
+        [string]$Base,
+        [int]$ExpectCases,
+        [int]$ExpectAssertions,
+        [string]$RepoPath,
+        [string]$LogDir,
+        [string]$TestLog,
+        [string]$ProofLog,
+        [string]$LogPath
+    )
+
+    $argList = @(
+        "-Base", $Base,
+        "-ExpectCases", "$ExpectCases",
+        "-ExpectAssertions", "$ExpectAssertions",
+        "-RepoPath", $RepoPath,
+        "-LogDir", $LogDir
+    )
+    if ($TestLog) { $argList += @("-TestLog", $TestLog) }
+    if ($ProofLog) { $argList += @("-ProofLog", $ProofLog) }
+
+    $output = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $SelfCheckPath @argList 2>&1 |
+        ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+
+    if ($LogPath) {
+        Add-LogText $LogPath ("> powershell -NoProfile -ExecutionPolicy Bypass -File $SelfCheckPath $($argList -join ' ')")
+        if ($output.Count -gt 0) { Add-LogText $LogPath ($output -join "`r`n") }
+        Add-LogText $LogPath ("exit_code={0}" -f $code)
+    }
+
+    $summary = @($output | Where-Object { $_ -match '^RESULT:' } | Select-Object -Last 1)
+    return [pscustomobject]@{
+        Code    = $code
+        Output  = $output
+        Summary = $(if ($summary.Count -gt 0) { $summary[0] } else { "self-check printed no RESULT line" })
+    }
+}
+
 # ---------------------------------------------------------------------------
 # resolve layout
 # ---------------------------------------------------------------------------
@@ -766,6 +821,36 @@ else {
 }
 
 # ---------------------------------------------------------------------------
+# 4b. self-check gate (same inputs as this run; a failure must stop the pipeline)
+# ---------------------------------------------------------------------------
+
+$selfCheck = Join-Path $PSScriptRoot "self-check.ps1"
+if ($DryRun) {
+    Write-Host ("DRY-RUN self-check: would run {0} -Base {1} -ExpectCases {2} -ExpectAssertions {3} -RepoPath {4} -LogDir {5}{6}" -f
+        $selfCheck, $head, $ExpectCases, $ExpectAssertions, $MainRepo, $LogRoot,
+        $(if ($ProofLog) { " -ProofLog $ProofLog" } else { " (no -ProofLog: red-proof would FAIL)" }))
+}
+else {
+    if (-not (Test-Path -LiteralPath $selfCheck)) {
+        Stop-Pipeline -Step "self-check" -Why ("self-check script missing: {0}" -f $selfCheck) `
+            -Next "restore tools/ci/self-check.ps1 in the script worktree, then rerun"
+    }
+    $selfCheckLog = New-StepLog -Step "self-check" -Commit $head
+    $check = Invoke-SelfCheck -SelfCheckPath $selfCheck -Base $head -ExpectCases $ExpectCases `
+        -ExpectAssertions $ExpectAssertions -RepoPath $MainRepo -LogDir $LogRoot `
+        -TestLog $testLog -ProofLog $ProofLog -LogPath $selfCheckLog
+    foreach ($line in $check.Output) { Write-Host $line }
+    if ($check.Code -ne 0) {
+        $proofHint = if ($ProofLog) { "the supplied -ProofLog was rejected; replace it with a real ancestor red log" }
+        else { "no -ProofLog was supplied; pass -ProofLog <path to an ancestor red-*.log>" }
+        Stop-Pipeline -Step "self-check" -Why ("self-check failed ({0})" -f $check.Summary) `
+            -Next ("fix every FAIL row above; this pipeline never suggests a push after a failed gate. $proofHint, then rerun: tools/ci/merge-pipeline.ps1 ... -ProofLog <file>. Manual gate: tools/ci/self-check.ps1 -Base {0} -ExpectCases {1} -ExpectAssertions {2} -LogDir {3} -ProofLog <file>" -f
+            $head, $ExpectCases, $ExpectAssertions, $LogRoot) -LogPath $selfCheckLog
+    }
+    Write-Host ("PASS self-check ({0})" -f $check.Summary)
+}
+
+# ---------------------------------------------------------------------------
 # 5. push (opt-in)
 # ---------------------------------------------------------------------------
 
@@ -819,6 +904,7 @@ if ($DryRun) {
 else {
     Write-Host ("  test cases  : {0} (>= {1})" -f $cases, $ExpectCases)
     Write-Host ("  assertions  : {0} (>= {1})" -f $assertions, $ExpectAssertions)
+    Write-Host ("  self-check  : {0}" -f $check.Summary)
 }
 Write-Host ("  logs        : {0}" -f $LogRoot)
 if (-not $Push -and -not $DryRun) {

@@ -57,6 +57,17 @@ function New-FixtureLog {
     return $path
 }
 
+function New-FakeExe {
+    # Compile a tiny console app so the pipeline can run its build/test steps
+    # without a real cmake build or game test binary.
+    param([string]$Path, [string]$Source)
+
+    $parent = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    Add-Type -TypeDefinition $Source -OutputAssembly $Path -OutputType ConsoleApplication -Language CSharp
+}
+
 $head = (& git -C $repo rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw "cannot resolve HEAD in $repo" }
 $ancestor = (& git -C $repo rev-parse "$head~1").Trim()
@@ -263,6 +274,105 @@ $stopCmd = @(
 $stopOutput = (& powershell -NoProfile -ExecutionPolicy Bypass -Command $stopCmd 2>&1 | Out-String)
 Assert-Case "preflight-unknown-stops" ($LASTEXITCODE -ne 0 -and $stopOutput -match "cannot confirm whether a build-output process is running" -and $stopOutput -match "STOPPED at step: preflight") `
     ("exit={0}; unreadable process information must stop preflight, not pass it" -f $LASTEXITCODE)
+
+# 5. red-proof parsing must match real Catch2 output: the marker and the
+#    expression are on separate lines, and the summary table drops the "passed"
+#    column when nothing passed.
+$realRedLog = New-FixtureLog "red-real-catch2.log" @"
+commit=$ancestor built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe [aim]
+
+D:\fake\tests\aim_snapshot_test.cpp(3985): FAILED:
+  CHECK( shown.ends_with( suffix ) )
+test cases: 1 | 1 failed
+assertions: 6 | 4 passed | 2 failed
+
+exit_code=2
+TEST_EXIT=2
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $baselineLog, "-ProofLog", $realRedLog, "-LogDir", $tempRoot)
+Assert-Case "real-catch2-red-proof-accepted" ($run.Output -match "PASS red-proof") `
+    ("'path(line): FAILED:' plus the expression on the next line and 'test cases: N | M failed' must satisfy red-proof; exit={0}" -f $run.Code)
+
+# 5b. a FAILED marker with no expression within the next three lines is forged.
+$markerOnlyLog = New-FixtureLog "red-marker-only.log" @"
+commit=$ancestor built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe [aim]
+
+D:\fake\tests\aim_snapshot_test.cpp(3985): FAILED:
+test cases: 1 | 1 failed
+assertions: 6 | 4 passed | 2 failed
+
+exit_code=2
+TEST_EXIT=2
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $baselineLog, "-ProofLog", $markerOnlyLog, "-LogDir", $tempRoot)
+Assert-Case "marker-only-red-proof-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof") `
+    ("exit={0}; a FAILED line without a following REQUIRE/CHECK must not prove red" -f $run.Code)
+
+# 6. wiring: merge-pipeline must run self-check after tests. With -ProofLog all
+#    11 checks pass; without it red-proof fails, the pipeline exits non-zero and
+#    prints how to supply the proof instead of suggesting a push.
+$fakeBin = Join-Path $tempRoot "fake-bin"
+$fakeBuild = Join-Path $tempRoot "fake-build"
+$fakeLogs = Join-Path $tempRoot "fake-logs"
+New-Item -ItemType Directory -Force -Path $fakeBin, $fakeBuild, $fakeLogs | Out-Null
+New-FakeExe (Join-Path $fakeBin "cmake.exe") 'public class FakeCmake { public static int Main(string[] a) { return 0; } }'
+$fakeTestExe = Join-Path $fakeBin "cata_test-tiles.exe"
+New-FakeExe $fakeTestExe 'public class FakeTest { public static int Main(string[] a) { System.Console.WriteLine("All tests passed (1958 assertions in 144 test cases)"); return 0; } }'
+
+$pipelineRepo = Join-Path $tempRoot "pipeline-repo"
+New-Item -ItemType Directory -Force -Path $pipelineRepo | Out-Null
+$null = & git -C $pipelineRepo init -q 2>&1
+$null = & git -C $pipelineRepo config user.email "selftest@example.invalid" 2>&1
+$null = & git -C $pipelineRepo config user.name "selftest" 2>&1
+Set-Content -LiteralPath (Join-Path $pipelineRepo "f.txt") -Value "one" -Encoding ASCII
+$null = & git -C $pipelineRepo add f.txt 2>&1
+$null = & git -C $pipelineRepo commit -q -m "first" 2>&1
+$pipelineBase = (& git -C $pipelineRepo rev-parse HEAD).Trim()
+$pipelineBranch = (& git -C $pipelineRepo rev-parse --abbrev-ref HEAD).Trim()
+$null = & git -C $pipelineRepo checkout -q -b "feat/selftest" 2>&1
+Set-Content -LiteralPath (Join-Path $pipelineRepo "f.txt") -Value "two" -Encoding ASCII
+$null = & git -C $pipelineRepo commit -q -am "second" 2>&1
+$null = & git -C $pipelineRepo checkout -q $pipelineBranch 2>&1
+
+$pipelineRed = New-FixtureLog "pipeline-red.log" @"
+commit=$pipelineBase built=2026-12-12T00:00:00Z
+> $fakeTestExe [aim]
+
+tests/fake_test.cpp(1): FAILED:
+  REQUIRE( false )
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+
+exit_code=1
+TEST_EXIT=1
+TEST_SUMMARY=fail
+"@
+
+$pipelineArgs = @("-Branch", "feat/selftest", "-Message", "selftest merge", "-MainRepo", $pipelineRepo,
+    "-BuildDir", $fakeBuild, "-TestExe", $fakeTestExe, "-LogRoot", $fakeLogs, "-SkipFull", "-AllowDiverged",
+    "-ExpectCases", "144", "-ExpectAssertions", "1958")
+
+$oldPath = $env:PATH
+try {
+    $env:PATH = $fakeBin + ";" + $env:PATH
+    $run = Invoke-PsFile $mergePipeline ($pipelineArgs + @("-ProofLog", $pipelineRed))
+    Assert-Case "pipeline-runs-self-check" ($run.Code -eq 0 -and $run.Output -match "PASS self-check") `
+        ("exit={0}; a green merge + test run must end with a passing self-check" -f $run.Code)
+
+    $run = Invoke-PsFile $mergePipeline $pipelineArgs
+    $noPushAdvice = ($run.Output -match "NEXT\s*:\s*rerun with -Push")
+    Assert-Case "pipeline-without-proof-stops" ($run.Code -ne 0 -and $run.Output -match "STOPPED at step: self-check" -and $run.Output -match "-ProofLog" -and -not $noPushAdvice) `
+        ("exit={0}; a failing self-check must exit non-zero and explain -ProofLog, not suggest a push" -f $run.Code)
+}
+finally {
+    $env:PATH = $oldPath
+}
 
 Write-Host ""
 if ($script:failures -eq 0) {
