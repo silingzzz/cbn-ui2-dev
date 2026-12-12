@@ -33,9 +33,11 @@
       (a value such as `00` is zero, not non-zero);
     - the red proof must be a strict ancestor commit whose log holds a *failed*
       summary (`Failed X test cases`, `test cases: N | M passed | K failed` or
-      Catch2's two-column `test cases: N | M failed`), a failing assertion
-      (`path(line): FAILED:` with `REQUIRE(`/`CHECK(` on that line or within the
-      next three lines), and an integer non-zero TEST_EXIT.
+      Catch2's two-column `test cases: N | M failed`), a failing assertion, and
+      an integer non-zero TEST_EXIT. Both Catch2 reporter formats are accepted:
+      the console/header two-line `path(line): FAILED:` plus a
+      `REQUIRE(`/`CHECK(` within the next three lines, and the compact
+      single-line `path(line): failed: <expression>` (case-insensitive marker).
 
   LIMITS: none of this proves a log was not hand-written. It only removes the
   obvious forgeries (missing summary, inconsistent counters, a green ancestor
@@ -337,20 +339,34 @@ function Get-LogRngSeed {
 }
 
 function Test-FailingAssertion {
-    # Catch2 3.x prints the location and marker on one line and the expression on
-    # the next:
-    #   tests/aim_snapshot_test.cpp(3985): FAILED:
-    #     CHECK( shown.ends_with( suffix ) )
-    # Accept a FAILED marker only when an assertion macro follows within the next
-    # three lines (or on the same line, as some builds print it).
+    # Catch2 prints failed assertions in two reporter formats, and both must count
+    # as a real failing assertion:
+    #   - console/header, two-line form:
+    #       tests/aim_snapshot_test.cpp(3985): FAILED:
+    #         CHECK( shown.ends_with( suffix ) )
+    #     Accept it only when a REQUIRE/CHECK macro follows on the same line or one
+    #     of the next three lines.
+    #   - compact, single-line form (merge-pipeline's --reporter compact):
+    #       tests/aim_snapshot_test.cpp(6099): failed: has_lighter for: false
+    #     The lowercase `failed:` marker and the expression live on one line, so
+    #     the expression after the marker is the assertion. Require the
+    #     `path(line): failed:` shape so a `Failed N test cases` summary line
+    #     cannot pose as an assertion.
     param([string]$Path)
 
     $lines = @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object { [string]$_ })
     if ($lines.Count -eq 0) { return $false }
 
     $assertPattern = '^\s*(REQUIRE|CHECK)\w*\s*\('
+    # Case-insensitive `failed:` marker, but the (line): prefix keeps it distinct
+    # from the `Failed N test cases, failed M assertions.` summary.
+    $compactPattern = '(?i)\(\d+\):\s+failed:\s*(\S.*)$'
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $line = $lines[$i]
+
+        # Compact single-line reporter: the evaluated expression follows `failed:`.
+        if ([regex]::IsMatch($line, $compactPattern)) { return $true }
+
         # Case-sensitive: "Failed 1 test case ..." is a summary, not a marker.
         if ($line -cnotmatch 'FAILED') { continue }
         $marker = $null
@@ -427,7 +443,7 @@ function Test-RedProofLog {
         return [pscustomobject]@{ Ok = $false; Detail = ("ancestor commit but the summary is '{0}', not a failure" -f $(if ($summary.Kind -eq "none") { "none" } else { $summary.Evidence })) }
     }
     if (-not (Test-FailingAssertion $Path)) {
-        return [pscustomobject]@{ Ok = $false; Detail = "failed summary but no failing assertion line (FAILED: plus REQUIRE/CHECK)" }
+        return [pscustomobject]@{ Ok = $false; Detail = "failed summary but no failing assertion line (neither 'path(line): FAILED:' plus REQUIRE/CHECK, nor compact 'path(line): failed: <expression>')" }
     }
     $exits = @(Get-LogMarker -Path $Path -Name "TEST_EXIT")
     if ($exits.Count -ne 1) {
