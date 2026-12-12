@@ -51,19 +51,36 @@ if("$ENV{VSCMD_VER}" STREQUAL "")
         endif()
 
         if(_vswhere_found)
+            # -products * is required: vswhere's default product list only covers
+            # the Visual Studio IDE products, so an instance that installs just
+            # the Build Tools workload is invisible without it.
             execute_process(
-                COMMAND "${_vswhere_exe}" -all -latest -property productPath
-                OUTPUT_VARIABLE DevEnvDir
+                COMMAND "${_vswhere_exe}" -all -latest -products * -property productPath
+                OUTPUT_VARIABLE _vs_product_path
                 OUTPUT_STRIP_TRAILING_WHITESPACE
             )
+            if(NOT _vs_product_path STREQUAL "")
+                # productPath is a file (devenv.exe or LaunchDevCmd.bat).
+                cmake_path(GET _vs_product_path PARENT_PATH DevEnvDir)
+            else()
+                # Build Tools instances ship VsDevCmd.bat without the IDE
+                # (no devenv.exe), so fall back to the installation root.
+                execute_process(
+                    COMMAND "${_vswhere_exe}" -all -latest -products * -property installationPath
+                    OUTPUT_VARIABLE _vs_install_dir
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                )
+                if(NOT _vs_install_dir STREQUAL "")
+                    cmake_path(APPEND _vs_install_dir Common7 IDE OUTPUT_VARIABLE DevEnvDir)
+                endif()
+            endif()
             if(DevEnvDir STREQUAL "")
                 message(WARNING
                     "vswhere.exe could not find a Visual Studio installation.\n"
-                    "Ensure Visual Studio 2022 with the 'Desktop development with C++' workload is installed.\n"
+                    "Ensure Visual Studio 2022 or the Build Tools with the 'Desktop development with C++' workload is installed.\n"
                     "If VS is installed, try running cmake from a VS Developer Command Prompt instead."
                 )
             else()
-                cmake_path(GET DevEnvDir PARENT_PATH DevEnvDir)
                 set(ENV{DevEnvDir} ${DevEnvDir})
             endif()
         else()
