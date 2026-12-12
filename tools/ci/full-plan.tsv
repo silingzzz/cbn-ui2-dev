@@ -1,0 +1,1229 @@
+# seconds<TAB>test name, from a serial run at 8e43acc with --rng-seed 1234567
+62.637	lua_pocket_dimension_api
+18.562	lua dimension cleanup replaces records in temporary sqlite world
+14.181	lua_dimension_landing
+13.997	dimension deletion can retry after saving zones fails
+12.930	lua_examine_dimension_travel_reenters_mapgen_and_save_hooks
+12.787	sounds_keep_absolute_positions_when_reality_bubble_resizes
+12.391	dimension deletion can retry after a full save fails
+12.325	lua_dimension_failed_travel_save_can_retry
+10.207	all_nutrition_starve_test
+10.146	starve_test
+9.576	windchill sanity check
+8.641	lua_dimension_places_complete_special_at_overmap_edges
+7.051	lua_dimension_cleanup_preserves_portal_load_requests
+6.187	placed_monsters_inherit_bound_dimension
+5.644	grid_furn_transform_queue_outside_bubble
+5.051	sqlite partial save commits release transactions for retry
+4.780	post_death_explosion_does_not_move_avatar_before_follower_takeover
+4.742	Vehicle storage temperature controls food rot
+4.601	shrapnel at huge range
+4.474	birdshot pellets are much worse against armor
+4.307	starve_test_hunger3
+4.115	starting_items
+3.808	Map powered fridge and freezer furniture controls food rot
+3.367	boltcut
+3.358	oxytorch
+3.352	hacksaw
+2.645	fixed window activity skip hard blockers fall back to normal turns
+2.590	Preserving containers stop contained food rot
+2.464	vehicle_rail_movement_fork
+2.459	vehicle_rail_movement_derailed
+2.291	character using birdshot against another character
+2.270	serialize_doubles
+2.121	vehicle_efficiency
+2.026	vehicle_rail_movement_ramp
+1.998	horde_spawns_skip_owned_vehicle_tiles
+1.864	vehicle_ramp_test_61
+1.854	vision_single_tile_skylight
+1.853	moving_between_adjacent_pit_traps
+1.836	vehicle_ramp_test_60
+1.830	vehicle_ramp_test_59
+1.764	vision_crouching_blocks_vision_but_not_light
+1.682	nonperishable_food_does_not_enter_active_item_cache
+1.486	string_ids_intern_test
+1.465	vision_no_lights
+1.456	vision_utility_light
+1.451	vision_wall_can_be_lit_by_player
+1.380	minirose can be disarmed after switching to an npc and back
+1.338	basic_throwing_sanity_tests
+1.317	vision_wall_obstructs_light
+1.292	dragging_furniture_burns_extra_stamina
+1.247	vision_player_opaque_neighbors_still_visible_night
+1.215	flung creatures only trigger landing traps if they cannot fly
+1.187	vehicle_drag
+1.186	fluid grids preserve multiple liquid types
+1.179	flung creatures take damage when they slam into a wall
+1.120	hostile targeted spells accept targets selected by spell targeting
+1.113	lua_map_create_item_at_places_without_returning_owned_item
+1.101	serialize_integers
+1.093	fluid grid pumps respect liquid capacity while purifying
+1.089	tree_terrain_supports_climbing_destination_above
+1.087	fluid tank removal respects assigned liquid storage
+1.078	destroyed standing tank releases at most its 300 liter capacity
+1.070	grabbed_shopping_cart_can_be_pulled_up_ramp
+1.049	grabbed_shopping_cart_can_be_pulled_down_ramp
+1.039	Grabbed monsters are released when the avatar is no longer adjacent
+1.025	load_store_string_ids
+1.015	vehicle_rail_movement_shifting_straight_left
+1.002	vehicle_rail_movement_basic_leave_diagonal
+1.000	place_player_can_safely_move_multiple_submaps
+0.993	vehicle_split_section
+0.980	vehicle_rail_movement_shifting_diagonal_left
+0.980	waiting in slippery fields does not knock characters down
+0.978	vehicle_rail_movement_shifting_straight_right
+0.977	npc_can_target_player
+0.969	vehicle_rail_movement_basic_crossing
+0.967	projectiles_through_obstacles
+0.960	projectiles_stop_at_z_bounds
+0.957	projectiles_stop_at_reality_bubble_edge
+0.955	vehicle_rail_movement_basic_enter_diagonal
+0.950	accuracy increases success
+0.943	scanned_books_can_be_read_in_darkness
+0.936	Player body temperatures within expected bounds.
+0.936	vehicle_rail_movement_shifting_diagonal_right
+0.933	vehicle_rail_movement_basic_straight
+0.923	avatar diving
+0.910	effective vs actual damage per second
+0.897	control_npc_updates_positions_and_reality_bubble
+0.896	explosion queue defers drains during item processing
+0.890	npc_book_activity_safe_reference_cleanup
+0.876	weather refreshes when the player crosses a submap
+0.845	line_to_boundaries
+0.825	scanned_books_retain_their_contents_as_transferable_digital_files
+0.823	scanning_preserves_distinct_snippets
+0.820	digital_study_uses_the_reader
+0.814	book_scanning_stops_when_its_requirements_are_lost
+0.813	Projectile damage message visibility survives dirty target-ui cache
+0.806	default_overmap_generation_always_succeeds
+0.798	grabbed_shopping_cart_can_be_pushed_down_ramp
+0.794	fixed window activity skip completes a short wait with active creatures
+0.788	total crafting time with or without interruption
+0.780	perpendicular gun recoil keeps full sideways push on rigid-wheel vehicles
+0.769	fixed window activity skip honors wait duration at low action scale
+0.769	grabbed_furniture_can_be_pushed_up_ramp
+0.762	ui2_world_key_routing_validation_and_session_reset
+0.762	fill_liquid_from_infinite_water_respects_ground_pour_amount
+0.760	grabbed_furniture_can_be_pushed_down_ramp
+0.760	monster_vertical_melee_respects_floors
+0.759	fill_liquid_from_vehicle_respects_ground_pour_amount_and_exhaustion
+0.757	lua_field_ids_expose_moppable_fields_on_real_map
+0.756	lua_gapi_get_items_if_filters_map_items
+0.755	auto_stair_travel_finds_remembered_stairs
+0.754	auto_stair_travel_finds_unseen_loaded_stairs
+0.752	a monster killed outright still refuses to dispatch
+0.751	lua_character_get_items_if_filters_items
+0.750	manual combat mode is serialized in save data
+0.750	Lua reads monster and monster type state
+0.749	removing_inherited_flammable_flag_clears_terrain_flammability
+0.749	Lua can enumerate special attacks and toggle them by ID
+0.748	liquid_drop_on_independent_map_consumes_its_source_item
+0.748	Lua monster special attacks use the real melee actor
+0.747	failed save load blocks saving over the broken save
+0.747	grabbed_furniture_can_be_pulled_down_ramp
+0.747	grabbed_furniture_can_be_pulled_up_ramp
+0.743	saved_text_files_survive_copying_and_loading
+0.742	wetness_morale_interpolates_body_temperature
+0.742	the stock scheduler holds the same reentrancy guard
+0.741	door_closes_with_ordinary_furniture_overlay
+0.741	auto_stair_travel_route_continues_with_vertical_move
+0.740	auto_stair_travel_finds_ramp_transitions
+0.739	mapgen_water_fixtures_are_already_plumbed
+0.738	field_intensity_can_make_a_tile_impassable
+0.737	opened_curtain_closes_with_furniture_overlay
+0.736	current_ramp_transition_finds_vertical_destination
+0.736	a spent special attack budget suppresses the stock scheduler
+0.736	iconsume per-item callback
+0.736	gasoline_spilled_on_fire_fuels_the_same_tile
+0.735	special attack enable state is queryable and reversible
+0.735	Exactly one endgame lab finale is generated in 0,0 overmap
+0.734	device_recipes_allow_crafting_from_containers
+0.734	zombie_technician_pull_uses_physical_clear_path
+0.734	planted_mushroom_cultures_retain_their_traits_when_harvested
+0.733	on_character_try_consume hook
+0.731	flammable_fields_can_be_ignited
+0.731	digital_music_survives_stop_and_replay_after_cooldown
+0.730	different_music_files_have_independent_cooldowns
+0.729	a Lua attitude function cannot recurse through a special attack
+0.728	saving_and_loading_preserve_music_and_camera_photos
+0.728	floor_clothing_warmth_preserves_partial_volumes
+0.726	zombie_technician_pull_through_helicopter_windshield_is_blocked
+0.724	recipe_permutations
+0.720	grabbed_shopping_cart_can_be_pushed_up_ramp
+0.717	explosion_flung_items_damage_creatures
+0.703	visitable_remove
+0.703	Aiming at a target behind bars
+0.698	Aiming a turret from a solid vehicle
+0.698	vehicle_turret_iff_allows_clear_shots
+0.686	vehicle_turret_iff_protects_followers_in_line_of_fire
+0.679	flung creatures stop at the reality bubble edge
+0.677	monster examine describes action readiness without raw move points
+0.673	place_active_item_at_various_coordinates
+0.672	water drag remains positive with excess floating parts
+0.671	rotated_vehicle_walls_block_explosions
+0.662	grabbed_shopping_cart_can_be_pulled_on_flat_ground
+0.649	shrapnel behind wall
+0.639	shrapnel at max grenade range
+0.631	queued explosions drop their source when the creature is removed
+0.623	grenade_vs_vehicle
+0.613	grabbed_shopping_cart_can_be_pushed_with_debug_noclip
+0.611	solid_floor_blocks_directly_below_visibility
+0.609	grabbed_shopping_cart_can_be_pulled_with_debug_noclip
+0.609	grabbed_shopping_cart_can_be_pushed_on_flat_ground
+0.603	single birdshot can move a swivel chair one tile on office floor at 10x recoil
+0.599	solar_cache_uses_date_sensitive_hour
+0.592	Aiming at a clearly visible target
+0.586	vision_daylight
+0.583	npc_move_through_vehicle_holes
+0.583	Aiming at a target behind wall
+0.574	vision_see_out_of_vehicle
+0.570	vehicle_efficiency_movement_keeps_vehicle_on_valid_terrain
+0.570	adjacent_friendly_fire_prevention
+0.567	opening_floor_rebuilds_below_visibility
+0.566	can autodrive
+0.566	vision_see_into_vehicle
+0.554	vision_day_indoors
+0.554	damage_vehicle_oob
+0.538	avatar_setpos_updates_map_from_absolute_position
+0.530	vehicle kitchen craft preserves frozen component rot
+0.529	vehicle autoclave craft preserves fresh component rot
+0.517	player_and_npc_muscle_power_combined
+0.516	monster_tracker_uses_absolute_positions
+0.516	reload_discovery_source_order_and_mounted_range
+0.514	mapbuffer_load_or_generate_lookup_is_explicit
+0.513	rope_ladder_spans_full_column_in_rope_cache
+0.511	bionic_scanner_inside_worn_container_marks_corpse_stack
+0.509	vehicle kitchen craft preserves fresh component rot
+0.506	vehicle battery buckets tolerate overfull batteries
+0.505	hallucination_npcs_do_not_board_real_vehicles
+0.505	hallucination_monsters_do_not_shove_vehicles
+0.504	vehicle_collision_with_hallucination_terminates
+0.501	tools use charge to craft
+0.496	active night vision tiers allow fine detail vision in darkness
+0.495	detaching_opaque_vehicle_invalidates_transparency_cache
+0.491	hallucination_monsters_do_not_open_real_doors
+0.488	separate_overmap_tile_context_keeps_independent_scale
+0.486	hallucination_npcs_do_not_push_real_npcs
+0.486	hallucination_electric_field_does_not_ignite_items
+0.483	pellet projectile keeps last hit critter after overpenetration
+0.482	empty top-level monster death drops replace inherited drops
+0.476	ui2 craft deferred cancel and session reset
+0.475	extended monster death drops append to inherited drops
+0.472	vehicle_collision_with_wall_terminates
+0.465	monsters_dont_see_through_vehicle_holes
+0.461	adjacent_electricity_energizes_conductive_fields
+0.452	craft progress uses activity scale
+0.450	conductive_pool_cannot_sustain_its_own_electricity
+0.449	adjacent_fire_ignites_fuel_fields
+0.448	craft catch-up uses activity progress scale
+0.446	electricity_energizes_a_connected_puddle_once
+0.446	opening_floor_invalidates_below_seen_cache
+0.444	tripoint_hash_distribution
+0.443	water_puddles_extinguish_fire_on_the_same_tile
+0.440	vehicle gun recoil can launch a shopping cart with a mounted M2 Browning near 6 km/h
+0.435	fire_spread_keeps_no_fire_boundary_submap_while_adjacent_to_fire
+0.434	adjacent_fire_propagates_through_fuel_over_multiple_ticks
+0.433	contained_fire_does_not_ignite_adjacent_fuel
+0.432	batch_turns_decay_plain_display_liquid_fields
+0.431	snippet-tag-test
+0.431	fuel_extends_an_already_strong_fire
+0.429	fire_isolated_between_dimensions
+0.429	zoom_bookkeeping_matches_rendered_scale
+0.428	fire_consumes_fuel_on_its_own_tile_and_preserves_inert_fields
+0.428	bionic_scanner_marks_new_corpse_after_activation
+0.427	expected shape coverage mass test
+0.427	json_flammable_terrain_counts_as_flammable
+0.423	add_item_to_broken_vehicle_part
+0.422	npc-movement
+0.422	bionic_scanner_separates_detected_corpse_piles_by_duplicate_cbm_count
+0.422	start_location_burn_places_fire_on_interior_flammable_tiles
+0.421	bionic_scanner_separates_detected_corpse_piles_by_found_cbms
+0.420	bionic_scanner_on_ground_marks_corpses_with_cbms
+0.420	bionic_scanner_separates_detected_corpses_from_unscanned_stack
+0.419	bionic_scanner_inside_ground_container_marks_corpses_with_cbms
+0.419	split vehicle keeps selected structure part at origin
+0.419	bionic_scanner_consumes_charge_for_each_scanned_corpse
+0.419	bionic_scanner_inside_container_marks_corpses_with_cbms
+0.417	monsters shouldn't see through floors
+0.417	fire_processes_in_loaded_submap_outside_bubble
+0.417	bionic_scanner_updates_same_monster_corpse_pile_display
+0.413	npc_adjacent_friendly_fire_prevention
+0.412	verify_copy_from_gets_damage_reduction
+0.410	Contained item keeps parent location while temporarily detached
+0.410	hostile_npc_adjacent_ally_fire_prevention
+0.409	lua_mapgen_vehicle_replacement
+0.408	npc_protects_adjacent_player
+0.407	monster_adjacent_ally_fire_prevention
+0.401	Sealed containers keep rotten nested contents on location removal
+0.401	overlapping_vehicles_make_wreck
+0.400	spilled_liquids_become_fields_without_dropping_items
+0.399	player_move_through_vehicle_holes
+0.399	slash dragged vehicle reports both grab states and refreshes in place
+0.399	ui2_vehicle_select_part_single_and_legacy_popup_scope
+0.398	slash move rejects destroy-item ground and preserves both sides
+0.397	lua_map_vehicle_replacement
+0.397	vehicle_rotation_reverse
+0.396	brake hold toggles parked braking drag
+0.395	vehicle gun recoil scaling factor can disable vehicle thrust
+0.395	slash snapshots switch between backpack, ground and vehicle
+0.395	vehicle split with perishable cargo keeps hack ids
+0.394	ui2_vehicle_interactive_feature_toggle
+0.393	vehicle speed control free in cruise mode
+0.392	ui2_vehicle_cargo_summary_and_reset
+0.392	ui2_vehicle_readonly_overview_and_session_reset
+0.391	robofac_authorization_updates_real_active_creatures
+0.391	lua_weather_override_can_expire
+0.391	lua_nearby_omt_creature_queries_return_active_creatures
+0.391	vehicle_turret_autoloader_integral_magazine
+0.390	taking_control_of_vehicle_without_engine
+0.390	MONSTER_SPEED scales monster move credit
+0.390	broken_door_and_lock_can_be_removed
+0.390	lua_friendly_bindings_keep_permanent_friendly
+0.390	moving_flying_vehicle_can_use_wait_menu
+0.390	binding_dimensions_rebuilds_vehicle_caches
+0.390	plumbing_lua_morale_refreshes_without_stacking
+0.390	nv_range_math_correct
+0.389	reload_discovery_empty_magazine_inclusion
+0.389	detaching_vehicle_unboards_passengers
+0.389	vehicle control scale modifies throttle move cost
+0.389	lua_map_tile_vars
+0.389	inventory_remove_invalidates_binning_cache
+0.388	Learning recipes from books
+0.388	debug_hammerspace_installs_full_vehicle_battery
+0.388	slash legacy fallback click reaches the input wake and keeps the panel
+0.387	Skill enchantments
+0.387	lua_mapgen_tile_vars
+0.387	plumbing_lua_tripoint_migration
+0.386	shadowcasting_slope_inversion_regression_test
+0.386	lua_npc_move_to_binding_moves_real_npc
+0.385	shadowcasting_vision_along_a_wall
+0.385	lua_body_temperature_bindings_preserve_celsius_and_legacy_btu_apis
+0.385	lua_dimension_rejects_legacy_save_travel
+0.385	memorials
+0.384	player::get_dodge while grabbed
+0.384	greedy_u_bend
+0.383	behavior_tree
+0.382	Armor enchantments
+0.382	slash vehicle cargo source can move items into the backpack
+0.381	sqlite map database accepts concurrent map reads
+0.381	Enchantments modify thirst rate
+0.381	find_overmap_path_bridge
+0.381	Player action scale modifies move gain
+0.381	shadowcasting_pillar_behavior_2_1_diagonal_gap
+0.381	ui2_trade_interactive_select_and_commit
+0.381	find_overmap_path_u_bend
+0.381	ui2_shell_standalone_direct_open_and_reset
+0.380	Enchantments grant bonus dodges
+0.380	Enchantments modify metabolic rate
+0.379	slash all-around aggregates the nine tiles and refreshes in place
+0.379	Running engine heater warms vehicle cargo location
+0.379	known magic remembers the last cast spell
+0.379	npc_talk_effects_advanced
+0.379	greedy_simple_line_path
+0.379	manual technique queries require enough moves
+0.379	disassembly time and yield
+0.379	npc_talk_start
+0.379	ui2_has_pending_deferred_action_aggregates_modules
+0.379	pointer_item_removal_updates_active_item_cache
+0.378	ui2_character_interactive_bionics_and_mutations
+0.378	vision_light_shining_in
+0.378	reload_npc_empty_selection
+0.378	manual technique queries include counter techniques
+0.378	can eat with allergies
+0.378	Mana pool
+0.378	hallucination_npcs_do_not_drop_inventory
+0.378	manual technique prompt includes mutation attacks
+0.377	firing_from_a_vehicle_applies_recoil_to_the_vehicle
+0.377	ui2_character_interactive_skill_training
+0.377	melee technique prompt suppression guard
+0.377	average_burst_bipod
+0.377	lua_activity_bindings
+0.377	npc_talk_effect_change_first_topic
+0.377	monster_faction_memory_zombie_attacks_tank
+0.376	mx_minefield theoretical spawn
+0.376	food spoilage estimate uses current temperature
+0.376	baseline healing rate with no healing traits
+0.376	Enchantments modify fatigue rate
+0.376	spell damage
+0.376	Climate Control enchantments
+0.376	Enchantments modify stamina
+0.376	time_to_throw_independent_of_number_of_projectiles
+0.376	weapon attack ratings and moves
+0.375	Effect Immunity Enchantments
+0.375	manual combat mode controls melee action suppression
+0.375	techniques when wielded
+0.375	check_npc_behavior_tree
+0.375	npc_talk_mission_goal
+0.375	make_pet adds effect_pet
+0.375	monster_faction_memory_anger
+0.375	Enchantment Cancels Flags
+0.374	engine displacement volume
+0.374	train_pet_finish increments training_level on success
+0.374	throwing ratings and costs
+0.374	spell name
+0.374	food freshness and lifetime
+0.374	npc_talk_class
+0.374	shaped attacks apply trail ammo effects
+0.374	train_pet_finish does not exceed max_level
+0.374	competent_shooter_accuracy
+0.374	reload_stable_ordering
+0.374	average_burst_modded
+0.374	npc_talk_conditionals
+0.374	reload_nonempty_precedes_cheaper_empty
+0.374	npc_talk_location
+0.373	stamina burn for movement
+0.373	train_pet_finish removes effect_ai_waiting so pet is not stuck after training
+0.373	npc_talk_mind_control_clears_assigned_missions
+0.373	npc_talk_switch
+0.373	npc_talk_season
+0.373	slash checked move refreshes both panes in place
+0.373	ROT_RATE option scales food rot
+0.373	invlet_favourites_can_erase
+0.373	ui2_missions_tracking_and_session_reset
+0.373	moving through a sharp window frame can cause bleeding
+0.373	mapbuffer_simulated_lookup_uses_load_manager_membership
+0.373	nearby pickup finds adjacent vehicle cargo
+0.373	npc_talk_skills
+0.373	npc_talk_nested
+0.372	preferred_reload_source_bypasses_prompt
+0.372	nearby pickup finds items on all adjacent ground tiles
+0.372	make_pet does not reset training_level
+0.372	npc_talk_needs
+0.372	npc_talk_stats
+0.372	generic_npc_attitude_uses_monster_faction_relations
+0.372	lua_hook_wiring_mon_effect_tick
+0.372	mapgen_items_stay_on_sealed_container_tiles
+0.372	npc_talk_effects
+0.372	slash legacy fallback return clears stale checks and notice
+0.372	ui2_npc_legacy_popup_scope_nesting_and_restore
+0.372	slash move rejects overweight batches and leaves items in place
+0.372	manhack
+0.372	spell range
+0.372	tape_worm_halves_nutrients
+0.372	reload_single_discovered_option
+0.372	Aiming at a loaded target on another z-level
+0.371	slash move rejects overvolume batches and leaves items in place
+0.371	repeated_liquid_spills_intensify_before_expanding
+0.371	scent_blockers_ignore_vehicle_parts_outside_cache
+0.371	Character is slowed down by pain
+0.371	Book recipe entries expose translations
+0.371	Calendar wait progress consumes elapsed tick duration
+0.371	bionics
+0.371	shadowcasting_pillar_behavior_cardinally_adjacent
+0.371	stack_iterator_item_removal_updates_active_item_cache
+0.371	Eating food fills up stomach calories
+0.371	line_attack
+0.371	authorized_robofac_turrets_use_faction_attitude
+0.371	grid_furn_transform_queue_in_bubble
+0.371	npc_talk_combat_commands
+0.371	Crowd crush does not drain breath when disabled
+0.371	expert_shooter_accuracy
+0.371	npc_talk_or
+0.371	training_level is preserved after re-feeding (make_pet called again)
+0.371	full backpack drop
+0.371	item description flags
+0.371	Effect decay consumes elapsed calendar turns
+0.371	train_pet_finish with insufficient skill does not increment training_level
+0.371	reload_discovery_respects_magazine_parent_ammo
+0.371	set_and_get_overmap_scents
+0.371	npc_talk_describe_mission
+0.370	Character is slowed down while overburdened
+0.370	npc_talk_bionics
+0.370	monster_faction_memory_friend_attacked
+0.370	check_monster_behavior_tree
+0.370	repairable and with what tools
+0.370	npc_talk_role
+0.370	available_recipes
+0.370	Monster losing grabbing effect
+0.370	stamina regen in different movement modes
+0.370	spell effect - summon
+0.370	effect_well_fed duration is refreshed on re-add
+0.370	Repair item partial completion refunds scaled actor moves
+0.370	unskilled_shooter_accuracy
+0.370	emp_does_not_make_permanent_friendly_robot_temporary
+0.370	throwing heavier items scales with strength
+0.370	npc_talk_effect
+0.370	Trying to sleep progress consumes elapsed tick duration
+0.370	ROT_RATE option scales field dressed corpse rot
+0.370	ui2_trade_readonly_preview_and_session_reset
+0.370	hearing protection blocks screecher daze
+0.370	npc_talk_wearing_and_trait
+0.370	update_bodytemp keeps the body intact for a single step.
+0.370	npc_talk_adjust_vars
+0.370	food in freezer
+0.370	Repair item progress uses activity scale
+0.369	make_friendly_does_not_downgrade_permanent_friendly
+0.369	train_pet_finish removes effect_well_fed
+0.369	npc_talk_service
+0.369	reload_loaded_revolver_rejects_speedloader
+0.369	NPC calendar wait catch-up uses elapsed turns
+0.369	ui2_character_readonly_overview_and_session_reset
+0.369	throwing distance test
+0.369	expected shape coverage without obstacles
+0.369	lua_hook_wiring_creature_melee_attacked
+0.369	Activity progress scale modifies progress time estimates
+0.369	spell level
+0.369	ROT_RATE option scales remaining freshness estimate
+0.369	wet item
+0.369	friendly_monster_iff_respects_adjacent_player
+0.369	gasoline_spills_scale_with_volume_instead_of_raw_charges
+0.369	stack_clear_updates_active_item_cache
+0.369	One day of waiting at full calories eats up about bmr of stored calories
+0.369	NPC action scale modifies move gain
+0.369	monster ammo slots accept configured alternate ammo items
+0.369	npc_talk_vars
+0.369	lua_hook_wiring_monster_loaded
+0.369	Overmap horde scale modifies horde speed
+0.369	Calendar tick reset exposes the next global action turn
+0.369	npc_talk_allies
+0.369	diamond item
+0.369	npc_talk_and
+0.369	Activity progress scale modifies complex activity base progress
+0.369	skin_tone_is_mandatory_with_default
+0.368	monster ammo slots derive compatible ammo from the gun when no override is set
+0.368	training_level is capped at max_level
+0.368	Activity progress scale modifies non-complex activity progress
+0.368	average_burst_no_mods
+0.368	reload_on_vehicle_cargo
+0.368	estimated reading time for a book
+0.368	reload_gun_with_swappable_magazine
+0.368	health effects on healing rate
+0.368	nested_processing_flag_changes_invalidate_container_cache
+0.368	creature_mapbuffer_cache_tracks_dimension_registry_slots
+0.368	reload_gun_with_integral_magazine_using_speedloader
+0.368	npc_talk_rules
+0.368	wheel diameter
+0.368	train_pet_finish with null monster reference does not crash
+0.368	Body updates consume scaled calendar tick duration
+0.368	screecher dazes unprotected targets
+0.368	mutations may affect character metabolic rate
+0.368	category drop preview groups overflow under its container
+0.368	Avatar drags manually grabbed monster while moving
+0.368	reload_magazine
+0.368	authorized_robofac_turrets_defend_hub_guards
+0.368	pet training stat scaling with training_level
+0.367	reload_discovery_detachable_target_order
+0.367	Character regains moves each turn
+0.367	lua_hook_wiring_mon_death
+0.367	clothing links require available storage
+0.367	unskilled_burst_no_mods
+0.367	stamina regen with mouth encumbrance
+0.367	active_item_cache_moves_items_when_processing_speed_changes
+0.367	achievements_tracker
+0.367	slash move rejects NO_DROP items on ground and preserves both sides
+0.367	stamina regeneration rate
+0.367	Stomach calories become stored calories after less than 1 day
+0.367	daily solar cycle
+0.367	lua_hook_wiring_mon_effect_added
+0.367	cooked_veggies_get_correct_calorie_prediction
+0.367	NPC activity catch-up uses activity progress scale
+0.367	Activity progress conversion uses realized actor move budget
+0.367	invlet_favourites_retains_order_on_insertion
+0.367	is_pet returns true only when both friendly==-1 and effect_pet present
+0.367	repeated make_pet calls preserve is_pet status
+0.367	great_burst_no_mods
+0.367	lua_hook_wiring_npc_loaded
+0.367	npc_talk_time
+0.367	backpack drop keeps favorites when non-favorites are sufficient
+0.367	expected shape coverage through windows
+0.367	recipe_subset
+0.367	unauthorized_robofac_turrets_attack_player
+0.366	Crowd crush drains breath while grabbed
+0.366	lua_hook_wiring_character_effect_removed
+0.366	mapbuffer_resident_lookup_uses_absolute_coordinates
+0.366	Global action scale below 100 advances calendar by larger ticks
+0.366	lua_hook_wiring_monster_spawn
+0.366	monster::get_dodge with effects
+0.366	take_down_deployed_furniture_keeps_furniture_vars
+0.366	reload_player_handoff_accounting
+0.366	avatar sees own tile even with dirty visibility cache
+0.366	spell duration
+0.366	mapbuffer_vehicle_lookup_uses_absolute_coordinates
+0.365	spell area of effect
+0.365	Manually grabbed monster cannot walk away
+0.365	active_item_cache_slow_items_accrue_elapsed_time
+0.365	lua_activity_without_callback_finishes
+0.365	travel_destination_accepts_memorized_tiles
+0.365	spell effect - target_attack
+0.365	modify character stamina
+0.365	adding effect_well_fed to a pet works
+0.365	lua_hook_wiring_mon_effect_removed
+0.365	authorized_robofac_turrets_alert_visible_security
+0.365	monster_faction_attitude_to_npc_faction
+0.365	lua_hook_wiring_character_effect_added
+0.365	Eating above max kcal causes bloating
+0.365	nested_processing_food_flag_changes_invalidate_container_cache
+0.365	invlet_favourites_removes_clashing_on_insertion
+0.365	lua_hook_wiring_character_reset_stats
+0.364	drop overflow prefers non-favorites
+0.364	category drop preview groups linked items with each container
+0.364	make_pet sets friendly to -1
+0.364	lua_hook_wiring_character_effect_tick
+0.364	drop preview keeps partial charge quantities
+0.364	drop preview preserves automatic choices on confirmation
+0.364	multidrop previews linked favorites and clears them when bag is unselected
+0.363	clothing-linked items drop with their assigned clothing
+0.363	reload_gun_with_integral_magazine
+0.362	Calendar tick helpers expose elapsed turn boundaries
+0.362	traits and mutations affecting healing rate
+0.358	jump_over_tile_is_generic_but_reuses_ledge_landing_rules
+0.337	vehicle_cargo_uses_full_part_volume
+0.327	lua_place_monster_pins_upgrade_time
+0.254	sqlite map database accepts concurrent map writes
+0.223	delete_dimension_data removes sqlite dimension save data
+0.163	throwing_skill_impact_test
+0.146	queued_sounds_outside_resized_map_are_discarded
+0.131	shift_map_memory_seen_cache
+0.123	Having all mutations give correct highest category
+0.122	Inventory letter test
+0.104	world reset preserves the save format without retaining saved data
+0.079	body_temperature_units_preserve_legacy_body_temperature_scale
+0.069	line_to_regression
+0.066	sqlite player connections opened during saves participate in rollback
+0.062	deleted local keybindings fall back to global bindings
+0.038	Having all pre-threshold mutations gives a sensible threshold breach chance
+0.025	item arena cleanup tolerates concurrent destruction
+0.024	digital_media_settings_are_editable_from_lua
+0.024	sqlite save rollback preserves resident and evicted map data
+0.022	robofac_authorization_scans_nearby_hub01_tiles
+0.021	lua_units_functions
+0.021	lua_global_functions
+0.020	lua_called_from_cpp
+0.019	item_lua_invoke_at_invokes_use_action
+0.018	lua_require_relative
+0.018	lua_class_members
+0.018	lua_typed_coords_projection
+0.017	lua_table_serde
+0.017	lua_called_error_on_lua_side
+0.017	lua_require_dotted
+0.017	lua_hooks_order_and_chaining
+0.017	lua_called_error_on_cpp_side
+0.017	point_hash_distribution
+0.017	voltmeter_lua_uses_typed_coordinates
+0.017	lua_cooking_enjoy_bonus_applies_to_unheated_comestibles
+0.017	id_conversions
+0.017	lua_table_serde_error_no_reg
+0.017	minirose_lua_detonates
+0.017	lua_runtime_error
+0.016	luna_rejects_duplicate_member_registration
+0.016	lua_table_serde_error_no_luna
+0.016	lua_coord_cpp_helpers
+0.016	lua_dimension_rejects_clipped_specials
+0.016	lua_called_cpp_func_throws
+0.016	lua_dimension_rejects_travel_during_save
+0.016	lua_dimension_target_z_limits
+0.016	lua_hooks_exit_early
+0.016	id_conversions_no_int_id
+0.016	lua_has_hooks_tracks_registered_entries
+0.016	lua_dimension_rejects_out_of_range_bounds
+0.016	move_save_to_graveyard_with_open_player_db
+0.016	lua_table_serde_error_no_ser
+0.016	lua_table_serde_error_rec_table
+0.014	aim batch notice survives the activity hold
+0.012	Check distribution of attacks to body parts for larger attacker.
+0.012	default season temperatures
+0.011	Check distribution of attacks to body parts for same sized opponents.
+0.010	oven electric grid
+0.010	aim omitted-count suffix stays inside the 900 px status line
+0.010	Check distribution of attacks to body parts for smaller attacker.
+0.009	show available recipes with item as an ingredient
+0.009	cut_up_yields
+0.009	load_store_numbers
+0.008	delete_dimension_data removes legacy dimension save data
+0.008	move_save_to_graveyard_moves_character_files
+0.008	ranged weapon attributes
+0.008	filesystem_utf8_decomp
+0.007	Items don't rot away on map load if in a freezer
+0.007	filesystem_ascii
+0.007	Vehicle charging station
+0.006	ursine honey
+0.006	3D_bresenham
+0.005	string_formatter
+0.005	auto_consume_priority
+0.005	aim hotkey letters stay in the focused search box and do not fire
+0.005	load_store_numeric_arrays
+0.004	mutable_placement_rule_connections
+0.004	aim close and reset clear queued notices
+0.003	aim notice queue keeps the newest four and reports the dropped count
+0.003	item owner, price, and barter value
+0.003	aim move block follows the selected row after a cancelled drop prompt
+0.003	armor coverage and protection values
+0.003	No book grant a recipe at skill levels above autolearn
+0.003	default_character_respects_scenario_whitelist
+0.003	item rigidity
+0.003	resuming in-progress food craft completes the activated craft
+0.003	vehicle power with reactor and solar panels
+0.003	Character::get_dodge_base
+0.003	load_store_tripoints
+0.003	list of item qualities
+0.002	pinyin_match_handles_basic_search
+0.002	character height and body size mutations
+0.002	item conductivity
+0.002	aim move block with worn row and batch selection
+0.002	destroy_grabbed_vehicle_section
+0.002	Component same as tool
+0.002	move_save_to_graveyard_ignores_unrelated_files
+0.002	aim second action inside one hold window keeps both batch notices
+0.002	load_store_points
+0.002	preload config saves texture streaming as a string
+0.002	aim selected and checked row consumed whole: refusal beats the same-frame batch notice
+0.002	grid_and_vehicle_outside_bubble
+0.002	aim drop confirmation cancel restores the selected row status
+0.002	repair_vehicle_part
+0.002	tool_use
+0.002	aim batch status keeps the action message
+0.002	reload_selection_supplied_options
+0.002	fast_floor
+0.001	move_save_to_graveyard_creates_directories
+0.001	aim batch keeps checks across a filter change
+0.001	Character::get_hit_base
+0.001	npc_muscle_engine_energy_consumption
+0.001	aim footer status stays inside a 560 px panel
+0.001	automatic_reloading_action
+0.001	map_memory_defaults
+0.001	npc_muscle_engine_with_disabled_needs
+0.001	ammunition
+0.001	map_memory_remembers
+0.001	max_healthy_mod_feasible
+0.001	aim last queued notice keeps its window before a later notice
+0.001	Losing book during reading
+0.001	single_mo_strings
+0.001	aim batch evidence reaches the middle check of three
+0.001	aim batch action on one checked row leaves the other check alone
+0.001	map_memory_keeps_region
+0.001	npc_muscle_engine_fuel_availability
+0.001	utf8_to_wstr
+0.001	load_tool_use_action
+0.001	aim row hotkeys map E W T C D and Enter to one action each
+0.001	nutrients in food
+0.001	preload config loads legacy numeric texture streaming
+0.001	stats_tracker_with_event_statistics
+0.001	random_recipe_files_keep_their_selection_when_copied_and_saved
+0.001	map_memory_overwrites
+0.001	grid_and_vehicle_in_bubble
+0.001	physical_clear_path_respects_vehicle_floors
+0.001	aimrect check reads a real Selectable and rejects a one pixel drift
+0.001	item description and physical attributes
+0.001	aim whole-item consumption with a colliding row clears instead of reselecting
+0.001	aim move block hidden with no selection
+0.001	Radius three 3D square centered at 8/8/1.
+0.001	mo_loading_failure
+0.001	aim action on an unchecked row keeps the selection and every check
+0.001	player_morale_from_effects_consistent
+0.001	digital_recipe_references_require_a_powered_reader
+0.000	sweet junk food
+0.000	aim batch keeps the check when an action consumes part of a colliding stack
+0.000	terminal_disassembly_recovers_hard_drives_with_persistent_files
+0.000	grabbed creature throw stamina cost is bounded
+0.000	player_morale
+0.000	random npc spawn chance
+0.000	time_duration parsing from JSON
+0.000	vehicle deserialize keeps valid saved parts after an invalid part
+0.000	gun_cycle_mode_wraps_from_last_to_first
+0.000	flat_set_ranged_operations
+0.000	EMP bomb processed next to a searchlight does not run away
+0.000	translations_macro_string_stability
+0.000	equal_ignoring_elements
+0.000	filesystem_utf8_comp
+0.000	weather_pattern_requirements_gate_weather_selection
+0.000	tripoint_range_iterator_safety
+0.000	captured_photo_collections_can_be_revisited_and_copied_after_new_captures
+0.000	zapback_npc_nonconductive_unarmed_weapon
+0.000	stats_tracker_watchers
+0.000	genome_workstation_finds_samples_inside_storage
+0.000	pickup_ui_stacking
+0.000	ui2 gear inventory capacity predicate rejects overweight and overvolume
+0.000	junk food that is not ingested
+0.000	generic_factory_insert_convert_valid
+0.000	Mutating marloss does not crash on missing category data
+0.000	spell effect - recover_energy
+0.000	reload_picker_wielded_key
+0.000	gunmod_weight_volume_test
+0.000	stats_tracker_count_events
+0.000	Food lookup finds nested food after non-food contents
+0.000	aim snapshot includes worn rows and resolves them back
+0.000	loading_screen_image_scales_to_full_screen_size
+0.000	conducted_electricity_survives_submap_serialization
+0.000	aim move one item out of a stack keeps the row selected
+0.000	Enchantments grant mutations
+0.000	multiple_mo_different_languages
+0.000	forecast representative weather prefers the most common sample
+0.000	ui2 shell hotkey opens and toggles the item panel
+0.000	lua_get_luna_type
+0.000	replace_all
+0.000	tripoint_range works with std::ranges algorithms
+0.000	aim row band stays independent of the inline strip
+0.000	offset_rotated_cone_test
+0.000	digital_media_content_is_rolled_once
+0.000	rotated_cone_test
+0.000	zapback_npc_thrown_weapon
+0.000	fun for rotten food
+0.000	catalua_table_serde
+0.000	reader_files_can_be_copied_onto_an_sd_card
+0.000	serialize_optional
+0.000	current daylight level
+0.000	simple_item_layers
+0.000	test harness config directory is isolated under user directory
+0.000	string_ids_comparison
+0.000	load_store_string
+0.000	fold-string
+0.000	monster::get_hit_base
+0.000	spawn with default charges and with ammo
+0.000	mp3_players_spawn_with_preloaded_music
+0.000	value_ptr copy constructor
+0.000	nested_recipe_known_check
+0.000	vehicle_part_range_iterator_safety
+0.000	string_formatter_errors
+0.000	Wield time test
+0.000	vehicle_part_with_feature_range_iterator_safety
+0.000	vehicle_part_range_std_ranges_algorithms
+0.000	what herbivores can eat
+0.000	max_by
+0.000	destroy_bus_before_subscriber
+0.000	submap rotation
+0.000	Radius one 2D square centered at -4/-4/0.
+0.000	aim wear refuses an occupied slot and keeps both items
+0.000	units_have_correct_ratios
+0.000	hello_world_runs_repeatedly_using_a_powered_reader
+0.000	load_all_base_game_mos
+0.000	noslip clothing prevents field-based slipping
+0.000	revolver_reload_option
+0.000	Save+load creates poly_serialized with correct type and value
+0.000	variant_from_string
+0.000	aim takeoff action follows the selected instance after a worn-slot shift
+0.000	generic_factory_version_wrapper
+0.000	crafted_satellite_maps_can_be_installed_on_readers
+0.000	serialize_vector
+0.000	aim nav maps arrow and numpad keys to the same movement
+0.000	vehicle_part_filtered_range_for_temporary_safety
+0.000	city building selection preserves empty bins
+0.000	prone_stance_movement_costs
+0.000	aim inline takeoff keeps the selection on the same instance
+0.000	stacking_cash_cards
+0.000	food enjoyability
+0.000	deptree_basic
+0.000	loading_digital_settings_restores_defaults_and_preserves_overrides
+0.000	vehicle throw strength thresholds follow mass
+0.000	low_price_materials_not_free
+0.000	food with hidden effects
+0.000	junk_food_diet
+0.000	angles_to_trig_functions
+0.000	aim row visibility decides whether a click scrolls the list
+0.000	local wind chill calculation
+0.000	reload_hotkey_preparation
+0.000	aim snapshot records stacked item counts
+0.000	tripoint_range is a C++20 forward_range
+0.000	aim drinking a bottle keeps the row after restack moves it under a colliding row
+0.000	plumbing_lua_data_hooks
+0.000	aim keyboard cursor clamps at the list edges
+0.000	who will eat human flesh
+0.000	aim charge consumption keeps the row anchored
+0.000	belt_reload_option
+0.000	grid_power_stats
+0.000	steady_consumer_in_bubble
+0.000	vehicle throw range grows slowly past the weight threshold
+0.000	craft activity completes the targeted in-progress craft
+0.000	armor_override_damaged
+0.000	what you can drink with a proboscis
+0.000	inventory selector rejects saved position when the type changed
+0.000	angle parsing from JSON
+0.000	maximum reverse velocity
+0.000	cannot eat non-comestible
+0.000	must_sleep_8_hours
+0.000	const furniture variables are separate from terrain variables
+0.000	Character::get_dodge
+0.000	tripoint_range works with std::ranges::views
+0.000	Radius one 2D square centered at origin.
+0.000	aim use action follows the selected instance after a slot shift
+0.000	overlay wake click never becomes a world action
+0.000	truncated item name
+0.000	legacy_photo_counters_are_removed_and_music_counts_migrate
+0.000	digital_tool_actions_keep_explicit_charge_requirements
+0.000	tiny_clothing
+0.000	find_cycles_small
+0.000	fasting_breakfast
+0.000	same_layer_encumbrance
+0.000	genome_storage_accepts_usb_and_sd_cards_without_erasing_files
+0.000	fun for food eaten too often
+0.000	regular_clothing_encumbrance
+0.000	inventory selector populates the name cache and sorts deterministically
+0.000	sound_filter_key_distinguishes_noise_fear
+0.000	wheel dimensions accept metric strings and legacy inches
+0.000	reading a book for fun
+0.000	special attack dispatch preserves actor and cooldown contracts
+0.000	burning stamina when overburdened may cause pain
+0.000	aim selection does not adopt a same-type stack sliding into the slot
+0.000	large_volume_json_round_trip
+0.000	base64
+0.000	xanax
+0.000	who can eat while underwater
+0.000	digital_loot_keeps_software_without_its_default_usb_wrapper
+0.000	thorazine
+0.000	inhaler
+0.000	Enchantments modify speed
+0.000	replace_first
+0.000	free_bubble_conversions_follow_avatar_position
+0.000	connects_to
+0.000	multiple_mo_strings
+0.000	wheel dimensions display in selected units
+0.000	downloading_initializes_unopened_media_once
+0.000	aim search and category filters
+0.000	zapback_npc_ranged_weapon
+0.000	trim_by_length
+0.000	sort_by_rating
+0.000	Adrenaline decays into adrenaline comedown
+0.000	rect_range_iterator_safety_numeric
+0.000	antifungal
+0.000	creature_in_field
+0.000	point_to_string
+0.000	large_item_storage_volumes
+0.000	inventory selector falls back from out of range saved row
+0.000	microreactor_installation_paths
+0.000	digital_item_actions_require_installation
+0.000	catalua_table_compare
+0.000	random_entry_preserves_constness
+0.000	aim click buffer is emptied in every frame
+0.000	destroy_grabbed_furniture
+0.000	aim worn row keys stay instance based
+0.000	aim to_container refuses a full container and keeps the item
+0.000	reasons for not being able to read
+0.000	viewing_camera_photos_grants_shared_photo_morale
+0.000	zapback_npc_meleeattack_ranged_reach_weapon
+0.000	lighter flung creatures are worse at breaking obstacles
+0.000	serialize_pair
+0.000	time_point_to_string
+0.000	effective damage per second
+0.000	bash_through_roof_can_destroy_multiple_times
+0.000	title_screen_option_exists
+0.000	jsonin_get_string
+0.000	aim strip buttons are hit by their centre, never by a neighbour
+0.000	aim hit table resolves the rectangle under the pointer
+0.000	aim pointer mapping keeps a click in the drawn space
+0.000	wstr_to_utf8
+0.000	aim deferred action is consumed exactly once
+0.000	loading_legacy_recipe_files_preserves_the_resolved_selection
+0.000	prefilled_genome_files_spawn_in_ordinary_usb_drives
+0.000	send_event_through_bus
+0.000	zapback_npc_reach_weapon
+0.000	string_test
+0.000	generic_factory_repeated_overwrite
+0.000	field_tints_follow_json_inheritance
+0.000	Test bounds for mapping x/y/z/ offsets to direction enum
+0.000	saprophage character
+0.000	aim identical members keep the row without ambiguity
+0.000	magazine_copyfrom_extends
+0.000	aim release of the panel returns arrow keys to the game
+0.000	string_id_sorting_test
+0.000	variant_deserialization
+0.000	value_ptr move assignment
+0.000	variant_construction
+0.000	vehicle_part_range_empty_method
+0.000	generic_factory_common_null_ids
+0.000	Character::get_dodge with effects
+0.000	construct_event
+0.000	aim selection follows the stack when an earlier stack disappears
+0.000	closest_points_first_point_abs_omt
+0.000	aim container action refuses a colliding row sliding into the slot
+0.000	sound_direction_index_matches_compass_directions
+0.000	coordinate_strings
+0.000	variant_copy_move
+0.000	value_ptr copy assignment
+0.000	vehicle throw effective strength drops below large size
+0.000	drying_mushrooms_preserves_their_effects
+0.000	vehicle shove velocity stays bounded
+0.000	Effect enchantments with matching conditions are merged on load
+0.000	coordinate_operations
+0.000	hard_drive_files_can_be_downloaded_copied_and_saved
+0.000	charge_volume_calculation_uses_wide_intermediate
+0.000	utf8_display_split
+0.000	full backpack pickup
+0.000	translations_add_context
+0.000	grabbed creature throw velocity follows selected distance
+0.000	translations_actually_translate
+0.000	direction_name
+0.000	custom named item
+0.000	explicit_terrain_flammability_survives_inheritance_and_flag_changes
+0.000	manual combat default bindings reserve backtab for the toggle
+0.000	graveyarddir_returns_user_dir_graveyard
+0.000	aim inline eat keeps the selection after charges change
+0.000	make_static_macro_test
+0.000	consume_poison
+0.000	inline_recipe_variables_validate_fixed_and_random_definitions
+0.000	Character selects best attack against creature
+0.000	multiple_manual_engines_allowed
+0.000	ethereal_item_with_malformed_counter_expires_without_throwing
+0.000	inventory selector falls back from invalid saved consume column
+0.000	random_snippet_with_small_seed
+0.000	rotate_z_shape_test
+0.000	inventory selector restores consume selection by item type
+0.000	aim partial move keeps the row anchored when the front leaves
+0.000	cube_direction_add_int
+0.000	aim search clear returns the full list
+0.000	coordinate_hash
+0.000	aim wear action follows the selected instance after a slot shift
+0.000	find_cycles
+0.000	error log captures recover after callback exceptions
+0.000	replacing_inherited_flammable_flag_updates_fire_classification
+0.000	Rate of rotting
+0.000	aim row hit band is centred on the drawn row
+0.000	Enchantments modify attack cost
+0.000	aim list rows keep their own y after a row with an action strip
+0.000	Items rot away
+0.000	fun for bionic bio taste blocker
+0.000	oxygen tank
+0.000	resized rigid armor fits tailed mutants
+0.000	travel_path_prices_map_extras
+0.000	serialize_set
+0.000	exporting_a_selected_file_preserves_identity_and_metadata
+0.000	eternal seasons
+0.000	item_volume
+0.000	group_by
+0.000	both_legacy_recipe_tokens_migrate_to_reference_files
+0.000	removable_storage_encryption_preserves_files_and_blocks_transfers
+0.000	identifying unread books
+0.000	deptree_get_node
+0.000	cylinder_test
+0.000	test_normalized_angle
+0.000	filesystem_utf8
+0.000	aim fingerprint distinguishes rot and instance faults
+0.000	what you can eat with a mycus dependency
+0.000	aim clicks do not survive empty frames between two clicks
+0.000	experience to gain spell levels
+0.000	content_removal_helpers_invalidate_processing_cache
+0.000	character reading speed
+0.000	mushroom_cultures_preserve_the_source_mushroom_traits
+0.000	aim row scroll anchor centres rows and pins the last one
+0.000	stats_tracker_maximum_events
+0.000	delinquent starts with a water-loaded super soaker
+0.000	legacy_genome_drives_migrate_to_copyable_sample_files
+0.000	variant_serialization
+0.000	slash legacy fallback has no pending deferred action at rest
+0.000	cone_test
+0.000	offset_cone_test
+0.000	stacking_corpses
+0.000	aim batch checks survive a restack shift
+0.000	variant_is_valid
+0.000	combine_is_opposite_of_remain
+0.000	item sizing display
+0.000	utf8_width
+0.000	water_cannons_inherit_liquid_trail_effects_from_ammo
+0.000	visitable_summation
+0.000	tool selection ui
+0.000	debug hammerspace
+0.000	trim_whitespaces
+0.000	cone_factory_test
+0.000	fun for gourmand
+0.000	cuboid_shrinks
+0.000	digital_storage_ports_match_complete_tokens
+0.000	cube_direction_add_om_direction
+0.000	variant_type_for
+0.000	reality_bubble_origin_helpers_use_explicit_size
+0.000	caffeine and atomic caffeine
+0.000	fun for food with item-specific fun override
+0.000	time_duration_to_string_eternal_season
+0.000	region_overlay_changes_base_weather
+0.000	cube_direction_subtract_int
+0.000	flat_map
+0.000	item_modifier modifies charges for item
+0.000	name_generation
+0.000	fun for dog food
+0.000	canteen_reload_option
+0.000	out_of_order_encumbrance
+0.000	monster::get_dodge_base
+0.000	oat_diet
+0.000	separate_layer_encumbrance
+0.000	Enchantments modify move cost
+0.000	aim container fill/empty keeps the row anchored
+0.000	stats_tracker_minimum_events
+0.000	serialize_map
+0.000	vehicle deserialize accepts legacy two coordinate pivot
+0.000	expected error logs do not poison the test run
+0.000	eyedrops
+0.000	anticonvulsant
+0.000	variant_type_name_round_trip
+0.000	grabbed creature throw eligibility follows size class
+0.000	min_by
+0.000	loading_screen_image_fits_full_height_and_scales_width
+0.000	aim to_container refuses an incompatible container and keeps the item
+0.000	fahrenheit_deltas_preserve_fractional_celsius
+0.000	aim dropping the colliding row keeps the unchanged selection
+0.000	who will eat rotten food
+0.000	inventory selector restores saved position before same type in another column
+0.000	prozac
+0.000	item health or damage bar
+0.000	map_test_setup_canvas_rotation
+0.000	reversed_flat_set_insertion
+0.000	zapback_npc_unarmed
+0.000	flat_set_comparison
+0.000	zapback_npc_firing_ranged_reach_weapon
+0.000	dimension prefix queries report SQLite errors
+0.000	items_have_default_attack_statblocks
+0.000	generic_factory_repeated_invalidation
+0.000	aim snapshot rebuild notices inventory changes
+0.000	what carnivores can eat
+0.000	ui2 shell escape closes exactly one layer per press
+0.000	readers_generate_personal_files_once_and_keep_them_across_modes
+0.000	aim hover zone names the action strip instead of a missing row
+0.000	aim eat action follows the selected instance after a slot shift
+0.000	sleep_deprivation_rate
+0.000	encrypted_cards_hide_genome_samples_from_the_workstation
+0.000	truncate_doubles
+0.000	coord_point_midpoint
+0.000	inventory selector restores saved row before same type fallback in the same column
+0.000	translations_sanity_test
+0.000	aim inline wear keeps the selection on the same instance
+0.000	loading_an_obsolete_used_sd_card_preserves_its_files
+0.000	flat_set
+0.000	aim nav keys are queued only while the panel is open
+0.000	aim hotkey refusal reports the button reason and keeps the item
+0.000	Removed adrenaline still triggers adrenaline comedown
+0.000	deptree_circular_dependency
+0.000	digital_files_are_copied_and_encryption_is_respected
+0.000	forecast representative weather breaks ties by forecast priority
+0.000	direction_from
+0.000	squares_closer_to_test
+0.000	aim selection recovers safely when the item disappears
+0.000	rectangle_containment_coord
+0.000	dimension prefix queries preserve literal prefix boundaries
+0.000	DPS RNG reset repeats the trial sequence
+0.000	tripoint_xy
+0.000	aim snapshot weight and volume match the items
+0.000	zapback_monster
+0.000	value_ptr move constructor
+0.000	static_string_ids_equality_test
+0.000	aim batch does not adopt a colliding stack
+0.000	deptree_complex_conflict
+0.000	inventory selector type fallback resumes default order after saved column
+0.000	rect_range models a C++20 random_access_range
+0.000	serialize_sequences
+0.000	coord_point_distances
+0.000	cannibalism
+0.000	water temperatures track season temperatures
+0.000	loading_screen_image_fits_full_height_for_tall_image
+0.000	digital_storage_accepts_files_only
+0.000	only stalled hallucinations qualify for lifecycle expiry fallback
+0.000	reader_ports_control_storage_transfers
+0.000	reload_empty_option_value_initialization
+0.000	Radius one 2D square centered at -4/-4/0 in abs_omt coords.
+0.000	sound parsing from JSON
+0.000	preload config accepts explicit compute acceleration backends
+0.000	fun for cat food
+0.000	charge_watcher_in_bubble
+0.000	nested_parallel_loop_exceptions_reach_caller
+0.000	load_store_map
+0.000	Item_modifier gun fouling
+0.000	rounding
+0.000	json_option_definitions_are_loaded
+0.000	zapback_npc_nonconductive_weapon
+0.000	load_store_string_arrays
+0.000	armor_override
+0.000	Debug weightlessness ignores carried item weight
+0.000	rectangle_overlapping
+0.000	aim drop action follows the selected instance after a slot shift
+0.000	inventory selector does not restore a stale row when saved type is gone
+0.000	Enchantments modify stats
+0.000	prone_stance_ranged_effects
+0.000	antiparasitic
+0.000	active_item_cache_tracks_bionic_scannable_corpses
+0.000	fold_left
+0.000	coord_point_line_to_consistency
+0.000	inventory selector type fallback starts in the saved column
+0.000	closest_points_first_tripoint
+0.000	deptree_multiple_dep_cycles
+0.000	solitary_item_has_no_charges
+0.000	travel_line_overlay_is_drawn_for_known_targets
+0.000	mps_cmps_round_trip_converges_to_zero
+0.000	flat_set_transparent_lookup
+0.000	aim row Return yields to focused widgets
+0.000	loading_screen_images_option_exists
+0.000	scenario_reset_preserves_or_defaults_hair_style
+0.000	item name pluralization
+0.000	tripoint_range copied iterator remains valid
+0.000	aim button fallback only completes a click ImGui dropped
+0.000	string_ids_collection_equality
+0.000	Item_modifier damages item
+0.000	min
+0.000	weapon fouling
+0.000	reload_discovery_failure_precedence
+0.000	aim drop action drops a worn item to the ground
+0.000	camera_photo_and_music_files_use_json_quantities
+0.000	towel
+0.000	magazine_reload_option
+0.000	aim snapshot of an empty backpack
+0.000	microreactor_fuel_consumption
+0.000	martial arts
+0.000	active_item_cache_ignores_expired_references
+0.000	handle_action drops a queued overlay wake click
+0.000	complex pipeline
+0.000	camera_photos_become_browsable_files_on_the_same_device
+0.000	super_soaker_uses_water_without_mount_restrictions
+0.000	energy parsing from JSON
+0.000	Effect body part switching and inheritance on decay works as expected
+0.000	sd_card_exports_preserve_camera_data_and_reject_uninstalled_files
+0.000	loading_screen_image_scaling_rejects_invalid_sizes
+0.000	deptree_conflicting_dependency
+0.000	lcmatch_uses_pinyin_search_when_enabled
+0.000	Item enchantments modify item damage
+0.000	aim anchor refuses ambiguous candidates without guessing
+0.000	inventory selector type fallback leaves saved column when needed
+0.000	flat_set_std_inserter
+0.000	jsonized_options_keep_existing_saved_values
+0.000	aim snapshot groups multiple categories
+0.000	aim snapshot of a single item
+0.000	variant_default_constructor
+0.000	max
+0.000	harvest_inheritance_is_configured_by_seed_json
+0.000	poisson_distribution
+0.000	aim colliding anchor fingerprints clear instead of keeping the row
+0.000	healing_rate_medicine with bandages and/or disinfectant
+0.000	divide_round_up_units
+0.000	vehicle_part_range_for_temporary_safety
+0.000	gun_layer
+0.000	aim to_container action follows the selected instance after a slot shift
+0.000	localized_compare
+0.000	vehicle_part_iterator_copy_semantics
+0.000	aim list layout follows scroll and the inline action strip
+0.000	zapback_npc_electricity_immune
+0.000	digital_urbex_maps_preserve_map_behavior_and_location
+0.000	delete_dimension_data rejects unsafe dimension ids
+0.000	aim worn row anchoring follows contents changes
+0.000	fun for non-food
+0.000	player_morale_from_effects
+0.000	rect_range iterator comparisons include range geometry
+0.000	ui2 gear container transfer reports the written refusal
+0.000	stats_tracker_total_events
+0.000	stacking_over_time
+0.000	is_ot_match
+0.000	zombie_technician_pull_weakens_with_distance
+0.000	corpse item
+0.000	recovering_health
+0.000	deptree_missing_dependency
+0.000	coordinate_comparison
+0.000	tripoint_range iterator is default constructible and copyable
+0.000	can eat with nausea
+0.000	mo_plurals_parsing
+0.000	aim to_container fails safely when the container is removed
+0.000	panacea
+0.000	Enchantments apply effects
+0.000	drugs
+0.000	translations_macro_char_address
+0.000	stats_tracker_in_game
+0.000	common_liquids_define_spill_fields
+0.000	aim container picker cursor only walks destinations it can use
+0.000	tiny_character
+0.000	time_duration_to_string
+0.000	stunning techniques stun regardless of knockback
+0.000	item group ammo loading unwraps packaged ammunition
+0.000	reload_quantity_respects_the_limiting_resource
+0.000	divide_round_up
+0.000	aim ambiguous instance refuses without changing inventory
+0.000	tripoint_range iterator survives temporary range (no dangling)
+0.000	food allergies and intolerances
+0.000	mop_spills_respects_jsonized_field_property
+0.000	nested error log captures preserve the outer capture
+0.000	nested_parallel_loops_complete_with_saturated_workers
+0.000	who can eat inedible animal food
+0.000	Effect chances return top / bot where chance_bot is defined
+0.000	rectangle_containment_raw
+0.000	aim hit table pairs a press with the same row and action
+0.000	char_validity_check
