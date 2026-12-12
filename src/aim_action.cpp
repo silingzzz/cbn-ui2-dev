@@ -7,7 +7,6 @@
 
 #include "activity_actor_definitions.h"
 #include "character.h"
-#include "faction.h"
 #include "inventory.h"
 #include "item.h"
 #include "map/map.h"
@@ -36,20 +35,6 @@ const std::array<aim_move_target, 9> g_targets = { {
 auto aim_move_targets() -> const std::array<aim_move_target, 9> &
 {
     return g_targets;
-}
-
-auto aim_move_skip_reason( const Character &who, const item &it ) -> aim_move_skip
-{
-    if( it.made_of( LIQUID ) ) {
-        return aim_move_skip::liquid;
-    }
-    // Mirrors move_items_activity_actor::do_turn(): an item owned by another
-    // faction is only taken when that owner already hates the character enough
-    // to be hostile; otherwise the activity leaves it where it is.
-    if( !( it.is_owned_by( who, true ) || it.get_owner()->likes_u < -10 ) ) {
-        return aim_move_skip::not_owned;
-    }
-    return aim_move_skip::none;
 }
 
 auto aim_move_items( Character &who, const std::vector<aim_move_request> &requests,

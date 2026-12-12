@@ -22,6 +22,7 @@
 #include "inventory.h"
 #include "item.h"
 #include "item_category.h"
+#include "item_move_skip.h"
 #include "map/map.h"
 #include "options_helpers.h"
 #include "player_activity.h"
@@ -3555,7 +3556,7 @@ TEST_CASE( "aim batch counts a checked row that is not in the backpack",
     CHECK( plan.requests.empty() );
     CHECK( plan.skipped() == 1 );
     CHECK( plan.skipped_unmovable == 1 );
-    CHECK( aim_move_skip_reason( you, *worn ) == aim_move_skip::none );
+    CHECK( item_move_skip_reason( you, *worn ) == item_move_skip::none );
 
     const aim_move_target &ground = aim_move_targets().front();
     ui2::aim::queue_checked_batch( snap, 1, ground );
@@ -3590,7 +3591,7 @@ TEST_CASE( "aim batch counts a checked liquid row instead of letting the activit
     CHECK( plan.requests.empty() );
     CHECK( plan.skipped() == 1 );
     CHECK( plan.skipped_liquid == 1 );
-    CHECK( aim_move_skip_reason( you, *water ) == aim_move_skip::liquid );
+    CHECK( item_move_skip_reason( you, *water ) == item_move_skip::liquid );
 
     const aim_move_target &ground = aim_move_targets().front();
     ui2::aim::queue_checked_batch( snap, 1, ground );
@@ -3645,7 +3646,7 @@ TEST_CASE( "aim batch counts a checked row owned by someone else",
     CHECK( plan.requests.empty() );
     CHECK( plan.skipped() == 1 );
     CHECK( plan.skipped_owned == 1 );
-    CHECK( aim_move_skip_reason( you, *knife ) == aim_move_skip::not_owned );
+    CHECK( item_move_skip_reason( you, *knife ) == item_move_skip::not_owned );
 
     const aim_move_target &ground = aim_move_targets().front();
     ui2::aim::queue_checked_batch( snap, 1, ground );

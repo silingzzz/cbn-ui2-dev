@@ -33,6 +33,7 @@
 #include "input.h"
 #include "inventory.h"
 #include "item.h"
+#include "item_move_skip.h"
 #include "map/map.h"
 #include "messages.h"
 #include "output.h"
@@ -887,12 +888,12 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
         }
         // The activity would drop these items on the floor of its loop without a
         // word. Apply the same rule here and count them in the batch report.
-        const aim_move_skip skip = aim_move_skip_reason( you, *resolved.live );
-        if( skip == aim_move_skip::liquid ) {
+        const item_move_skip skip = item_move_skip_reason( you, *resolved.live );
+        if( skip == item_move_skip::liquid ) {
             ++plan.skipped_liquid;
             continue;
         }
-        if( skip == aim_move_skip::not_owned ) {
+        if( skip == item_move_skip::not_owned ) {
             ++plan.skipped_owned;
             continue;
         }

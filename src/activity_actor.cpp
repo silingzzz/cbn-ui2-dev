@@ -5,7 +5,6 @@
 #include "activity_handlers.h" // put_into_vehicle_or_drop and drop_on_map
 #include "activity_speed.h"
 #include "advanced_inv.h"
-#include "aim_action.h"
 #include "avatar.h"
 #include "avatar_action.h"
 #include "calendar.h"
@@ -29,6 +28,7 @@
 #include "item.h"
 #include "item_group.h"
 #include "item_hauling.h"
+#include "item_move_skip.h"
 #include "json.h"
 #include "line.h"
 #include "locations.h"
@@ -1069,7 +1069,7 @@ void move_items_activity_actor::do_turn( player_activity &act, Character &who )
         // Drop the items the target tile cannot take, but count them: the
         // caller's batch message reports misses, so the activity may not lose
         // them without a trace.
-        if( aim_move_skip_reason( who, *target ) != aim_move_skip::none ) {
+        if( item_move_skip_reason( who, *target ) != item_move_skip::none ) {
             ++skipped_items;
             continue;
         }
@@ -1098,7 +1098,11 @@ void move_items_activity_actor::do_turn( player_activity &act, Character &who )
         // Nuke the current activity, leaving the backlog alone.
         act.set_to_null();
         if( skipped_items > 0 ) {
-            who.add_msg_if_player( m_info, _( "%d 件物品未移动：液体或不属于你。" ), skipped_items );
+            who.add_msg_if_player( m_info,
+                                   vgettext( "%d item not moved: liquid, or not yours.",
+                                             "%d items not moved: liquids, or not yours.",
+                                             skipped_items ),
+                                   skipped_items );
         }
         if( who.is_hauling() && !has_haulable_items( who.bub_pos() ) ) {
             who.stop_hauling();
