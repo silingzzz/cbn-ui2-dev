@@ -3819,7 +3819,12 @@ void draw()
         g_status_overflow = overflow;
     }
     ImGui::SameLine();
-    ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品仍走旧 AIM）" );
+    // The main list is carried items only; ground stacks live in this panel's
+    // own "地面物品" window, not in a legacy screen. Ground pickup (`g`) is the
+    // UI2 pickup panel as well: pickup::pick_up() hands every non-auto pickup to
+    // pickup::try_open_imgui_panel(). Saying "ground items still use the old
+    // AIM" here read as "`g` opens the legacy panel", which is not true.
+    ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品见「地面物品」窗，拾取按 g）" );
 
     // Ctrl shortcuts keep their text-input guard: they are panel commands, not
     // row actions, and must not fire while the search box is being edited.
