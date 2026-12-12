@@ -6004,4 +6004,202 @@ TEST_CASE( "aim focus matrix: letters typed into the search box stay text", "[ai
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim focus matrix: C opens the container picker for the ring row", "[aim][ui]" )
+{
+    // Ring on B (lighter), selection on A (rag). C must open the picker for B
+    // and move B into the container; the old picker read g_selected (A).
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    item *container = you.worn.as_vector().front();
+    REQUIRE( container != nullptr );
+    item *selected = add_tagged_item( you, "rag", "selected" );
+    item *ring = add_tagged_item( you, "lighter", "ring" );
+    REQUIRE( selected != nullptr );
+    REQUIRE( ring != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int selected_idx = aim_row_index_of( snap, "rag" );
+    const int ring_idx = aim_row_index_of( snap, "lighter" );
+    REQUIRE( selected_idx >= 0 );
+    REQUIRE( ring_idx >= 0 );
+    REQUIRE( selected_idx != ring_idx );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, selected_idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", ring_idx );
+    const ImGuiID row_id = aim_test_item_id( row_label );
+    REQUIRE( row_id != 0 );
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( aim_test_nav_id() == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return aim_test_nav_id() == target;
+    };
+    REQUIRE( tab_to( row_id ) );
+
+    // Force the selection back to A, then let the layout settle: the ring stays
+    // on B, so this is the reported ring != selection state.
+    ui2::aim::select_row( snap, selected_idx );
+    draw_frame();
+    REQUIRE( aim_test_nav_id() == row_id );
+    REQUIRE( ui2::aim::selected_index() == selected_idx );
+
+    const auto container_key = static_cast<ImGuiKey>(
+                                   ui2::aim::aim_row_hotkey_key( ui2::aim::row_hotkey::container ) );
+    io.AddKeyEvent( container_key, true );
+    draw_frame();
+    io.AddKeyEvent( container_key, false );
+    draw_frame();
+    CHECK( ui2::aim::last_hotkey_event().row_key ==
+           aim_row_key( snap.rows[static_cast<std::size_t>( ring_idx )] ) );
+
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    const bool picker_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                 ImGuiPopupFlags_AnyPopupLevel );
+    ImGui::EndFrame();
+    REQUIRE( picker_open );
+
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    draw_frame();
+    REQUIRE( ui2::aim::has_deferred_action() );
+    REQUIRE( ui2::aim::take_deferred_action() );
+
+    const std::vector<item *> contents = container->contents.all_items_top();
+    const auto has_lighter = std::ranges::any_of( contents, []( const item *it ) {
+        return it != nullptr && it->typeId() == itype_id( "lighter" );
+    } );
+    const auto has_rag = std::ranges::any_of( contents, []( const item *it ) {
+        return it != nullptr && it->typeId() == itype_id( "rag" );
+    } );
+    CHECK( has_lighter );
+    CHECK_FALSE( has_rag );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: D keeps the drop confirmation on the ring row", "[aim][ui]" )
+{
+    // Ring on B (lighter), selection on A (rag). D must confirm and drop B; the
+    // old validation compared the recorded key with g_selected A and cleared it,
+    // so the modal fell to the stale branch and the drop never happened.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "rag", "selected" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "lighter", "ring" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int selected_idx = aim_row_index_of( snap, "rag" );
+    const int ring_idx = aim_row_index_of( snap, "lighter" );
+    REQUIRE( selected_idx >= 0 );
+    REQUIRE( ring_idx >= 0 );
+    REQUIRE( selected_idx != ring_idx );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, selected_idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", ring_idx );
+    const ImGuiID row_id = aim_test_item_id( row_label );
+    REQUIRE( row_id != 0 );
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( aim_test_nav_id() == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return aim_test_nav_id() == target;
+    };
+    REQUIRE( tab_to( row_id ) );
+
+    ui2::aim::select_row( snap, selected_idx );
+    draw_frame();
+    REQUIRE( aim_test_nav_id() == row_id );
+    REQUIRE( ui2::aim::selected_index() == selected_idx );
+
+    const auto drop_key = static_cast<ImGuiKey>(
+                              ui2::aim::aim_row_hotkey_key( ui2::aim::row_hotkey::drop ) );
+    io.AddKeyEvent( drop_key, true );
+    draw_frame();
+    io.AddKeyEvent( drop_key, false );
+    draw_frame();
+    CHECK( ui2::aim::last_hotkey_event().row_key ==
+           aim_row_key( snap.rows[static_cast<std::size_t>( ring_idx )] ) );
+
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    const bool modal_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                ImGuiPopupFlags_AnyPopupLevel );
+    ImGui::EndFrame();
+    REQUIRE( modal_open );
+    CHECK( ui2::aim::status_text().find( "请确认丢下" ) != std::string::npos );
+
+    // The modal's confirm button owns Enter; Tab first when it is not focused.
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    draw_frame();
+    if( !ui2::aim::has_deferred_action() ) {
+        io.AddKeyEvent( ImGuiKey_Tab, true );
+        draw_frame();
+        io.AddKeyEvent( ImGuiKey_Tab, false );
+        draw_frame();
+        io.AddKeyEvent( ImGuiKey_Enter, true );
+        draw_frame();
+        io.AddKeyEvent( ImGuiKey_Enter, false );
+        draw_frame();
+    }
+    REQUIRE( ui2::aim::has_deferred_action() );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+
+    INFO( "status after drop: " << ui2::aim::status_text() );
+    CHECK( count_avatar_items( you, "lighter" ) == 0 );
+    CHECK( count_avatar_items( you, "rag" ) == 1 );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 #endif // TILES
