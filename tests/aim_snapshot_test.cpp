@@ -4662,11 +4662,32 @@ TEST_CASE( "aim hotkey letters stay in the focused search box and do not fire", 
         .control_down = false,
     } ) );
 
-    // Control: drop the text focus and the same key reaches the selected row.
+    // Control: drop the text focus, put the ring on the row, and the same key
+    // reaches that row (letters act on the ring row, not the selection).
     ui2::aim::clear_search_focus_for_test();
     ImGui::NewFrame();
     ui2::aim::draw();
     ImGui::EndFrame();
+
+    ImGuiWindow *list = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+            list = window;
+            break;
+        }
+    }
+    REQUIRE( list != nullptr );
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", bread_index );
+    const ImGuiID row_id = ImHashStr( row_label, 0, list->ID );
+    REQUIRE( row_id != 0 );
+    ImGui::SetFocusID( row_id, list );
+    ImGui::SetNavCursorVisible( true );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    REQUIRE( ImGui::GetCurrentContext()->NavId == row_id );
 
     io.AddKeyEvent( ImGuiKey_E, true );
     ImGui::NewFrame();
@@ -5487,8 +5508,8 @@ TEST_CASE( "aim focus matrix: a refused move leaves no queued use", "[aim][ui]" 
 TEST_CASE( "aim focus matrix: Enter on a Tab-focused row acts on the ring row", "[aim][ui]" )
 {
     // The action identity is the ImGui navigation focus (the ring). Tab to a
-    // different row: the selection follows that row in the same frame, and Enter
-    // must use it instead of the previously selected one.
+    // different row: Enter must use that row even though the selection stays on
+    // the previously selected one.
     aim_imgui_test_context imgui;
     REQUIRE( imgui.valid() );
     ImGuiIO &io = ImGui::GetIO();
@@ -5533,7 +5554,8 @@ TEST_CASE( "aim focus matrix: Enter on a Tab-focused row acts on the ring row", 
         return aim_test_nav_id() == target;
     };
     REQUIRE( tab_to( ring_id ) );
-    REQUIRE( ui2::aim::selected_index() == ring_idx );
+    // The ring moved; the selection is independent and stays on the old row.
+    REQUIRE( ui2::aim::selected_index() == selected_idx );
 
     io.AddKeyEvent( ImGuiKey_Enter, true );
     draw_frame();
@@ -5541,9 +5563,12 @@ TEST_CASE( "aim focus matrix: Enter on a Tab-focused row acts on the ring row", 
     draw_frame();
 
     const std::string ring_key = aim_row_key( snap.rows[static_cast<std::size_t>( ring_idx )] );
+    const std::string selected_key_before =
+        aim_row_key( snap.rows[static_cast<std::size_t>( selected_idx )] );
     CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::use );
     CHECK( ui2::aim::last_hotkey_event().row_key == ring_key );
-    CHECK( ui2::aim::selected_key() == ring_key );
+    // The selection is a separate state and did not move with the ring.
+    CHECK( ui2::aim::selected_key() == selected_key_before );
     CHECK( ui2::aim::has_deferred_action() );
 
     ui2::aim::set_open( false );
@@ -5552,9 +5577,9 @@ TEST_CASE( "aim focus matrix: Enter on a Tab-focused row acts on the ring row", 
 
 TEST_CASE( "aim focus matrix: letter hotkey after Tab follows the ring row", "[aim][ui]" )
 {
-    // Tab moves the ring. The letter hotkeys read the current row, so the row
-    // under the ring must already be the selection in that same frame; the old
-    // code left g_selected behind and E hit the previous row.
+    // Tab moves the ring. The letter hotkeys act on the row under the ring; the
+    // selection is a separate batch/move state and must not decide the target,
+    // so E eats the ring row even with g_selected on another row.
     aim_imgui_test_context imgui;
     REQUIRE( imgui.valid() );
     ImGuiIO &io = ImGui::GetIO();
@@ -5618,11 +5643,11 @@ TEST_CASE( "aim focus matrix: letter hotkey after Tab follows the ring row", "[a
     ui2::aim::reset_session();
 }
 
-TEST_CASE( "aim focus matrix: Tab moves the selection with the ring", "[aim][ui]" )
+TEST_CASE( "aim focus matrix: a filtered-out ring row does not transfer its letter", "[aim][ui]" )
 {
-    // The selection itself must be the synced value after the Tab frame, before
-    // any key dispatches. This is the direct assertion that there are not two
-    // current rows.
+    // The ring is on flashlight (A); bread (B) is the selection. Filtering hides
+    // A. Pressing A's action letter must be silent instead of eating B, and the
+    // selection must not move just because the ring did.
     aim_imgui_test_context imgui;
     REQUIRE( imgui.valid() );
     ImGuiIO &io = ImGui::GetIO();
@@ -5631,6 +5656,9 @@ TEST_CASE( "aim focus matrix: Tab moves the selection with the ring", "[aim][ui]
     clear_avatar();
     ui2::aim::reset_session();
     avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
     REQUIRE( add_tagged_item( you, "bread", "food" ) != nullptr );
     REQUIRE( add_tagged_item( you, "flashlight", "tool" ) != nullptr );
     const aim_snapshot snap = build_aim_snapshot( you );
@@ -5640,7 +5668,7 @@ TEST_CASE( "aim focus matrix: Tab moves the selection with the ring", "[aim][ui]
     REQUIRE( tool_idx >= 0 );
     REQUIRE( bread_idx != tool_idx );
     ui2::aim::set_open( true );
-    ui2::aim::select_row( snap, tool_idx );
+    ui2::aim::select_row( snap, bread_idx );
 
     const auto draw_frame = []() {
         ImGui::NewFrame();
@@ -5651,7 +5679,7 @@ TEST_CASE( "aim focus matrix: Tab moves the selection with the ring", "[aim][ui]
     draw_frame();
 
     char row_label[32];
-    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", bread_idx );
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", tool_idx );
     const ImGuiID row_id = aim_test_item_id( row_label );
     REQUIRE( row_id != 0 );
     const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
@@ -5668,11 +5696,53 @@ TEST_CASE( "aim focus matrix: Tab moves the selection with the ring", "[aim][ui]
     };
     REQUIRE( tab_to( row_id ) );
 
-    const std::string ring_key = aim_row_key( snap.rows[static_cast<std::size_t>( bread_idx )] );
+    // The ring moved without moving the selection.
     CHECK( ui2::aim::selected_index() == bread_idx );
-    CHECK( ui2::aim::selected_key() == ring_key );
 
+    // Hide the ring row with the real search box. The ring lives in the list
+    // child, so hand the window focus back to the panel before asking it to
+    // focus the search field (a mouse click does the same).
+    ImGuiWindow *panel = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow == nullptr &&
+            std::string( window->Name ).find( "AIM" ) != std::string::npos ) {
+            panel = window;
+            break;
+        }
+    }
+    REQUIRE( panel != nullptr );
+    ImGui::FocusWindow( panel );
+    ui2::aim::focus_search_for_test();
+    for( int settle = 0; settle < 6; ++settle ) {
+        draw_frame();
+    }
+    REQUIRE( io.WantTextInput );
+    io.AddInputCharactersUTF8( "bread" );
+    draw_frame();
+    REQUIRE( ui2::aim::search_keyword() == "bread" );
+
+    // Drop the text field so the letter is not just typed into the box.
+    ui2::aim::clear_search_focus_for_test();
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_E, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_E, false );
+    draw_frame();
+
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( ui2::aim::checked_count() == 0 );
+    CHECK( ui2::aim::selected_index() == bread_idx );
+
+    // A closed panel is also silent.
     ui2::aim::set_open( false );
+    io.AddKeyEvent( ImGuiKey_E, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_E, false );
+    draw_frame();
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
     ui2::aim::reset_session();
 }
 
@@ -5873,6 +5943,62 @@ TEST_CASE( "aim focus matrix: Ctrl+Space on a focused checkbox still toggles", "
     CHECK( ui2::aim::checked_count() == 1 );
     CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
     CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: letters typed into the search box stay text", "[aim][ui]" )
+{
+    // The search box is the first place a player hits: every letter must reach
+    // the filter and none may run a row action, including the action letters.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    REQUIRE( add_tagged_item( you, "bread", "food" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "flashlight", "tool" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "bread" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+    ui2::aim::focus_search_for_test();
+    for( int settle = 0; settle < 3; ++settle ) {
+        draw_frame();
+    }
+    REQUIRE( io.WantTextInput );
+
+    const char typed[] = "smart";
+    const ImGuiKey keys[] = { ImGuiKey_S, ImGuiKey_M, ImGuiKey_A, ImGuiKey_R, ImGuiKey_T };
+    for( std::size_t i = 0; i < 5; ++i ) {
+        char ch[2] = { typed[i], '\0' };
+        io.AddKeyEvent( keys[i], true );
+        io.AddInputCharactersUTF8( ch );
+        draw_frame();
+        io.AddKeyEvent( keys[i], false );
+        draw_frame();
+    }
+
+    CHECK( ui2::aim::search_keyword() == "smart" );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( ui2::aim::checked_count() == 0 );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
