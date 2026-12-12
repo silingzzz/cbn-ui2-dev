@@ -463,11 +463,10 @@ function Get-CatchSummary {
 }
 
 function Write-TestMarkers {
-    param([string]$LogPath, [int]$ExitCode, [string]$Summary, [bool]$AcceptedNonZeroExit)
+    param([string]$LogPath, [int]$ExitCode, [string]$Summary)
 
     Add-LogText $LogPath ("TEST_EXIT={0}" -f $ExitCode)
     Add-LogText $LogPath ("TEST_SUMMARY={0}" -f $Summary)
-    if ($AcceptedNonZeroExit) { Add-LogText $LogPath "accepted_nonzero_exit=1" }
 }
 
 function Get-BuildFailureAdvice {
@@ -706,17 +705,17 @@ else {
     $content = Get-Content -LiteralPath $testLog -Raw
     $summary = Get-CatchSummary $content
     if ($summary.Kind -eq "none") {
-        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none" -AcceptedNonZeroExit $false
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none"
         Stop-Pipeline -Step "test" -Why ("targeted run printed no Catch2 summary for filter {0} (exit code {1})" -f $filterText, $code) `
             -Next ("open {0}; check the filter expression, a crash before the summary, and that cata_test-tiles is the right binary" -f $testLog) -LogPath $testLog
     }
     if ($summary.Kind -eq "inconsistent") {
-        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none" -AcceptedNonZeroExit $false
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none"
         Stop-Pipeline -Step "test" -Why ("targeted log has conflicting Catch2 counts: {0}" -f $summary.Evidence) `
             -Next ("do not trust this log; rerun the targeted suite and keep the full stdout/stderr in {0}" -f $testLog) -LogPath $testLog
     }
     if ($summary.Kind -eq "fail") {
-        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "fail" -AcceptedNonZeroExit $false
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "fail"
         Stop-Pipeline -Step "test" -Why ("targeted run reported failures: {0}" -f $summary.Evidence) `
             -Next ("open {0}, fix the failing assertions, then rerun" -f $testLog) -LogPath $testLog
     }
@@ -724,11 +723,11 @@ else {
     $cases = $summary.Cases
     $assertions = $summary.Assertions
     if ($code -ne 0) {
-        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass" -AcceptedNonZeroExit $false
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass"
         Stop-Pipeline -Step "test" -Why ("targeted suite passed but the test host exited {0}; a green log requires TEST_EXIT=0" -f $code) `
             -Next ("rerun; if the host exit is a test_user_dir cleanup race, rerun until it exits 0 (self-check rejects a non-zero green exit): {0}" -f $testLog) -LogPath $testLog
     }
-    Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass" -AcceptedNonZeroExit $false
+    Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass"
     if ($cases -lt $ExpectCases) {
         Stop-Pipeline -Step "test" -Why ("only {0} test cases ran, expected at least {1} ({2})" -f $cases, $ExpectCases, $summary.Evidence) `
             -Next "check the filter expression and whether the targeted test files are still present, then rerun" -LogPath $testLog
