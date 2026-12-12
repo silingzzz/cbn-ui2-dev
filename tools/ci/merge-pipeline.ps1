@@ -12,6 +12,10 @@
   Logs: <LogRoot>/<step>-<timestamp>.log, first line `commit=<HEAD> built=<time>`.
   LogRoot defaults to <script repo>/_out/ci.
 
+  -DryRun performs the read-only preconditions, then prints every merge, build,
+  test and push command without executing any of them. A missing build dir or
+  test executable is reported as a warning instead of stopping the preview.
+
 .EXAMPLE
   tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -SkipFull
 
@@ -354,7 +358,7 @@ Add-LogText $mergeLog ("result_head={0}" -f $head)
 # 3. build
 # ---------------------------------------------------------------------------
 
-if (-not (Test-Path -LiteralPath $BuildDir)) {
+if (-not $DryRun -and -not (Test-Path -LiteralPath $BuildDir)) {
     Stop-Pipeline -Step "build" -Why "build directory missing: $BuildDir" `
         -Next "configure it once, e.g. cmake --preset windows-tiles-sounds-x64-msvc, or pass -BuildDir" -LogPath $mergeLog
 }
@@ -362,13 +366,16 @@ if (-not (Test-Path -LiteralPath $BuildDir)) {
 $targets = @("cata_test-tiles")
 if (-not $SkipFull) { $targets += "cataclysm-bn-tiles" }
 
+$dryRunWarnings = 0
 foreach ($target in $targets) {
     $buildLog = New-StepLog -Step ("build-" + $target) -Commit $head
     $buildArgs = @("--build", $BuildDir, "--config", $Config, "--target", $target, "--parallel")
     if ($DryRun) {
         if (-not (Test-Path -LiteralPath $BuildDir)) {
-            Stop-Pipeline -Step "build" -Why "build directory missing: $BuildDir" `
-                -Next "configure it once, e.g. cmake --preset windows-tiles-sounds-x64-msvc, or pass -BuildDir" -LogPath $buildLog
+            $dryRunWarnings++
+            Write-Host ("DRY-RUN build {0}: WARN build directory missing ({1}); a real run would stop here" -f $target, $BuildDir) -ForegroundColor Yellow
+            Add-LogText $buildLog ("dry_run=1`nwarn=build directory missing`nwould_run=cmake {0}" -f ($buildArgs -join " "))
+            continue
         }
         Add-LogText $buildLog ("dry_run=1`nwould_run=cmake {0}" -f ($buildArgs -join " "))
         Write-Host ("DRY-RUN build {0}: would run cmake {1}" -f $target, ($buildArgs -join " "))
@@ -397,11 +404,15 @@ $cases = -1
 $assertions = -1
 if ($DryRun) {
     if (-not (Test-Path -LiteralPath $TestExe)) {
-        Stop-Pipeline -Step "test" -Why "test executable missing: $TestExe" `
-            -Next "build the cata_test-tiles target first or pass -TestExe" -LogPath $testLog
+        $dryRunWarnings++
+        Write-Host ("DRY-RUN test: WARN test executable missing ({0}); a real run would stop here" -f $TestExe) -ForegroundColor Yellow
+        Add-LogText $testLog ("dry_run=1`nwarn=test executable missing`nwould_run={0} `"{1}`"`nworking_dir={2}" -f $TestExe, $filterText, $MainRepo)
+        Write-Host ("DRY-RUN test: would run `"{0}`" `"{1}`" in {2}" -f $TestExe, $filterText, $MainRepo)
     }
-    Add-LogText $testLog ("dry_run=1`nwould_run={0} `"{1}`"`nworking_dir={2}" -f $TestExe, $filterText, $MainRepo)
-    Write-Host ("DRY-RUN test: would run `"{0}`" `"{1}`" in {2}" -f $TestExe, $filterText, $MainRepo)
+    else {
+        Add-LogText $testLog ("dry_run=1`nwould_run={0} `"{1}`"`nworking_dir={2}" -f $TestExe, $filterText, $MainRepo)
+        Write-Host ("DRY-RUN test: would run `"{0}`" `"{1}`" in {2}" -f $TestExe, $filterText, $MainRepo)
+    }
 }
 else {
     $code = Invoke-NativeLogged -Exe $TestExe -ArgList @($filterText) -WorkingDir $MainRepo -LogPath $testLog
@@ -472,6 +483,9 @@ Write-Host ("  branch      : {0}" -f $currentBranch)
 Write-Host ("  commit      : {0}" -f $head)
 if ($DryRun) {
     Write-Host "  test cases  : not run (dry-run)"
+    if ($dryRunWarnings -gt 0) {
+        Write-Host ("  warnings    : {0} precondition(s) would stop a real run (see logs)" -f $dryRunWarnings) -ForegroundColor Yellow
+    }
 }
 else {
     Write-Host ("  test cases  : {0} (>= {1})" -f $cases, $ExpectCases)
