@@ -24,6 +24,11 @@
   summary. A green log requires an integer `TEST_EXIT=0`; a non-zero host exit
   after a passing suite is a STOP (rerun until the host exits cleanly).
 
+  Every test run is invoked with `--rng-seed <RngSeed>` (default 1234567) so a
+  rerun reproduces the same assertions. tests/test_main.cpp applies the seed
+  only when it is non-zero, so `--rng-seed 0` is rejected here and by
+  self-check. Override the default with -RngSeed.
+
   After merge + build + tests, the pipeline runs tools/ci/self-check.ps1 with
   the same -Base/-ExpectCases/-ExpectAssertions. A non-zero self-check exits the
   pipeline non-zero and no push is attempted or suggested. Pass -ProofLog to
@@ -77,6 +82,10 @@ param(
 
     [string]$Config = "Release",
 
+    # Catch2 RNG seed for every test run. Fixed so a rerun reproduces the same
+    # assertions. Must be non-zero: tests/test_main.cpp skips --rng-seed 0.
+    [uint32]$RngSeed = 1234567,
+
     # Test executable. Defaults to <BuildDir>/tests/<Config>/cata_test-tiles.exe.
     [string]$TestExe = "",
 
@@ -108,6 +117,10 @@ if ($ExpectCases -le 0) {
 }
 if ($ExpectAssertions -le 0) {
     Write-Host "ERROR: -ExpectAssertions is required and must be > 0 (current targeted baseline: 1957)." -ForegroundColor Red
+    exit 2
+}
+if ($RngSeed -eq 0) {
+    Write-Host "ERROR: -RngSeed must be non-zero: tests/test_main.cpp only applies the seed when it is non-zero, so --rng-seed 0 leaves the game RNG unseeded and runs are not reproducible." -ForegroundColor Red
     exit 2
 }
 
@@ -761,22 +774,26 @@ if (-not $DryRun -and -not (Test-Path -LiteralPath $TestExe)) {
 
 $testLog = New-StepLog -Step "test" -Commit $head
 $filterText = ($Filters -join ",")
+$testArgs = @("--rng-seed", "$RngSeed", $filterText)
+$testArgText = ($testArgs | ForEach-Object {
+    if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+}) -join " "
 $cases = -1
 $assertions = -1
 if ($DryRun) {
     if (-not (Test-Path -LiteralPath $TestExe)) {
         $dryRunWarnings++
         Write-Host ("DRY-RUN test: WARN test executable missing ({0}); a real run would stop here" -f $TestExe) -ForegroundColor Yellow
-        Add-LogText $testLog ("dry_run=1`nwarn=test executable missing`nwould_run={0} `"{1}`"`nworking_dir={2}" -f $TestExe, $filterText, $MainRepo)
-        Write-Host ("DRY-RUN test: would run `"{0}`" `"{1}`" in {2}" -f $TestExe, $filterText, $MainRepo)
+        Add-LogText $testLog ("dry_run=1`nwarn=test executable missing`nwould_run={0} {1}`nworking_dir={2}" -f $TestExe, $testArgText, $MainRepo)
+        Write-Host ("DRY-RUN test: would run `"{0}`" {1} in {2}" -f $TestExe, $testArgText, $MainRepo)
     }
     else {
-        Add-LogText $testLog ("dry_run=1`nwould_run={0} `"{1}`"`nworking_dir={2}" -f $TestExe, $filterText, $MainRepo)
-        Write-Host ("DRY-RUN test: would run `"{0}`" `"{1}`" in {2}" -f $TestExe, $filterText, $MainRepo)
+        Add-LogText $testLog ("dry_run=1`nwould_run={0} {1}`nworking_dir={2}" -f $TestExe, $testArgText, $MainRepo)
+        Write-Host ("DRY-RUN test: would run `"{0}`" {1} in {2}" -f $TestExe, $testArgText, $MainRepo)
     }
 }
 else {
-    $code = Invoke-NativeLogged -Exe $TestExe -ArgList @($filterText) -WorkingDir $MainRepo -LogPath $testLog
+    $code = Invoke-NativeLogged -Exe $TestExe -ArgList $testArgs -WorkingDir $MainRepo -LogPath $testLog
 
     $content = Get-Content -LiteralPath $testLog -Raw
     $summary = Get-CatchSummary $content

@@ -300,6 +300,42 @@ function Test-LogInvocation {
     return [bool]([regex]::IsMatch($text, "(?m)^>\s+.*" + $needle + "\b"))
 }
 
+function Get-LogRngSeed {
+    # The seed must appear on the `> <exe> <args>` invocation line. Scanning the
+    # whole log would accept a seed echoed in output, not in the command.
+    param([string]$Path)
+
+    $needle = if ($TestExe) { [regex]::Escape((Split-Path -Leaf $TestExe)) } else { "cata_test-tiles(\.exe)?" }
+    $lines = @([regex]::Matches((Get-Content -LiteralPath $Path -Raw), "(?m)^>\s+.*" + $needle + "\b.*$") |
+        ForEach-Object { $_.Value })
+    if ($lines.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Value = ""; Detail = "no '> <exe> <args>' invocation line to read a seed from" }
+    }
+
+    $values = @()
+    foreach ($line in $lines) {
+        foreach ($m in [regex]::Matches($line, '--rng-seed(?:=|\s+)([^\s"]+)')) {
+            $values += $m.Groups[1].Value
+        }
+    }
+    # Keep this script ASCII-only: the \u escapes decode to the Chinese hint under PS 5.1.
+    $hint = [regex]::Unescape('\u56FA\u5B9A seed\uFF0C\u624D\u80FD\u590D\u73B0')
+    if ($values.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Value = ""; Detail = "the invocation has no --rng-seed; fix the seed so runs are reproducible ($hint), e.g. --rng-seed 1234567" }
+    }
+    if ($values.Count -gt 1) {
+        return [pscustomobject]@{ Ok = $false; Value = ($values -join ","); Detail = ("the invocation has {0} --rng-seed values: {1}" -f $values.Count, ($values -join ", ")) }
+    }
+    $seed = 0L
+    if (-not [long]::TryParse($values[0], [ref]$seed)) {
+        return [pscustomobject]@{ Ok = $false; Value = $values[0]; Detail = ("--rng-seed '{0}' is not an integer; pass a fixed non-zero seed" -f $values[0]) }
+    }
+    if ($seed -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Value = "0"; Detail = "--rng-seed 0 is ignored by tests/test_main.cpp, so the game RNG is never seeded; fix the seed so runs are reproducible ($hint), e.g. --rng-seed 1234567" }
+    }
+    return [pscustomobject]@{ Ok = $true; Value = $values[0]; Detail = ("--rng-seed {0}" -f $values[0]) }
+}
+
 function Test-FailingAssertion {
     # Catch2 3.x prints the location and marker on one line and the expression on
     # the next:
@@ -524,6 +560,7 @@ if (-not $resolvedTestLog) {
     Add-Result "test-case-count" $false "no test log to inspect"
     Add-Result "test-assertions" $false "no test log to inspect"
     Add-Result "test-exit" $false "no test log to inspect"
+    Add-Result "test-rng-seed" $false "no test log to inspect"
 }
 else {
     if ($summary.Kind -eq "pass") {
@@ -565,9 +602,13 @@ else {
 
     $exitCheck = Get-ExitConsistency -Path $resolvedTestLog -Kind $summary.Kind
     Add-Result "test-exit" $exitCheck.Ok $exitCheck.Detail
+
+    # 7. the invocation pins a non-zero RNG seed, so a rerun reproduces the result
+    $seedCheck = Get-LogRngSeed -Path $resolvedTestLog
+    Add-Result "test-rng-seed" $seedCheck.Ok $seedCheck.Detail
 }
 
-# 7. red proof: a strict ancestor log that actually failed
+# 8. red proof: a strict ancestor log that actually failed
 $resolvedProof = ""
 $proofRejected = @()
 if ($ProofLog) {

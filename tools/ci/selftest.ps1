@@ -13,7 +13,9 @@
     3. TEST_EXIT is parsed as an integer (TEST_EXIT=00 is zero, not non-zero);
     4. preflight ignores same-named processes from other worktrees, detects a
        process from this repo's own build output, and stops with "cannot
-       confirm" when process information is unreadable.
+       confirm" when process information is unreadable;
+    5. the test command line must pin a non-zero `--rng-seed` so reruns are
+       reproducible (missing seed and `--rng-seed 0` are rejected).
 
   Runs without a build. Exit code 0 when all cases pass.
 #>
@@ -207,6 +209,44 @@ $run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "144", "-Expec
 Assert-Case "real-summary-format-accepted" ($run.Output -match "PASS test-passed" -and $run.Output -match "PASS test-case-count - 144" -and $run.Output -match "PASS test-assertions" -and $run.Output -match "PASS test-exit") `
     ("'Passed all N test cases with M assertions' must satisfy the pass/count checks (clean-worktree may fail before commit); exit={0}" -f $run.Code)
 
+# 3c. a rerun is only reproducible when the command line pins a non-zero seed.
+$seededLog = New-FixtureLog "green-seeded.log" @"
+commit=$head built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+All tests passed (1957 assertions in 143 test cases)
+
+exit_code=0
+TEST_EXIT=0
+TEST_SUMMARY=pass
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $seededLog, "-ProofLog", $redLog, "-LogDir", $tempRoot)
+Assert-Case "rng-seed-accepted" ($run.Output -match "PASS test-rng-seed - --rng-seed 1234567") `
+    ("a non-zero --rng-seed on the command line must pass; exit={0}" -f $run.Code)
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $baselineLog, "-ProofLog", $redLog, "-LogDir", $tempRoot)
+Assert-Case "rng-seed-missing-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL test-rng-seed" -and $run.Output -match "no --rng-seed") `
+    ("exit={0}; a command line without --rng-seed must FAIL so runs stay reproducible" -f $run.Code)
+
+$zeroSeedLog = New-FixtureLog "green-seed-zero.log" @"
+commit=$head built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 0 [aim]
+
+All tests passed (1957 assertions in 143 test cases)
+
+exit_code=0
+TEST_EXIT=0
+TEST_SUMMARY=pass
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $zeroSeedLog, "-ProofLog", $redLog, "-LogDir", $tempRoot)
+Assert-Case "rng-seed-zero-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL test-rng-seed" -and $run.Output -match "--rng-seed 0 is ignored") `
+    ("exit={0}; --rng-seed 0 is skipped by tests/test_main.cpp and must FAIL" -f $run.Code)
+
 # 4. process matching: a same-named process outside MainRepo\out\build must be ignored.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($mergePipeline, [ref]$null, [ref]$null)
 $fn = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Get-BuildProcessInventory" }, $true))
@@ -315,7 +355,7 @@ Assert-Case "marker-only-red-proof-rejected" ($run.Code -ne 0 -and $run.Output -
     ("exit={0}; a FAILED line without a following REQUIRE/CHECK must not prove red" -f $run.Code)
 
 # 6. wiring: merge-pipeline must run self-check after tests. With -ProofLog all
-#    11 checks pass; without it red-proof fails, the pipeline exits non-zero and
+#    12 checks pass; without it red-proof fails, the pipeline exits non-zero and
 #    prints how to supply the proof instead of suggesting a push.
 $fakeBin = Join-Path $tempRoot "fake-bin"
 $fakeBuild = Join-Path $tempRoot "fake-build"
