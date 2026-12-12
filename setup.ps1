@@ -62,13 +62,25 @@ $vsPath = $null
 $userPresetsPath = Join-Path $PSScriptRoot "CMakeUserPresets.json"
 if (Test-Path $userPresetsPath) {
     $userPresetsRaw = Get-Content $userPresetsPath -Raw
+    $staleReason = $null
     if ($userPresetsRaw -match '"name"\s*:\s*""') {
+        $staleReason = "name"
+    } elseif ($userPresetsRaw -match '"configuration"\s*:\s*""') {
+        $staleReason = "configuration"
+    }
+    if ($staleReason) {
         $userPresetsBackup = "$userPresetsPath.stale-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".bak"
         Move-Item -Force $userPresetsPath $userPresetsBackup
         Write-Header "Stale CMakeUserPresets.json found"
-        Write-Info "An older revision generated a build preset with an empty name,"
-        Write-Info "which makes cmake fail with:"
-        Write-Info "  CMakeUserPresets.json:5: Invalid Preset Name"
+        if ($staleReason -eq "name") {
+            Write-Info "An older revision generated a build preset with an empty name,"
+            Write-Info "which makes cmake fail with:"
+            Write-Info "  CMakeUserPresets.json:5: Invalid Preset Name"
+        } else {
+            Write-Info "An older revision generated a build preset without a configuration,"
+            Write-Info "so 'cmake --build --preset' would build Debug, and a Debug full"
+            Write-Info "build currently fails on Windows (LNK1248)."
+        }
         Write-Info "It was moved to: $(Split-Path -Leaf $userPresetsBackup)"
         Write-Info "The configure below regenerates it; delete the .bak file once"
         Write-Info "the new configure succeeds."

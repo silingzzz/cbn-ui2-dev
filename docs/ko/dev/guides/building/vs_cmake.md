@@ -223,15 +223,14 @@ Remove-Item -Force CMakeUserPresets.json
 
 의도된 동작입니다. 사용자 지정 설정을 덮어쓰지 않도록 이 파일은 최초 구성에서만 생성됩니다. 기본 생성 내용으로 초기화하려면 삭제한 뒤 `setup.ps1`을 실행하세요.
 
-### 기존 체크아웃을 업데이트한 뒤 `Invalid Preset Name` 오류
+### 기존 체크아웃을 업데이트한 뒤 남는 오래된 `CMakeUserPresets.json`
 
-사전 설정 이름 수정 이전(2026-12)에 구성한 체크아웃에는 빌드 사전 설정 이름이 빈 문자열인 루트 `CMakeUserPresets.json`(생성 파일, gitignore 대상)이 남아 있을 수 있습니다. CMake는 빌드 스크립트보다 먼저 이 파일을 검사하므로 모든 `cmake --preset` 명령이 다음 오류로 실패합니다:
+이 파일은 최초 구성에서 한 번만 생성되고 gitignore 대상이므로, 업데이트 후에도 이전 버전이 만든 파일이 남을 수 있습니다. 다음 두 경우는 자동으로 처리됩니다:
 
-```
-CMakeUserPresets.json:5: Invalid Preset Name
-```
+- **빌드 사전 설정 이름이 빈 경우.** CMake는 빌드 스크립트보다 먼저 사전 설정을 검사하므로 모든 `cmake --preset` 명령이 `CMakeUserPresets.json:5: Invalid Preset Name` 오류로 실패합니다. `setup.ps1`이 이를 감지해 파일을 `CMakeUserPresets.json.stale-<timestamp>.bak`로 옮기고 다음 구성에서 다시 생성합니다.
+- **빌드 구성(configuration)이 빠진 경우.** `configuration`이 없는 빌드 사전 설정은 `cmake --build --preset`이 Debug로 떨어지게 하며, Windows에서 Debug 전체 빌드는 현재 실패합니다(`LNK1248`). 다음 구성 시 해당 파일을 옮기고 `"configuration": "Release"`로 다시 생성합니다.
 
-`setup.ps1`은 빈 이름을 감지하면 파일을 `CMakeUserPresets.json.stale-<timestamp>.bak`로 옮기고 다음 구성에서 다시 생성합니다. 직접 고치려면 파일을 삭제하고 다시 구성하세요:
+두 경우 모두 `.bak` 파일은 보관하거나 삭제하면 됩니다. 직접 고치려면:
 
 ```powershell
 Remove-Item -Force CMakeUserPresets.json
