@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "cata_imgui_ui2_list.h"
 #include "item_stack.h"
 #include "pickup_menu.h"
 
@@ -50,7 +51,7 @@ struct panel_state {
     explicit panel_state( open_options options );
 
     pickup::pickup_menu_model model;
-    pickup::pickup_viewport viewport;
+    ui2::list::viewport viewport;
     /// Display position -> true row index, exactly like the legacy `matches`.
     std::vector<int> matches;
     std::string filter;

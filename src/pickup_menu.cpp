@@ -93,56 +93,6 @@ auto pickup_hotkeys::index_for_two_chars( char first, char second ) const -> int
     return static_cast<int>( chars_.size() ) + p1 * static_cast<int>( chars_.size() ) + p2;
 }
 
-auto pickup_viewport::prev_page( size_t total ) -> void
-{
-    if( start > 0 ) {
-        start -= maxitems;
-    } else {
-        start = static_cast<int>( ( total - 1 ) / maxitems ) * maxitems;
-    }
-    selected = start;
-}
-
-auto pickup_viewport::next_page( size_t total ) -> void
-{
-    if( start + maxitems < static_cast<int>( total ) ) {
-        start += maxitems;
-    } else {
-        start = 0;
-    }
-    selected = start;
-}
-
-auto pickup_viewport::move_up( size_t total ) -> void
-{
-    selected--;
-    if( selected < 0 ) {
-        selected = static_cast<int>( total ) - 1;
-        start = static_cast<int>( total / maxitems ) * maxitems;
-        if( start >= static_cast<int>( total ) ) {
-            start -= maxitems;
-        }
-    } else if( selected < start ) {
-        start -= maxitems;
-    }
-}
-
-auto pickup_viewport::move_down( size_t total ) -> void
-{
-    selected++;
-    if( selected >= static_cast<int>( total ) ) {
-        selected = 0;
-        start = 0;
-    } else if( selected >= start + maxitems ) {
-        start += maxitems;
-    }
-}
-
-auto pickup_viewport::clamp_to_selection() -> void
-{
-    start = selected - selected % maxitems;
-}
-
 pickup_menu_model::pickup_menu_model( std::vector<std::list<item_stack::iterator>> stacked,
                                       pickup_hotkeys hotkeys, pickup_source source )
     : hotkeys_( std::move( hotkeys ) ), source_( source )

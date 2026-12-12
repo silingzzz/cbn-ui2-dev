@@ -14,6 +14,7 @@
 
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_list.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "cata_utility.h"
@@ -210,15 +211,13 @@ auto sdl_named_key( int sdl_key, bool shift, bool num_lock ) -> int
 auto apply_display_index( panel_state &state, int display_index,
                           pickup::pickup_menu_model::toggle_mode mode ) -> effect
 {
-    if( display_index < 0 || display_index >= static_cast<int>( state.matches.size() ) ) {
+    const auto true_index = ui2::list::true_index( state.matches, display_index );
+    if( true_index < 0 ) {
         return effect::none;
     }
-    const auto true_index = static_cast<size_t>( state.matches[display_index] );
-    state.model.toggle_row( true_index, mode );
+    state.model.toggle_row( static_cast<size_t>( true_index ), mode );
     if( mode == pickup::pickup_menu_model::toggle_mode::flip ) {
-        state.viewport.selected = display_index;
-        state.viewport.start = ( display_index / state.viewport.maxitems ) *
-                               state.viewport.maxitems;
+        state.viewport.focus( display_index );
     }
     return effect::changed;
 }
@@ -263,14 +262,6 @@ auto run_two_char_popup() -> void
     if( ext.size() == 2 ) {
         handle_effect( apply_two_chars( *g_state, ext[0], ext[1] ) );
     }
-}
-
-auto draw_row_mark( const pickup::pickup_row &row ) -> std::string
-{
-    if( row.pick ) {
-        return row.count ? "# " : "+ ";
-    }
-    return "- ";
 }
 
 /// Tiles render curses colors through windowsPalette. Map the ncurses pair back
@@ -347,10 +338,7 @@ panel_state::panel_state( open_options options )
       starting_pos( std::move( options.starting_pos ) )
 {
     viewport.maxitems = std::max( 1, options.rows_per_page );
-    matches.reserve( model.size() );
-    for( size_t i = 0; i < model.size(); i++ ) {
-        matches.push_back( static_cast<int>( i ) );
-    }
+    matches = ui2::list::all_indices( model.size() );
 }
 
 auto available() -> bool
@@ -432,11 +420,7 @@ void reset_session()
 
 auto selected_true_index( const panel_state &state ) -> int
 {
-    const auto selected = state.viewport.selected;
-    if( selected < 0 || selected >= static_cast<int>( state.matches.size() ) ) {
-        return -1;
-    }
-    return state.matches[static_cast<size_t>( selected )];
+    return ui2::list::true_index( state.matches, state.viewport.selected );
 }
 
 auto apply_action( panel_state &state, const std::string &action, char raw_char ) -> effect
@@ -521,7 +505,7 @@ auto apply_letter( panel_state &state, char raw_char ) -> effect
 
 auto apply_mouse_row( panel_state &state, int visible_row, bool clicked ) -> effect
 {
-    if( visible_row < 0 || visible_row >= static_cast<int>( state.matches.size() ) ) {
+    if( !ui2::list::valid( state.matches, visible_row ) ) {
         return effect::none;
     }
     state.viewport.selected = visible_row;
@@ -547,20 +531,16 @@ auto apply_two_chars( panel_state &state, char first, char second ) -> effect
 auto apply_filter( panel_state &state, const std::string &text ) -> bool
 {
     const auto filter_func = item_filter_from_string( text );
-    std::vector<int> found;
-    found.reserve( state.model.size() );
-    for( size_t index = 0; index < state.model.size(); index++ ) {
-        if( filter_func( state.model.front_item( index ) ) ) {
-            found.push_back( static_cast<int>( index ) );
-        }
-    }
+    auto found = ui2::list::filtered_indices(
+                     state.model.size(), [&]( size_t index ) {
+        return filter_func( state.model.front_item( index ) );
+    } );
     if( found.empty() ) {
         return false;
     }
     state.filter = text;
     state.matches = std::move( found );
-    state.viewport.selected = 0;
-    state.viewport.start = 0;
+    ui2::list::reset_view( state.viewport );
     state.scroll = 0;
     return true;
 }
@@ -706,66 +686,41 @@ void draw()
     if( ImGui::BeginChild( "##pickup_rows", ImVec2( 640.0f, list_height ), false,
                            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse ) ) {
         const auto start = state.viewport.start;
-        const auto limit = std::min( start + state.viewport.maxitems,
-                                    static_cast<int>( state.matches.size() ) );
+        const auto limit = static_cast<int>( state.viewport.visible_end( state.matches.size() ) );
         for( int cur_it = start; cur_it < limit; cur_it++ ) {
-            const auto true_it = state.matches[static_cast<size_t>( cur_it )];
+            const auto true_it = ui2::list::true_index( state.matches, cur_it );
             const auto &row = state.model.row( static_cast<size_t>( true_it ) );
             const auto &this_item = state.model.front_item( static_cast<size_t>( true_it ) );
-
-            auto letter = state.model.hotkeys().label( static_cast<size_t>( cur_it ) );
-            const auto letter_width = static_cast<size_t>(
-                                            std::max( 0, std::min( 3, utf8_width( letter ) ) ) );
-            letter.append( 3 - letter_width, ' ' );
-            const auto marker = row.parent ? "\\" : " ";
-            const auto mark = draw_row_mark( row );
-            const auto name = remove_color_tags(
-                                  state.model.row_name( you, static_cast<size_t>( true_it ),
-                                          item_symbols ) );
             const auto is_selected = cur_it == state.viewport.selected;
-            const auto row_color = nc_color_to_imgui( is_selected ? hilite( c_white ) :
-                                    this_item.color_in_inventory() );
-            auto marker_color = default_text_color();
+
+            const auto cells = ui2::list::row_cells{
+                .letter = ui2::list::letter_cell(
+                    state.model.hotkeys().label( static_cast<size_t>( cur_it ) ) ),
+                .parent_marker = ui2::list::parent_marker( row.parent.has_value() ),
+                .selection_mark = ui2::list::selection_mark(
+                    row.pick, row.pick && row.count.has_value() ),
+                .name = remove_color_tags(
+                    state.model.row_name( you, static_cast<size_t>( true_it ), item_symbols ) ),
+            };
+            auto parent_picked = false;
+            auto parent_all_children_picked = false;
             if( row.parent ) {
                 const auto &parent = state.model.row( *row.parent );
-                marker_color = nc_color_to_imgui( parent.pick ?
-                                                  ( parent.all_children_picked ? c_light_blue : c_yellow ) :
-                                                  c_dark_gray );
+                parent_picked = parent.pick;
+                parent_all_children_picked = parent.all_children_picked;
             }
-            const auto mark_color = row.pick ? nc_color_to_imgui( c_light_blue ) :
-                                    default_text_color();
+            const auto colors = ui2::list::colors_for(
+                                    is_selected, this_item.color_in_inventory(),
+                                    row.parent.has_value(), parent_picked,
+                                    parent_all_children_picked, row.pick );
 
-            ImGui::PushID( cur_it );
-            const ImVec2 row_pos = ImGui::GetCursorScreenPos();
-            const auto row_id = string_format( "##pickup_row%d", cur_it );
-            if( ImGui::Selectable( row_id.c_str(), is_selected, ImGuiSelectableFlags_None,
-                                   ImVec2( 640.0f, 0.0f ) ) ) {
+            const auto event = ui2::list::draw_row(
+                                   cur_it, 640.0f, is_selected, cells, colors );
+            if( event.clicked ) {
                 handle_effect( apply_mouse_row( state, cur_it, true ) );
-            } else if( ImGui::IsItemHovered() ) {
+            } else if( event.hovered ) {
                 handle_effect( apply_mouse_row( state, cur_it, false ) );
             }
-            // Colored segments keep the legacy cues: item color, hilited
-            // selected row, parent marker state, picked mark and red theft `!`.
-            auto pos = row_pos;
-            const auto draw_segment = [&]( const ImVec4 &color, const std::string &text ) {
-                if( text.empty() ) {
-                    return;
-                }
-                ImGui::GetWindowDrawList()->AddText(
-                    pos, ImGui::ColorConvertFloat4ToU32( color ), text.c_str() );
-                pos.x += ImGui::CalcTextSize( text.c_str() ).x;
-            };
-            draw_segment( row_color, letter );
-            draw_segment( marker_color, marker );
-            draw_segment( mark_color, mark );
-            draw_segment( default_text_color(), " " );
-            if( name.starts_with( "! " ) ) {
-                draw_segment( nc_color_to_imgui( c_light_red ), "! " );
-                draw_segment( row_color, name.substr( 2 ) );
-            } else {
-                draw_segment( row_color, name );
-            }
-            ImGui::PopID();
             if( !g_state ) {
                 ImGui::EndChild();
                 ImGui::PopItemFlag();
