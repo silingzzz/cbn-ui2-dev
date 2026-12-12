@@ -875,14 +875,16 @@ auto process_event( const SDL_Event &event ) -> bool
             if( g_mouse_passthrough ) {
                 return pointer_over_interactive_window( event_mouse );
             }
-            // The shell is modal while visible, so it owns mouse buttons that
-            // land on it. Do not answer this from io.WantCaptureMouse: that flag
-            // describes the previous ImGui frame, so a synthetic click with no
-            // fresh motion event leaves it stale-false. Ownership is decided
-            // here, synchronously, from the event position, and the release
-            // inherits the decision made for its press: a press on the panel and
-            // a release that drifted off it must stay on the same side, or the
-            // game would see a lone release.
+            // Ownership is per window, not a full-screen modal: a button that
+            // lands inside an interactive window (panel/shell bar/search box)
+            // belongs to the UI, while one on the map outside those windows
+            // belongs to the world. Do not answer this from io.WantCaptureMouse:
+            // that flag describes the previous ImGui frame, so a synthetic click
+            // with no fresh motion event leaves it stale-false. Ownership is
+            // decided here, synchronously, from the event position, and the
+            // release inherits the decision made for its press: a press on the
+            // panel and a release that drifted off it must stay on the same
+            // side, or the game would see a lone release.
             //
             // Only an owned press gets the immediate overlay frame in sdltiles;
             // a press over the map is left to the 30 Hz pump so it cannot force
@@ -1105,6 +1107,13 @@ auto mouse_owned_by_overlay( bool overlay_visible, bool pointer_over_interactive
     return overlay_visible && pointer_over_interactive;
 }
 
+auto want_capture_mouse( bool pointer_over_interactive ) -> bool
+{
+    // Geometric form: the caller already did the per-window hit test. The
+    // no-argument overload feeds the live ImGui pointer through this one.
+    return mouse_owned_by_overlay( g_open, pointer_over_interactive );
+}
+
 auto want_capture_mouse() -> bool
 {
     if( !g_open || !g_initialized ) {
@@ -1114,7 +1123,7 @@ auto want_capture_mouse() -> bool
     // mouse event while the shell is visible. The bare shell bar is a HUD: the
     // map underneath stays clickable, and the world-inspect panel still owns
     // the rectangle it covers through pointer_over_interactive_window().
-    return mouse_owned_by_overlay( g_open, pointer_over_interactive_window() );
+    return want_capture_mouse( pointer_over_interactive_window() );
 }
 
 auto world_mouse_allowed( const world_mouse_route &route ) -> bool

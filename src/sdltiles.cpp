@@ -3537,23 +3537,26 @@ static void CheckMessages()
                     }
                 }
 
-                // Feed the game's mouseover/highlight pipeline whenever the
-                // ImGui overlay is not consuming the mouse.  This must not
-                // depend on HIDE_CURSOR: the UI 2.0 hover card needs the
-                // resolved tile even when the cursor is normally hidden.
-                if( !cata_imgui::want_capture_mouse() ) {
-                    last_input = input_event( MOUSE_MOVE, input_event_t::mouse );
-                    cata_imgui::trace_game_mouse( 0 );
-                }
+                // process_event() already made this event's ownership decision
+                // with the event's own pointer position; if it had belonged to
+                // ImGui we would have `continue`d above. Do not re-test
+                // io.MousePos here: that is the previous frame's position, and a
+                // second test could swallow the first event after the pointer
+                // leaves a panel or the shell bar. This must not depend on
+                // HIDE_CURSOR either: the UI 2.0 hover card needs the resolved
+                // tile even when the cursor is normally hidden.
+                last_input = input_event( MOUSE_MOVE, input_event_t::mouse );
+                cata_imgui::trace_game_mouse( 0 );
                 break;
 
             case SDL_EVENT_MOUSE_BUTTON_DOWN: {
                 // CBN turns a click into game input on *release*, so the press
                 // only records which side owns it. That lets a release that
                 // happens elsewhere still go to the side that saw the press.
+                // Reaching here means process_event() did not claim the press,
+                // so it is a world press.
                 const size_t btn = ev.button.button < 8 ? ev.button.button : 0;
-                mouse_button_owner[btn] = cata_imgui::want_capture_mouse() ?
-                                          MOUSE_OWNER_IMGUI : MOUSE_OWNER_GAME;
+                mouse_button_owner[btn] = MOUSE_OWNER_GAME;
                 break;
             }
 
@@ -3581,10 +3584,8 @@ static void CheckMessages()
             break;
 
             case SDL_EVENT_MOUSE_WHEEL:
-                if( cata_imgui::want_capture_mouse() ) {
-                    // Scrolling over the overlay belongs to ImGui.
-                    break;
-                }
+                // Same single decision as MOVE: process_event() did not claim
+                // this wheel event, so it belongs to the world.
                 if( ev.wheel.y > 0 ) {
                     last_input = input_event( SCROLLWHEEL_UP, input_event_t::mouse );
                     cata_imgui::trace_game_mouse( 2 );

@@ -284,11 +284,9 @@ auto handle_escape( bool text_input ) -> bool
         return true;
     }
     if( action == escape_action::close_panel ) {
+        // close_all() re-applies the text-input owner too, so every panel-close
+        // path (Esc, the shell's close buttons, return_to_game) shares it.
         close_all();
-        // The panel just stopped owning the keyboard. Sync text input now so a
-        // key pressed immediately after this Escape already belongs to the
-        // world instead of the state synced while the panel was open.
-        cata_imgui::sync_text_input_to_owner();
         return true;
     }
     close_all();
@@ -307,6 +305,10 @@ void close_all()
         set_open( p, false );
     }
     cata_imgui::clear_widget_focus();
+    // Every close path funnels through here, so apply the text-input owner now
+    // instead of leaving it to the next render(): a key pressed right after
+    // Esc / the close buttons / F10 must already see the new owner.
+    cata_imgui::sync_text_input_to_owner();
 }
 
 void open( panel target )
@@ -314,6 +316,9 @@ void open( panel target )
     close_all();
     if( target != panel::none ) {
         set_open( target, true );
+        // close_all() synced while no panel was open; re-apply for the target
+        // before any queued key can arrive.
+        cata_imgui::sync_text_input_to_owner();
     }
 }
 

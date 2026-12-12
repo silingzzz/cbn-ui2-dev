@@ -2159,36 +2159,57 @@ TEST_CASE( "bare shell leaves the map clickable", "[overlay_kb]" )
     // Third symptom of the same ownership split: arrows and letters worked, but
     // with only the shell bar visible sdltiles still asked want_capture_mouse()
     // and got true, so a map press was latched as ImGui-owned, its release was
-    // dropped, and motion/wheel were swallowed. The overlay now owns a mouse
-    // event only under the same per-window rule process_event() uses.
-    const auto press_release_reach_world = []( bool pointer_over_interactive ) {
-        // sdltiles: BUTTON_DOWN latches GAME unless the overlay owns the press,
-        // and BUTTON_UP emits a game click only for a GAME-owned press.
-        const bool overlay_owns =
-            cata_imgui::mouse_owned_by_overlay( true, pointer_over_interactive );
-        return !overlay_owns;
-    };
-    const auto motion_reaches_world = []( bool pointer_over_interactive ) {
-        return !cata_imgui::mouse_owned_by_overlay( true, pointer_over_interactive );
-    };
-    const auto wheel_reaches_world = motion_reaches_world;
+    // dropped, and motion/wheel were swallowed. The contract is per window:
+    // inside a panel/shell bar/search box -> UI, on the map -> world. A panel is
+    // a window, not a full-screen modal.
+    const bool was_open = cata_imgui::is_open();
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    REQUIRE_FALSE( cata_imgui::is_open() );
 
-    // Bare shell bar, pointer over the map: press latches GAME, release is
-    // emitted, and motion/wheel reach the world.
+    // Drive the production predicate directly: a hidden overlay owns nothing.
+    CHECK_FALSE( cata_imgui::want_capture_mouse( true ) );
+    CHECK_FALSE( cata_imgui::want_capture_mouse( false ) );
+
+    // Bare shell bar: the pointer over the map belongs to the world, while a
+    // pointer inside any interactive window belongs to the UI.
+    cata_imgui::toggle();
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( ui2::shell::any_open() );
+    CHECK_FALSE( cata_imgui::want_capture_mouse( false ) );
+    CHECK( cata_imgui::want_capture_mouse( true ) );
+
+    // An open panel is a window, not a mask: the same map pointer is still a
+    // world mouse, and only the panel's own rectangle belongs to the UI.
+    ui2::shell::open( ui2::shell::panel::aim );
+    REQUIRE( ui2::aim::is_open() );
+    CHECK_FALSE( cata_imgui::want_capture_mouse( false ) );
+    CHECK( cata_imgui::want_capture_mouse( true ) );
+
+    // Event-level mirror of sdltiles: process_event() makes this one decision,
+    // so a world-owned press latches GAME (release emitted) and MOVE/wheel pass.
+    const auto press_release_reach_world = []( bool pointer_over_interactive ) {
+        return !cata_imgui::want_capture_mouse( pointer_over_interactive );
+    };
+    const auto motion_reaches_world = press_release_reach_world;
+    const auto wheel_reaches_world = press_release_reach_world;
     CHECK( press_release_reach_world( false ) );
     CHECK( motion_reaches_world( false ) );
     CHECK( wheel_reaches_world( false ) );
-
-    // Pointer over the shell bar itself or an open panel/search box: the
-    // overlay keeps the press, so no world click is fabricated, and it keeps
-    // motion/wheel as well.
     CHECK_FALSE( press_release_reach_world( true ) );
     CHECK_FALSE( motion_reaches_world( true ) );
     CHECK_FALSE( wheel_reaches_world( true ) );
 
-    // A hidden overlay never owns any mouse event.
-    CHECK_FALSE( cata_imgui::mouse_owned_by_overlay( false, true ) );
-    CHECK_FALSE( cata_imgui::mouse_owned_by_overlay( false, false ) );
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() != was_open ) {
+        cata_imgui::toggle();
+    }
 }
 
 TEST_CASE( "overlay wake click never becomes a world action", "[aim][ui][input]" )
