@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -7,6 +8,7 @@
 #include "catch/catch.hpp"
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_slash.h"
+#include "detached_ptr.h"
 #include "enums.h"
 #include "flag.h"
 #include "game.h"
@@ -548,7 +550,8 @@ TEST_CASE( "slash container source includes nested containers",
 
     const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *inner );
     REQUIRE( ref );
-    CHECK( ref->nested.size() == 1 );
+    CHECK( ref->chain.size() == 1 );
+    CHECK( ref->chain.front().ptr == inner );
     const slash_source source = container_source( *ref );
     const slash_snapshot snap = build_slash_snapshot( you, source );
     REQUIRE( snap.available );
@@ -563,6 +566,71 @@ TEST_CASE( "slash container source includes nested containers",
     CHECK( out.status == slash_move_status::ok );
     CHECK( inner->contents.empty() );
     CHECK( find_row( build_slash_snapshot( you, inventory ), "rock" ) != nullptr );
+}
+
+TEST_CASE( "slash nested container never redirects to a shifted sibling",
+           "[slash][container][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *parent = wear_container( you, "backpack" );
+    REQUIRE( parent != nullptr );
+    item *sibling = insert_into( *parent, "backpack" );
+    item *selected = insert_into( *parent, "backpack" );
+    REQUIRE( sibling != nullptr );
+    REQUIRE( selected != nullptr );
+    insert_into( *selected, "bandages" );
+    you.i_add( item::spawn( "hammer" ) );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *selected );
+    REQUIRE( ref );
+    REQUIRE( ref->chain.size() == 1 );
+    CHECK( ref->chain.front().ptr == selected );
+    CHECK( slash_resolve_container( you, *ref ) == selected );
+    const slash_source source = container_source( *ref );
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+
+    // Remove the first sibling and append another same-type one. The captured
+    // index 1 now names the new sibling at the same position the old identity
+    // only checked by type; the exact-instance chain must refuse it.
+    auto removed = sibling->detach();
+    item *shifted_in = insert_into( *parent, "backpack" );
+    REQUIRE( shifted_in != nullptr );
+    REQUIRE( shifted_in != selected );
+
+    item *resolved = slash_resolve_container( you, *ref );
+    CHECK( resolved != shifted_in );
+    const slash_snapshot inv = build_slash_snapshot( you, inventory );
+    const slash_row *hammer = find_row( inv, "hammer" );
+    REQUIRE( hammer != nullptr );
+
+    if( resolved == nullptr ) {
+        // Explicit failure, never a guess: the pane says the container is gone
+        // and the put is refused with the item left in the backpack.
+        const slash_snapshot invalid = build_slash_snapshot( you, source );
+        CHECK_FALSE( invalid.available );
+        CHECK( invalid.problem.find( "失效" ) != std::string::npos );
+
+        const slash_move_report put = slash_move_rows( you, inventory, source,
+                                      { { slash_row_key( *hammer ) } } );
+        CHECK( put.status == slash_move_status::not_available );
+        CHECK( put.message.find( "失效" ) != std::string::npos );
+        CHECK( find_row( build_slash_snapshot( you, inventory ), "hammer" ) != nullptr );
+        CHECK( selected->contents.all_items_top().size() == 1 );
+        CHECK( shifted_in->contents.empty() );
+    } else {
+        // The other allowed outcome: still the exact original container.
+        CHECK( resolved == selected );
+        const slash_move_report put = slash_move_rows( you, inventory, source,
+                                      { { slash_row_key( *hammer ) } } );
+        CHECK( put.status == slash_move_status::ok );
+        const std::vector<item *> kids = selected->contents.all_items_top();
+        CHECK( std::ranges::any_of( kids, []( const item * it ) {
+            return it != nullptr && it->typeId().str() == "hammer";
+        } ) );
+        CHECK( shifted_in->contents.empty() );
+    }
+    CHECK( removed.get() != nullptr );
 }
 
 TEST_CASE( "slash container refuses an oversized item and keeps both sides",

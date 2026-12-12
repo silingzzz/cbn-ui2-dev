@@ -122,11 +122,14 @@ auto carried_roots( Character &who ) -> std::vector<carried_root>
     return out;
 }
 
-auto find_nested_path( item &node, item *needle, std::vector<int> &trail,
-                       std::vector<int> &out ) -> bool
+/// Collect the path to one reachable item as parallel index and instance
+/// chains. `trail` has one index per hop below the root; `nodes` starts with
+/// the root and ends with the item. Both are empty on failure.
+auto find_nested_chain( item &node, item *needle, std::vector<int> &trail,
+                        std::vector<item *> &nodes ) -> bool
 {
     if( &node == needle ) {
-        out = trail;
+        nodes.push_back( &node );
         return true;
     }
     const std::vector<item *> kids = node.contents.all_items_top();
@@ -135,64 +138,67 @@ auto find_nested_path( item &node, item *needle, std::vector<int> &trail,
             continue;
         }
         trail.push_back( static_cast<int>( i ) );
-        if( find_nested_path( *kids[i], needle, trail, out ) ) {
+        nodes.push_back( kids[i] );
+        if( find_nested_chain( *kids[i], needle, trail, nodes ) ) {
             return true;
         }
+        nodes.pop_back();
         trail.pop_back();
     }
     return false;
 }
 
-auto walk_nested( item *root, const std::vector<int> &nested ) -> item *
+/// The root must still be the exact captured instance. Shell alone is not
+/// enough: two same-type roots can share it, and guessing would move items to
+/// the wrong container.
+auto match_root( Character &who, const slash_container_ref &ref ) -> item *
+{
+    if( ref.root_ptr == nullptr ) {
+        return nullptr;
+    }
+    for( const carried_root &root : carried_roots( who ) ) {
+        if( root.ptr != ref.root_ptr ) {
+            continue;
+        }
+        if( root.source != ref.root || root.ptr->typeId() != ref.root_type ||
+            container_root_shell( *root.ptr ) != ref.root_shell ) {
+            return nullptr;
+        }
+        return root.ptr;
+    }
+    return nullptr;
+}
+
+/// Walk the captured chain, requiring index, exact address, type and shell at
+/// every level. A shifted sibling fails here instead of being accepted.
+auto resolve_chain( item *root, const slash_container_ref &ref ) -> item *
 {
     item *cur = root;
-    for( const int index : nested ) {
+    for( const slash_container_level &level : ref.chain ) {
         if( cur == nullptr ) {
             return nullptr;
         }
         const std::vector<item *> kids = cur->contents.all_items_top();
-        if( index < 0 || index >= static_cast<int>( kids.size() ) ) {
+        if( level.index < 0 || level.index >= static_cast<int>( kids.size() ) ) {
             return nullptr;
         }
-        cur = kids[static_cast<std::size_t>( index )];
+        item *at = kids[static_cast<std::size_t>( level.index )];
+        if( at == nullptr || at != level.ptr || at->typeId() != level.type ||
+            container_root_shell( *at ) != level.shell ) {
+            return nullptr;
+        }
+        cur = at;
     }
     return cur;
 }
 
-/// One shell match only: two indistinguishable roots could silently swap, so
-/// the reference is refused instead of guessing (same rule as the gear key).
-auto match_root( Character &who, const slash_container_ref &ref ) -> item *
-{
-    item *found = nullptr;
-    for( const carried_root &root : carried_roots( who ) ) {
-        if( root.ptr == nullptr || root.source != ref.root ||
-            root.ptr->typeId() != ref.root_type ||
-            container_root_shell( *root.ptr ) != ref.root_shell ) {
-            continue;
-        }
-        if( found != nullptr ) {
-            return nullptr;
-        }
-        found = root.ptr;
-    }
-    return found;
-}
-
-auto ref_display_path( const carried_root &root, const std::vector<int> &nested ) -> std::string
+auto ref_display_path( const carried_root &root, const std::vector<int> &trail,
+                       const std::vector<item *> &nodes ) -> std::string
 {
     std::string path = root.slot + "[" + std::to_string( root.index ) + "] " +
                        plain_name( *root.ptr );
-    item *cur = root.ptr;
-    for( const int index : nested ) {
-        if( cur == nullptr ) {
-            break;
-        }
-        const std::vector<item *> kids = cur->contents.all_items_top();
-        if( index < 0 || index >= static_cast<int>( kids.size() ) ) {
-            break;
-        }
-        cur = kids[static_cast<std::size_t>( index )];
-        path += " / " + std::to_string( index ) + ":" + plain_name( *cur );
+    for( std::size_t i = 1; i < nodes.size(); ++i ) {
+        path += " / " + std::to_string( trail[i - 1] ) + ":" + plain_name( *nodes[i] );
     }
     return path;
 }
@@ -500,10 +506,17 @@ auto restore_to_source( const source_view &source, const stack_origin &origin,
     return std::move( piece );
 }
 
+auto same_container_level( const slash_container_level &a, const slash_container_level &b ) -> bool
+{
+    return a.index == b.index && a.ptr == b.ptr && a.type == b.type && a.shell == b.shell;
+}
+
 auto same_container_ref( const slash_container_ref &a, const slash_container_ref &b ) -> bool
 {
     return a.root == b.root && a.root_type == b.root_type && a.root_shell == b.root_shell &&
-           a.nested == b.nested && a.container_type == b.container_type;
+           a.root_ptr == b.root_ptr && a.chain.size() == b.chain.size() &&
+           std::equal( a.chain.begin(), a.chain.end(), b.chain.begin(), same_container_level ) &&
+           a.container_type == b.container_type;
 }
 
 auto same_endpoint( const slash_source &a, const slash_source &b ) -> bool
@@ -608,17 +621,22 @@ auto slash_container_ref_of( Character &who, item &container )
             continue;
         }
         std::vector<int> trail;
-        std::vector<int> nested;
-        if( !find_nested_path( *root.ptr, &container, trail, nested ) ) {
+        std::vector<item *> nodes;
+        if( !find_nested_chain( *root.ptr, &container, trail, nodes ) ) {
             continue;
         }
         slash_container_ref ref;
         ref.root = root.source;
         ref.root_type = root.ptr->typeId();
         ref.root_shell = container_root_shell( *root.ptr );
-        ref.nested = std::move( nested );
+        ref.root_ptr = root.ptr;
+        for( std::size_t i = 1; i < nodes.size(); ++i ) {
+            ref.chain.push_back( { .index = trail[i - 1], .ptr = nodes[i],
+                                   .type = nodes[i]->typeId(),
+                                   .shell = container_root_shell( *nodes[i] ) } );
+        }
         ref.container_type = container.typeId();
-        ref.path = ref_display_path( root, ref.nested );
+        ref.path = ref_display_path( root, trail, nodes );
         return ref;
     }
     return std::nullopt;
@@ -630,7 +648,7 @@ auto slash_resolve_container( Character &who, const slash_container_ref &ref ) -
     if( root == nullptr ) {
         return nullptr;
     }
-    item *container = walk_nested( root, ref.nested );
+    item *container = resolve_chain( root, ref );
     if( container == nullptr || container->typeId() != ref.container_type ) {
         return nullptr;
     }
