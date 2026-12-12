@@ -63,6 +63,13 @@ auto take_redraw_request() -> bool;
 /// call before init and after shutdown.
 auto want_capture_mouse() -> bool;
 
+/// One mouse event's ownership decision, factored out so the SDL event router
+/// (which uses event geometry) and the input delivery boundary cannot
+/// disagree: the overlay owns it only when visible and over a live ImGui
+/// window. A bare shell bar leaves map clicks, releases, motion and wheel to
+/// the world.
+auto mouse_owned_by_overlay( bool overlay_visible, bool pointer_over_interactive ) -> bool;
+
 /// Facts that decide whether a mouse event belongs to the world or to the
 /// overlay. `synthetic` marks the wake event the platform layer fabricates
 /// when a queued UI request has to end a blocking input wait; that event is
@@ -96,6 +103,11 @@ auto want_capture_keyboard() -> bool;
 /// a focused ImGui text widget or the pickup panel's text rows. Shares
 /// want_capture_keyboard() as the single ownership source.
 auto want_text_input() -> bool;
+
+/// Recompute and apply SDL text input for the current owner immediately. Call
+/// after a state change that hands the keyboard back (for example Esc closing
+/// the last panel) so the next key sees the new owner.
+void sync_text_input_to_owner();
 
 /// Append one diagnostic line to the CBN_IMGUI_TRACE file. No-op when tracing
 /// is off. UI code uses it for per-frame decisions that the aggregate counters

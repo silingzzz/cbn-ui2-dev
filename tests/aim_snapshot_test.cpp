@@ -2154,6 +2154,43 @@ TEST_CASE( "letters keep reaching the world behind the shell bar", "[overlay_kb]
     }
 }
 
+TEST_CASE( "bare shell leaves the map clickable", "[overlay_kb]" )
+{
+    // Third symptom of the same ownership split: arrows and letters worked, but
+    // with only the shell bar visible sdltiles still asked want_capture_mouse()
+    // and got true, so a map press was latched as ImGui-owned, its release was
+    // dropped, and motion/wheel were swallowed. The overlay now owns a mouse
+    // event only under the same per-window rule process_event() uses.
+    const auto press_release_reach_world = []( bool pointer_over_interactive ) {
+        // sdltiles: BUTTON_DOWN latches GAME unless the overlay owns the press,
+        // and BUTTON_UP emits a game click only for a GAME-owned press.
+        const bool overlay_owns =
+            cata_imgui::mouse_owned_by_overlay( true, pointer_over_interactive );
+        return !overlay_owns;
+    };
+    const auto motion_reaches_world = []( bool pointer_over_interactive ) {
+        return !cata_imgui::mouse_owned_by_overlay( true, pointer_over_interactive );
+    };
+    const auto wheel_reaches_world = motion_reaches_world;
+
+    // Bare shell bar, pointer over the map: press latches GAME, release is
+    // emitted, and motion/wheel reach the world.
+    CHECK( press_release_reach_world( false ) );
+    CHECK( motion_reaches_world( false ) );
+    CHECK( wheel_reaches_world( false ) );
+
+    // Pointer over the shell bar itself or an open panel/search box: the
+    // overlay keeps the press, so no world click is fabricated, and it keeps
+    // motion/wheel as well.
+    CHECK_FALSE( press_release_reach_world( true ) );
+    CHECK_FALSE( motion_reaches_world( true ) );
+    CHECK_FALSE( wheel_reaches_world( true ) );
+
+    // A hidden overlay never owns any mouse event.
+    CHECK_FALSE( cata_imgui::mouse_owned_by_overlay( false, true ) );
+    CHECK_FALSE( cata_imgui::mouse_owned_by_overlay( false, false ) );
+}
+
 TEST_CASE( "overlay wake click never becomes a world action", "[aim][ui][input]" )
 {
     // A focused AIM button activated with Space (or clicked) queues a deferred

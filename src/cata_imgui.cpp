@@ -899,14 +899,15 @@ auto process_event( const SDL_Event &event ) -> bool
         }
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_WHEEL:
-            if( g_mouse_passthrough ) {
-                return pointer_over_interactive_window( event_mouse );
-            }
             if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::pickup_panel::is_open() ) {
                 ui2::pickup_panel::handle_wheel( event.wheel.y );
                 return true;
             }
-            return io.WantCaptureMouse;
+            // Same per-window geometry as the button path: motion and wheel
+            // over the shell bar or a panel stay with ImGui, while the map
+            // underneath a bare shell bar receives them. Do not answer this
+            // from io.WantCaptureMouse, which describes the previous frame.
+            return pointer_over_interactive_window( event_mouse );
         default:
             return false;
     }
@@ -945,7 +946,9 @@ void begin_legacy_popup()
         g_redraw_pending = true;
         g_clear_text_focus = true;
         // The legacy popup is the game's own input loop: it needs letters.
-        sync_text_input( true );
+        // Route through the one text-input predicate instead of hard-coding
+        // true, so this cannot drift from the rest of the ownership logic.
+        sync_text_input( want_text_input() );
         forget_key_ownership();
     }
 }
@@ -1091,20 +1094,27 @@ auto take_redraw_request() -> bool
     return pending;
 }
 
+auto mouse_owned_by_overlay( bool overlay_visible, bool pointer_over_interactive ) -> bool
+{
+    // One mouse event belongs to the overlay only when the overlay is visible
+    // AND that event is over one of its live windows (or an active widget or
+    // popup). This is the same per-window rule process_event() applies to
+    // presses; keying it off visibility alone made a bare shell bar claim map
+    // clicks, so sdltiles recorded the press as ImGui-owned and dropped the
+    // release while the map was visible.
+    return overlay_visible && pointer_over_interactive;
+}
+
 auto want_capture_mouse() -> bool
 {
     if( !g_open || !g_initialized ) {
         return false;
     }
-    if( g_mouse_passthrough ) {
-        return pointer_over_interactive_window();
-    }
-    // The platform shell is modal while visible. Mouse motion must not reach
-    // the game just because the pointer crossed a spot where ImGui's
-    // WantCaptureMouse had not caught up yet: one leaked MOUSE_MOVE starts
-    // game::handle_mouseview() and its old Mouse View panel, which looks like
-    // the map/list scrolling by itself as the cursor moves.
-    return true;
+    // Match the event router's per-window decision instead of claiming every
+    // mouse event while the shell is visible. The bare shell bar is a HUD: the
+    // map underneath stays clickable, and the world-inspect panel still owns
+    // the rectangle it covers through pointer_over_interactive_window().
+    return mouse_owned_by_overlay( g_open, pointer_over_interactive_window() );
 }
 
 auto world_mouse_allowed( const world_mouse_route &route ) -> bool
@@ -1147,6 +1157,14 @@ auto want_text_input() -> bool
     // bar after Esc closed the last panel.
     return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
            ( ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput );
+}
+
+void sync_text_input_to_owner()
+{
+    // Recompute immediately instead of waiting for the next render(): a key
+    // pressed right after Esc closed the last panel must already see the
+    // post-close owner, not the value synced while the panel still owned it.
+    sync_text_input( want_text_input() );
 }
 
 void trace_note( const char *note )

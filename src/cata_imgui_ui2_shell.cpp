@@ -285,6 +285,10 @@ auto handle_escape( bool text_input ) -> bool
     }
     if( action == escape_action::close_panel ) {
         close_all();
+        // The panel just stopped owning the keyboard. Sync text input now so a
+        // key pressed immediately after this Escape already belongs to the
+        // world instead of the state synced while the panel was open.
+        cata_imgui::sync_text_input_to_owner();
         return true;
     }
     close_all();
