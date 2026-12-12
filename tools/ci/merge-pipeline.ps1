@@ -393,7 +393,7 @@ foreach ($target in $targets) {
 # 4. targeted tests
 # ---------------------------------------------------------------------------
 
-if (-not (Test-Path -LiteralPath $TestExe)) {
+if (-not $DryRun -and -not (Test-Path -LiteralPath $TestExe)) {
     Stop-Pipeline -Step "test" -Why "test executable missing: $TestExe" `
         -Next "build the cata_test-tiles target first or pass -TestExe" -LogPath $mergeLog
 }
