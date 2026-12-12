@@ -260,6 +260,10 @@ bool g_open_drop_confirm = false;
 // footer must then fall back to the selection instead of keeping the prompt.
 bool g_drop_confirm_shown = false;
 bool g_open_container_popup = false;
+// Row whose container picker is open, recorded when the picker is requested so
+// the target does not depend on g_selected (the ring and the selection can be
+// different rows). The picker resolves and commits through this key.
+std::string g_container_row_key;
 // Highlighted destination in the container picker: an index into the rows that
 // can actually accept the item, so a disabled destination never receives the
 // highlight. Kept here (instead of relying on ImGui navigation) because the
@@ -1729,6 +1733,7 @@ void reset_session()
     g_open_drop_confirm = false;
     g_drop_confirm_shown = false;
     g_open_container_popup = false;
+    g_container_row_key.clear();
     g_container_cursor = -1;
     g_container_picker_visible = false;
     g_scroll_to_selected = false;
@@ -2182,6 +2187,7 @@ auto apply_row_hotkey_at( const aim_snapshot &snap, int index, row_hotkey hotkey
         return false;
     }
     if( hotkey == row_hotkey::container ) {
+        g_container_row_key = row_key( row );
         g_open_container_popup = true;
         g_last_hotkey.accepted = true;
         return true;
@@ -2318,9 +2324,10 @@ void draw()
     // The checked batch uses the same identity rule. Restack shifts a checked
     // stack's slot; a vanished or ambiguous row drops only its own check.
     revalidate_checks( snap );
-    if( !g_drop_confirm_key.empty() &&
-        ( g_selected < 0 || g_selected >= static_cast<int>( snap.rows.size() ) ||
-          row_key( snap.rows[static_cast<std::size_t>( g_selected )] ) != g_drop_confirm_key ) ) {
+    // The drop confirmation is validated through the row key recorded by the
+    // request, not through g_selected: the ring and the selection may be
+    // different rows, and the modal must keep the row the player pressed D on.
+    if( !g_drop_confirm_key.empty() && find_row_index( snap, g_drop_confirm_key ) < 0 ) {
         g_drop_confirm_key.clear();
     }
 
@@ -2762,6 +2769,7 @@ void draw()
         } );
         action_button( "container", aim_strip_action::container, "放入容器", actions.container,
                        actions.container_reason, [&]() {
+            g_container_row_key = row_key( row );
             g_open_container_popup = true;
         } );
         ImGui::NewLine();
@@ -3090,6 +3098,7 @@ void draw()
                     ImGui::EndDisabled();
                     ImGui::BeginDisabled( busy || !can_resolve );
                     if( movable && ImGui::MenuItem( "放入容器…" ) ) {
+                        g_container_row_key = row_key( row );
                         g_open_container_popup = true;
                     }
                     ImGui::EndDisabled();
@@ -3287,6 +3296,7 @@ void draw()
                                     request_drop( row, *resolution.live, "button" );
                                     break;
                                 case aim_strip_action::container:
+                                    g_container_row_key = row_key( row );
                                     g_open_container_popup = true;
                                     break;
                             }
@@ -3612,9 +3622,11 @@ void draw()
         if( ImGui::IsKeyPressed( ImGuiKey_Escape ) ) {
             ImGui::CloseCurrentPopup();
         }
-        const bool has_row = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() );
+        const int container_idx = g_container_row_key.empty() ? -1 :
+                                  find_row_index( snap, g_container_row_key );
+        const bool has_row = container_idx >= 0;
         const aim_row_resolution resolution = has_row ?
-                                              resolve_aim_row( you, snap.rows[static_cast<std::size_t>( g_selected )] ) :
+                                              resolve_aim_row( you, snap.rows[static_cast<std::size_t>( container_idx )] ) :
                                               aim_row_resolution{};
         if( resolution.status != aim_row_resolve_status::ok ) {
             ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
@@ -3679,7 +3691,7 @@ void draw()
                                          ImGuiSelectableFlags_Disabled );
                 ImGui::PopItemFlag();
                 if( accepts && ( clicked || ( highlighted && confirm ) ) ) {
-                    queue_container_action( snap.rows[static_cast<std::size_t>( g_selected )],
+                    queue_container_action( snap.rows[static_cast<std::size_t>( container_idx )],
                                             here[i].key );
                     ImGui::CloseCurrentPopup();
                     break;
