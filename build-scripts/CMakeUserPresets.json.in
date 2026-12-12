@@ -7,7 +7,7 @@
       "environment": {
         @_MSVC_DEVENV@
       },
-      "configuration": "@CMAKE_BUILD_TYPE@",
+      "configuration": "@BUILD_PRESET_CONFIGURATION@",
       "verbose": true
     }
   ]
