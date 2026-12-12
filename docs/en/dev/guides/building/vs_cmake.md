@@ -125,6 +125,33 @@ branch or copy the configuration with a new name.
 | `LOCALIZE`    | `ON`                       | Build translation support     |
 | `SOUND`       | `ON`                       | Build audio support           |
 
+### Debug information format
+
+`build-scripts/MSVC.cmake` selects the MSVC debug information format per
+configuration: `Debug` embeds CodeView information in every object file
+(`/Z7`), while `Release` and `RelWithDebInfo` keep it in a shared program
+database (`/Zi`).
+
+Optimized builds must not use `/Z7`. Every object file then carries its own
+copy of the debug information, and the common static library exceeds the
+4 GB limit of the COFF archive format on a clean full rebuild:
+
+| Configuration        | Archive size | Result                                |
+| -------------------- | ------------ | ------------------------------------- |
+| Release (`/Z7`, old) | 5.07 GB      | `LNK1248: image size (10413D6FD) ...` |
+| Release (`/Zi`, now) | 2.71 GB      | links normally                        |
+
+Only a clean full rebuild hits the limit, so an existing build directory can
+mask the problem for a long time, and incremental builds keep working.
+
+Debugging is unaffected for optimized configurations: Visual Studio loads the
+`.pdb` automatically. The `.exe` is no longer self-contained, so ship the
+matching `.pdb` when you need symbols on another machine.
+
+Clean Debug builds are a separate, known problem: the unoptimized object code
+alone is 4.22 GB and hits the same `LNK1248` with or without `/Z7`, so this
+setting cannot fix them — the common library needs to be split first.
+
 ---
 
 ## Tracy profiling
