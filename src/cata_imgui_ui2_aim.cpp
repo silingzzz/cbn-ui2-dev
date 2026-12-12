@@ -37,6 +37,7 @@
 #include "map/map.h"
 #include "messages.h"
 #include "output.h"
+#include "translations.h"
 #include "units.h"
 
 namespace
@@ -3819,7 +3820,14 @@ void draw()
         g_status_overflow = overflow;
     }
     ImGui::SameLine();
-    ImGui::TextDisabled( "｜数据源：背包 + 穿戴 + 持握（地面物品仍走旧 AIM）" );
+    // The main list is carried items only; ground stacks live in this panel's
+    // own ground pane ("Ground items"), not in a legacy screen. Ground pickup
+    // (`g`) is the UI2 pickup panel as well: pickup::pick_up() hands every
+    // non-auto pickup to pickup::try_open_imgui_panel(). The note is a msgid so
+    // translators see it; the separator stays outside so it is not translated.
+    const auto carried_note =
+        _( "Data: backpack + worn + wielded (ground items: \"Ground items\" pane, or press g)" );
+    ImGui::TextDisabled( "｜%s", carried_note );
 
     // Ctrl shortcuts keep their text-input guard: they are panel commands, not
     // row actions, and must not fire while the search box is being edited.
