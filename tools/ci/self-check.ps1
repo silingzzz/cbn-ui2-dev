@@ -10,6 +10,11 @@
   Reads logs whose first line is `commit=<full-sha> built=<time>` (the format
   written by tools/ci/merge-pipeline.ps1). Logs without that header are ignored.
 
+  -ExpectCases and -ExpectAssertions are REQUIRED, with no defaults.
+  Current targeted baseline: 143 test cases and 1,957 assertions. For a full
+  run, read the exact case count from the current `full-*.log` and pass it
+  explicitly (the baseline is at least 142 cases).
+
   Anti-forgery rules:
     - the header commit is resolved with `git rev-parse` and compared as a full
       40-char SHA; no string prefix comparison, and short headers are rejected;
@@ -17,12 +22,16 @@
       Catch2 summary (`All tests passed (N assertions in M test cases)` or
       `Passed M test cases with N assertions`), with N/M checked against
       -ExpectCases and -ExpectAssertions;
+    - all Catch2 count sources in the log (summary line, Passed/Failed line and
+      the `test cases:` / `assertions:` tables) must agree; conflicting counts
+      FAIL even if one source looks good;
     - `TEST_EXIT=` and `TEST_SUMMARY=` markers must be present exactly once and
-      must agree with the parsed summary (a non-zero exit after a passing suite
-      is only accepted with an explicit `accepted_nonzero_exit=1` marker);
+      must agree with the parsed summary; TEST_EXIT is parsed as an integer, so
+      a green log requires `TEST_EXIT=0` and a red log requires a non-zero value
+      (a value such as `00` is zero, not non-zero);
     - the red proof must be a strict ancestor commit whose log holds a *failed*
       summary (`Failed X test cases`, or `test cases: N | M passed | K failed`),
-      a failing assertion line, and a non-zero TEST_EXIT.
+      a failing assertion line, and an integer non-zero TEST_EXIT.
 
   LIMITS: none of this proves a log was not hand-written. It only removes the
   obvious forgeries (missing summary, inconsistent counters, a green ancestor
@@ -31,21 +40,24 @@
   Exit code 0 when every check passes, 1 otherwise.
 
 .EXAMPLE
-  tools/ci/self-check.ps1 -Base 1741acf -ExpectCases 47
+  tools/ci/self-check.ps1 -Base 1741acf -ExpectCases 143 -ExpectAssertions 1957
 
 .EXAMPLE
-  tools/ci/self-check.ps1 -Base HEAD -TestLog _out/ci/test-20261212-120000.log -ProofLog _out/ci/red-20261212-110000.log
+  tools/ci/self-check.ps1 -Base HEAD -ExpectCases 143 -ExpectAssertions 1957 `
+      -TestLog _out/ci/test-20261212-120000.log -ProofLog _out/ci/red-20261212-110000.log
 #>
 [CmdletBinding()]
 param(
     # Commit that was actually tested / fixed. Defaults to HEAD.
     [string]$Base = "",
 
-    # Minimum test case count for the targeted run (real log test-20261212-000755: 47).
-    [int]$ExpectCases = 47,
+    # REQUIRED. Minimum test case count for the targeted run.
+    # Current baseline: 143 cases (for a full run, use the count from full-*.log).
+    [int]$ExpectCases,
 
-    # Minimum assertion count for the targeted run. 0 skips the comparison.
-    [int]$ExpectAssertions = 0,
+    # REQUIRED. Minimum assertion count for the targeted run.
+    # Current baseline: 1,957 assertions.
+    [int]$ExpectAssertions,
 
     # Repository to inspect. Defaults to the repo containing this script.
     [string]$RepoPath = "",
@@ -65,6 +77,15 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
+
+if ($ExpectCases -le 0) {
+    Write-Host "ERROR: -ExpectCases is required and must be > 0 (current targeted baseline: 143; full runs: use the count from full-*.log)." -ForegroundColor Red
+    exit 2
+}
+if ($ExpectAssertions -le 0) {
+    Write-Host "ERROR: -ExpectAssertions is required and must be > 0 (current targeted baseline: 1957)." -ForegroundColor Red
+    exit 2
+}
 
 if (-not $RepoPath) { $RepoPath = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path }
 $RepoPath = (Resolve-Path -LiteralPath $RepoPath).Path
@@ -118,44 +139,118 @@ function Get-LogMarker {
     return @([regex]::Matches((Get-Content -LiteralPath $Path -Raw), $pattern) | ForEach-Object { $_.Groups[1].Value })
 }
 
+function ConvertTo-CatchCount {
+    param([string]$Text)
+    $clean = $Text -replace ',', ''
+    $value = 0
+    if ([int]::TryParse($clean, [ref]$value)) { return $value }
+    return -1
+}
+
 function Get-CatchSummary {
+    # Parse every count source Catch2 may print and require them to agree.
+    # A hand-edited log that mixes e.g. 143 cases in one line with 120 in the
+    # table is rejected instead of silently trusting the first match.
     param([string]$Content)
 
-    if (-not $Content) {
-        return [pscustomobject]@{ Kind = "none"; Cases = 0; Assertions = 0; Evidence = "" }
+    $empty = [pscustomobject]@{
+        Kind = "none"; Cases = 0; Assertions = 0; Evidence = ""
+        Consistent = $true; ConsistencyDetail = "no summary"; Sources = @()
+    }
+    if (-not $Content) { return $empty }
+
+    $sources = New-Object System.Collections.Generic.List[object]
+
+    foreach ($m in [regex]::Matches($Content, "All tests passed \((\d[\d,]*)\s+assertions?\s+in\s+(\d[\d,]*)\s+test cases?\)")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "pass"; Cases = (ConvertTo-CatchCount $m.Groups[2].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[1].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "Passed (\d[\d,]*)\s+test cases?\s+with\s+(\d[\d,]*)\s+assertions?")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "pass"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "Failed (\d[\d,]*)\s+test cases?\s+with\s+(\d[\d,]*)\s+assertions?")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "fail"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "Failed (\d[\d,]*)\s+test cases?,\s+failed\s+(\d[\d,]*)\s+assertions?")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "fail"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "(?m)^test cases:\s*([\d,]+)\s*\|\s*([\d,]+)\s+passed\s*\|\s*([\d,]+)\s+failed")) {
+        $total = ConvertTo-CatchCount $m.Groups[1].Value
+        $failed = ConvertTo-CatchCount $m.Groups[3].Value
+        $sources.Add([pscustomobject]@{
+                Kind = $(if ($failed -gt 0) { "fail" } else { "pass" })
+                Cases = $(if ($failed -gt 0) { $failed } else { $total })
+                Assertions = 0; AssertionsKnown = $false; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "(?m)^assertions:\s*([\d,]+)\s*\|\s*([\d,]+)\s+passed\s*\|\s*([\d,]+)\s+failed")) {
+        $total = ConvertTo-CatchCount $m.Groups[1].Value
+        $failed = ConvertTo-CatchCount $m.Groups[3].Value
+        $sources.Add([pscustomobject]@{
+                Kind = $(if ($failed -gt 0) { "fail" } else { "pass" })
+                Cases = 0; Assertions = $(if ($failed -gt 0) { $failed } else { $total })
+                AssertionsKnown = $true; CasesKnown = $false; Evidence = $m.Value
+            }) | Out-Null
     }
 
-    $failBlock = [regex]::Match($Content, "(?m)^test cases:\s*(\d+)\s*\|\s*(\d+)\s+passed\s*\|\s*(\d+)\s+failed")
-    $failLine = [regex]::Match($Content, "Failed (\d+) test cases? with (\d+) assertions?")
-    if ($failLine.Success) {
-        return [pscustomobject]@{
-            Kind = "fail"; Cases = [int]$failLine.Groups[1].Value; Assertions = [int]$failLine.Groups[2].Value
-            Evidence = $failLine.Value
+    if ($sources.Count -eq 0) { return $empty }
+
+    $failSources = @($sources | Where-Object { $_.Kind -eq "fail" })
+    if ($failSources.Count -gt 0) {
+        $kind = "fail"
+        $primary = @($failSources | Where-Object { $_.CasesKnown })[0]
+        if (-not $primary) { $primary = $failSources[0] }
+        $cases = $primary.Cases
+        $assertions = 0
+        $knownAssertions = @($failSources | Where-Object { $_.AssertionsKnown })
+        if ($knownAssertions.Count -gt 0) { $assertions = $knownAssertions[0].Assertions }
+        $mismatch = @()
+        foreach ($source in $failSources) {
+            if ($source.CasesKnown -and $source.Cases -ne $cases) { $mismatch += ("cases {0} vs {1} ('{2}')" -f $source.Cases, $cases, $source.Evidence) }
+            if ($source.AssertionsKnown -and $assertions -ge 0 -and $source.Assertions -ne $assertions) {
+                $mismatch += ("assertions {0} vs {1} ('{2}')" -f $source.Assertions, $assertions, $source.Evidence)
+            }
         }
     }
-    if ($failBlock.Success -and [int]$failBlock.Groups[3].Value -gt 0) {
-        return [pscustomobject]@{
-            Kind = "fail"; Cases = [int]$failBlock.Groups[3].Value; Assertions = 0
-            Evidence = $failBlock.Value
+    else {
+        $kind = "pass"
+        $primary = @($sources | Where-Object { $_.AssertionsKnown -and $_.CasesKnown })[0]
+        if (-not $primary) { $primary = $sources[0] }
+        $cases = $primary.Cases
+        $assertions = $primary.Assertions
+        $mismatch = @()
+        foreach ($source in $sources) {
+            if ($source.CasesKnown -and $source.Cases -ne $cases) { $mismatch += ("cases {0} vs {1} ('{2}')" -f $source.Cases, $cases, $source.Evidence) }
+            if ($source.AssertionsKnown -and $source.Assertions -ne $assertions) {
+                $mismatch += ("assertions {0} vs {1} ('{2}')" -f $source.Assertions, $assertions, $source.Evidence)
+            }
         }
     }
 
-    $passLine = [regex]::Match($Content, "All tests passed \((\d+) assertions in (\d+) test cases\)")
-    if ($passLine.Success) {
+    if ($mismatch.Count -gt 0) {
         return [pscustomobject]@{
-            Kind = "pass"; Cases = [int]$passLine.Groups[2].Value; Assertions = [int]$passLine.Groups[1].Value
-            Evidence = $passLine.Value
+            Kind = "inconsistent"; Cases = $cases; Assertions = $assertions
+            Evidence = ("conflicting Catch2 counts: " + ($mismatch -join "; "))
+            Consistent = $false; ConsistencyDetail = ($mismatch -join "; ")
+            Sources = $sources.ToArray()
         }
     }
-    $passAlt = [regex]::Match($Content, "Passed (\d+) test cases? with (\d+) assertions?")
-    if ($passAlt.Success) {
-        return [pscustomobject]@{
-            Kind = "pass"; Cases = [int]$passAlt.Groups[1].Value; Assertions = [int]$passAlt.Groups[2].Value
-            Evidence = $passAlt.Value
-        }
+    return [pscustomobject]@{
+        Kind = $kind; Cases = $cases; Assertions = $assertions; Evidence = $primary.Evidence
+        Consistent = $true; ConsistencyDetail = ("{0} source(s) agree" -f $sources.Count)
+        Sources = $sources.ToArray()
     }
-
-    return [pscustomobject]@{ Kind = "none"; Cases = 0; Assertions = 0; Evidence = "" }
 }
 
 function Test-LogInvocation {
@@ -191,14 +286,14 @@ function Get-ExitConsistency {
     if ($summaries[0] -ne $Kind) {
         return [pscustomobject]@{ Ok = $false; Detail = ("TEST_SUMMARY={0} but the log summary is '{1}'" -f $summaries[0], $Kind) }
     }
-    $accepted = [bool](Get-LogMarker -Path $Path -Name "accepted_nonzero_exit")
     if ($code -eq 0) {
         if ($Kind -eq "pass") { return [pscustomobject]@{ Ok = $true; Detail = "exit 0 + pass summary" } }
         return [pscustomobject]@{ Ok = $false; Detail = ("exit 0 but summary is '{0}'" -f $Kind) }
     }
     if ($Kind -eq "fail") { return [pscustomobject]@{ Ok = $true; Detail = ("exit {0} + fail summary" -f $code) } }
-    if ($accepted) { return [pscustomobject]@{ Ok = $true; Detail = ("exit {0} after a passing suite, accepted via accepted_nonzero_exit=1" -f $code) } }
-    return [pscustomobject]@{ Ok = $false; Detail = ("exit {0} but pass summary without accepted_nonzero_exit=1" -f $code) }
+    $accepted = [bool](Get-LogMarker -Path $Path -Name "accepted_nonzero_exit")
+    $hint = if ($accepted) { "; accepted_nonzero_exit is advisory only" } else { "" }
+    return [pscustomobject]@{ Ok = $false; Detail = ("exit {0} but pass summary; a green log requires TEST_EXIT=0{1}" -f $code, $hint) }
 }
 
 function Test-RedProofLog {
@@ -236,8 +331,12 @@ function Test-RedProofLog {
     if ($exits.Count -ne 1) {
         return [pscustomobject]@{ Ok = $false; Detail = ("expected exactly one TEST_EXIT line, found {0}" -f $exits.Count) }
     }
-    if ($exits[0] -eq "0") {
-        return [pscustomobject]@{ Ok = $false; Detail = "failed summary but TEST_EXIT=0" }
+    $exitCode = 0
+    if (-not [int]::TryParse($exits[0], [ref]$exitCode)) {
+        return [pscustomobject]@{ Ok = $false; Detail = ("TEST_EXIT is not an integer: {0}" -f $exits[0]) }
+    }
+    if ($exitCode -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Detail = ("failed summary but TEST_EXIT parses to 0 (raw '{0}')" -f $exits[0]) }
     }
     $summaries = @(Get-LogMarker -Path $Path -Name "TEST_SUMMARY")
     if ($summaries.Count -ne 1 -or $summaries[0] -ne "fail") {
@@ -356,6 +455,7 @@ $summary = Get-CatchSummary $content
 
 if (-not $resolvedTestLog) {
     Add-Result "test-passed" $false "no test log to inspect"
+    Add-Result "test-counts" $false "no test log to inspect"
     Add-Result "test-case-count" $false "no test log to inspect"
     Add-Result "test-assertions" $false "no test log to inspect"
     Add-Result "test-exit" $false "no test log to inspect"
@@ -367,20 +467,25 @@ else {
     elseif ($summary.Kind -eq "fail") {
         Add-Result "test-passed" $false ("passed suite required, but the log reports a failure: {0}" -f $summary.Evidence)
     }
+    elseif ($summary.Kind -eq "inconsistent") {
+        Add-Result "test-passed" $false ("Catch2 count sources disagree: {0}" -f $summary.ConsistencyDetail)
+    }
     else {
         Add-Result "test-passed" $false "no Catch2 summary (neither 'All tests passed (...)' nor 'Passed N test cases with M assertions')"
     }
 
-    if ($summary.Kind -eq "none") {
-        Add-Result "test-case-count" $false "no Catch2 summary to read a case count from"
-        Add-Result "test-assertions" $false "no Catch2 summary to read an assertion count from"
+    Add-Result "test-counts" ([bool]$summary.Consistent -and $summary.Kind -ne "inconsistent" -and $summary.Kind -ne "none") $summary.ConsistencyDetail
+
+    if ($summary.Kind -eq "none" -or $summary.Kind -eq "inconsistent") {
+        Add-Result "test-case-count" $false "no consistent Catch2 summary to read a case count from"
+        Add-Result "test-assertions" $false "no consistent Catch2 summary to read an assertion count from"
     }
     else {
         Add-Result "test-case-count" ($summary.Cases -ge $ExpectCases) ("{0} cases (expected >= {1})" -f $summary.Cases, $ExpectCases)
         if ($summary.Assertions -le 0) {
             Add-Result "test-assertions" $false ("{0} assertions; a passing run must report at least one" -f $summary.Assertions)
         }
-        elseif ($ExpectAssertions -gt 0 -and $summary.Assertions -lt $ExpectAssertions) {
+        elseif ($summary.Assertions -lt $ExpectAssertions) {
             Add-Result "test-assertions" $false ("{0} assertions (expected >= {1})" -f $summary.Assertions, $ExpectAssertions)
         }
         else {

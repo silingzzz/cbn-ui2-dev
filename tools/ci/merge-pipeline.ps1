@@ -21,19 +21,27 @@
 
   The test log ends with `TEST_EXIT=<code>` and `TEST_SUMMARY=pass|fail` so
   tools/ci/self-check.ps1 can cross-check the exit code against the Catch2
-  summary. When the host exits non-zero after a passing suite (known test_user_dir
-  cleanup race) the log also gets `accepted_nonzero_exit=1`.
+  summary. A green log requires an integer `TEST_EXIT=0`; a non-zero host exit
+  after a passing suite is a STOP (rerun until the host exits cleanly).
+
+  -ExpectCases and -ExpectAssertions are REQUIRED, with no defaults.
+  Current targeted baseline: 143 test cases and 1,957 assertions. For a full
+  run, read the exact case count from the current `full-*.log` and pass it
+  explicitly (the baseline is at least 142 cases).
 
 .EXAMPLE
-  tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -SkipFull
+  tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -SkipFull `
+      -ExpectCases 143 -ExpectAssertions 1957
 
 .EXAMPLE
-  tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -Push
+  tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -Push `
+      -ExpectCases 143 -ExpectAssertions 1957
 
 .EXAMPLE
   # Check preconditions and print the merge/build/test/push commands without
   # running merge, build, tests or push.
-  tools/ci/merge-pipeline.ps1 -Branch feat/x -Message test -SkipFull -DryRun
+  tools/ci/merge-pipeline.ps1 -Branch feat/x -Message test -SkipFull -DryRun `
+      -ExpectCases 143 -ExpectAssertions 1957
 #>
 [CmdletBinding()]
 param(
@@ -66,12 +74,13 @@ param(
     # Test executable. Defaults to <BuildDir>/tests/<Config>/cata_test-tiles.exe.
     [string]$TestExe = "",
 
-    # Minimum number of test cases expected from the targeted run (real log
-    # test-20261212-000755 with the default filters: 47).
-    [int]$ExpectCases = 47,
+    # REQUIRED. Minimum number of test cases expected from the targeted run.
+    # Current baseline: 143 cases (for a full run, use the count from full-*.log).
+    [int]$ExpectCases,
 
-    # Minimum number of assertions expected from the targeted run. 0 skips the check.
-    [int]$ExpectAssertions = 0,
+    # REQUIRED. Minimum number of assertions expected from the targeted run.
+    # Current baseline: 1,957 assertions.
+    [int]$ExpectAssertions,
 
     # Directory for step logs. Defaults to <script repo>/_out/ci.
     [string]$LogRoot = "",
@@ -81,6 +90,15 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
+
+if ($ExpectCases -le 0) {
+    Write-Host "ERROR: -ExpectCases is required and must be > 0 (current targeted baseline: 143; full runs: use the count from full-*.log)." -ForegroundColor Red
+    exit 2
+}
+if ($ExpectAssertions -le 0) {
+    Write-Host "ERROR: -ExpectAssertions is required and must be > 0 (current targeted baseline: 1957)." -ForegroundColor Red
+    exit 2
+}
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -247,12 +265,57 @@ function Get-DirtyEntries {
     return @{ Error = ""; Entries = $dirty }
 }
 
-function Get-OccupyingProcesses {
-    # The MSVC linker fails with LNK1104 when these binaries are still running.
+function Get-BuildProcessInventory {
+    # A same-named process from another worktree must never block this build.
+    # Match only executables under <RepoRoot>\out\build\...\Release\.
+    param([string]$RepoRoot)
+
     $names = @("cata_test-tiles", "cataclysm-bn-tiles")
-    return @(Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $names -contains $_.ProcessName } |
-        ForEach-Object { [pscustomobject]@{ Id = $_.Id; ProcessName = $_.ProcessName } })
+    $scope = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot "out\build")).TrimEnd('\') + '\'
+    $processes = @()
+    $unknown = @()
+
+    try {
+        $raw = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop |
+                Where-Object { $names -contains ([System.IO.Path]::GetFileNameWithoutExtension([string]$_.Name)) })
+    }
+    catch {
+        # Access denied (or any query failure) means we cannot tell which
+        # worktree owns a same-named process; a human must confirm.
+        $unknown += [pscustomobject]@{ Id = 0; ProcessName = "process-query"; Detail = $_.Exception.Message }
+        return [pscustomobject]@{ Processes = @(); Unknown = $unknown }
+    }
+
+    foreach ($proc in $raw) {
+        $exePath = ""
+        try {
+            $exePath = [string]$proc.ExecutablePath
+        }
+        catch {
+            $unknown += [pscustomobject]@{ Id = $proc.ProcessId; ProcessName = $proc.Name; Detail = $_.Exception.Message }
+            continue
+        }
+        if (-not $exePath -and $proc.CommandLine) {
+            if ($proc.CommandLine -match '^\s*"([^"]+)"') { $exePath = $Matches[1] }
+            elseif ($proc.CommandLine -match '^\s*(\S+)') { $exePath = $Matches[1] }
+        }
+        if (-not $exePath) {
+            $unknown += [pscustomobject]@{ Id = $proc.ProcessId; ProcessName = $proc.Name; Detail = "ExecutablePath/CommandLine is unreadable" }
+            continue
+        }
+        try {
+            $fullPath = [System.IO.Path]::GetFullPath($exePath)
+        }
+        catch {
+            $unknown += [pscustomobject]@{ Id = $proc.ProcessId; ProcessName = $proc.Name; Detail = ("cannot normalize path: {0}" -f $exePath) }
+            continue
+        }
+        if (-not $fullPath.StartsWith($scope, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($fullPath -notmatch '(?i)\\Release\\[^\\]+\.exe$') { continue }
+        if ($names -notcontains [System.IO.Path]::GetFileNameWithoutExtension($fullPath)) { continue }
+        $processes += [pscustomobject]@{ Id = $proc.ProcessId; ProcessName = $proc.Name; ExecutablePath = $fullPath }
+    }
+    return [pscustomobject]@{ Processes = @($processes); Unknown = @($unknown) }
 }
 
 function Test-ExeLocked {
@@ -285,41 +348,118 @@ function Get-LockedBuildPaths {
     return @($candidates | Select-Object -Unique | Where-Object { Test-ExeLocked $_ })
 }
 
+function ConvertTo-CatchCount {
+    param([string]$Text)
+    $clean = $Text -replace ',', ''
+    $value = 0
+    if ([int]::TryParse($clean, [ref]$value)) { return $value }
+    return -1
+}
+
 function Get-CatchSummary {
-    # Parse the Catch2 result block so the exit code can be cross-checked.
+    # Parse every count source Catch2 may print and require them to agree.
+    # A hand-edited log that mixes e.g. 143 cases in one line with 120 in the
+    # table is rejected instead of silently trusting the first match.
     param([string]$Content)
 
-    if (-not $Content) { return [pscustomobject]@{ Kind = "none"; Cases = 0; Assertions = 0; Evidence = "" } }
+    $empty = [pscustomobject]@{
+        Kind = "none"; Cases = 0; Assertions = 0; Evidence = ""
+        Consistent = $true; ConsistencyDetail = "no summary"; Sources = @()
+    }
+    if (-not $Content) { return $empty }
 
-    $failLine = [regex]::Match($Content, "Failed (\d+) test cases? with (\d+) assertions?")
-    if ($failLine.Success) {
-        return [pscustomobject]@{
-            Kind = "fail"; Cases = [int]$failLine.Groups[1].Value; Assertions = [int]$failLine.Groups[2].Value
-            Evidence = $failLine.Value
+    $sources = New-Object System.Collections.Generic.List[object]
+
+    foreach ($m in [regex]::Matches($Content, "All tests passed \((\d[\d,]*)\s+assertions?\s+in\s+(\d[\d,]*)\s+test cases?\)")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "pass"; Cases = (ConvertTo-CatchCount $m.Groups[2].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[1].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "Passed (\d[\d,]*)\s+test cases?\s+with\s+(\d[\d,]*)\s+assertions?")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "pass"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "Failed (\d[\d,]*)\s+test cases?\s+with\s+(\d[\d,]*)\s+assertions?")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "fail"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "Failed (\d[\d,]*)\s+test cases?,\s+failed\s+(\d[\d,]*)\s+assertions?")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "fail"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "(?m)^test cases:\s*([\d,]+)\s*\|\s*([\d,]+)\s+passed\s*\|\s*([\d,]+)\s+failed")) {
+        $total = ConvertTo-CatchCount $m.Groups[1].Value
+        $failed = ConvertTo-CatchCount $m.Groups[3].Value
+        $sources.Add([pscustomobject]@{
+                Kind = $(if ($failed -gt 0) { "fail" } else { "pass" })
+                Cases = $(if ($failed -gt 0) { $failed } else { $total })
+                Assertions = 0; AssertionsKnown = $false; CasesKnown = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "(?m)^assertions:\s*([\d,]+)\s*\|\s*([\d,]+)\s+passed\s*\|\s*([\d,]+)\s+failed")) {
+        $total = ConvertTo-CatchCount $m.Groups[1].Value
+        $failed = ConvertTo-CatchCount $m.Groups[3].Value
+        $sources.Add([pscustomobject]@{
+                Kind = $(if ($failed -gt 0) { "fail" } else { "pass" })
+                Cases = 0; Assertions = $(if ($failed -gt 0) { $failed } else { $total })
+                AssertionsKnown = $true; CasesKnown = $false; Evidence = $m.Value
+            }) | Out-Null
+    }
+
+    if ($sources.Count -eq 0) { return $empty }
+
+    $failSources = @($sources | Where-Object { $_.Kind -eq "fail" })
+    if ($failSources.Count -gt 0) {
+        $kind = "fail"
+        $primary = @($failSources | Where-Object { $_.CasesKnown })[0]
+        if (-not $primary) { $primary = $failSources[0] }
+        $cases = $primary.Cases
+        $assertions = 0
+        $knownAssertions = @($failSources | Where-Object { $_.AssertionsKnown })
+        if ($knownAssertions.Count -gt 0) { $assertions = $knownAssertions[0].Assertions }
+        $mismatch = @()
+        foreach ($source in $failSources) {
+            if ($source.CasesKnown -and $source.Cases -ne $cases) { $mismatch += ("cases {0} vs {1} ('{2}')" -f $source.Cases, $cases, $source.Evidence) }
+            if ($source.AssertionsKnown -and $assertions -ge 0 -and $source.Assertions -ne $assertions) {
+                $mismatch += ("assertions {0} vs {1} ('{2}')" -f $source.Assertions, $assertions, $source.Evidence)
+            }
         }
     }
-    $failBlock = [regex]::Match($Content, "(?m)^test cases:\s*(\d+)\s*\|\s*(\d+)\s+passed\s*\|\s*(\d+)\s+failed")
-    if ($failBlock.Success -and [int]$failBlock.Groups[3].Value -gt 0) {
-        return [pscustomobject]@{
-            Kind = "fail"; Cases = [int]$failBlock.Groups[3].Value; Assertions = 0
-            Evidence = $failBlock.Value
+    else {
+        $kind = "pass"
+        $primary = @($sources | Where-Object { $_.AssertionsKnown -and $_.CasesKnown })[0]
+        if (-not $primary) { $primary = $sources[0] }
+        $cases = $primary.Cases
+        $assertions = $primary.Assertions
+        $mismatch = @()
+        foreach ($source in $sources) {
+            if ($source.CasesKnown -and $source.Cases -ne $cases) { $mismatch += ("cases {0} vs {1} ('{2}')" -f $source.Cases, $cases, $source.Evidence) }
+            if ($source.AssertionsKnown -and $source.Assertions -ne $assertions) {
+                $mismatch += ("assertions {0} vs {1} ('{2}')" -f $source.Assertions, $assertions, $source.Evidence)
+            }
         }
     }
-    $passLine = [regex]::Match($Content, "All tests passed \((\d+) assertions in (\d+) test cases\)")
-    if ($passLine.Success) {
+
+    if ($mismatch.Count -gt 0) {
         return [pscustomobject]@{
-            Kind = "pass"; Cases = [int]$passLine.Groups[2].Value; Assertions = [int]$passLine.Groups[1].Value
-            Evidence = $passLine.Value
+            Kind = "inconsistent"; Cases = $cases; Assertions = $assertions
+            Evidence = ("conflicting Catch2 counts: " + ($mismatch -join "; "))
+            Consistent = $false; ConsistencyDetail = ($mismatch -join "; ")
+            Sources = $sources.ToArray()
         }
     }
-    $passAlt = [regex]::Match($Content, "Passed (\d+) test cases? with (\d+) assertions?")
-    if ($passAlt.Success) {
-        return [pscustomobject]@{
-            Kind = "pass"; Cases = [int]$passAlt.Groups[1].Value; Assertions = [int]$passAlt.Groups[2].Value
-            Evidence = $passAlt.Value
-        }
+    return [pscustomobject]@{
+        Kind = $kind; Cases = $cases; Assertions = $assertions; Evidence = $primary.Evidence
+        Consistent = $true; ConsistencyDetail = ("{0} source(s) agree" -f $sources.Count)
+        Sources = $sources.ToArray()
     }
-    return [pscustomobject]@{ Kind = "none"; Cases = 0; Assertions = 0; Evidence = "" }
 }
 
 function Write-TestMarkers {
@@ -412,17 +552,26 @@ $preLog = New-StepLog -Step "preflight" -Commit $head
 Add-LogText $preLog ("main_repo={0}`ncurrent_branch={1}" -f $MainRepo, $currentBranch)
 
 # 1a. no test/game process may hold the build outputs: cmake would fail with LNK1104.
-$occupying = Get-OccupyingProcesses
+$inventory = Get-BuildProcessInventory -RepoRoot $MainRepo
+if ($inventory.Unknown.Count -gt 0) {
+    $unknownText = @($inventory.Unknown | ForEach-Object {
+            "  pid {0} {1}: {2}" -f $_.Id, $_.ProcessName, $_.Detail
+        }) -join "`n"
+    Add-LogText $preLog ("cannot-confirm-processes:`n" + $unknownText)
+    Stop-Pipeline -Step "preflight" -Why ("cannot confirm whether a build-output process is running:`n" + $unknownText) `
+        -Next ("confirm by hand (Task Manager or Get-CimInstance Win32_Process) that no cata_test-tiles/cataclysm-bn-tiles is running from {0}\out\build\...\Release, then rerun; this is not a confirmed file lock" -f $MainRepo) -LogPath $preLog
+}
+$occupying = @($inventory.Processes)
 $lockedPaths = Get-LockedBuildPaths -BuildRoot $BuildDir -TestPath $TestExe -Config $Config
 if ($occupying.Count -gt 0 -or $lockedPaths.Count -gt 0) {
-    $processText = @($occupying | ForEach-Object { "  pid {0} {1}" -f $_.Id, $_.ProcessName }) -join "`n"
+    $processText = @($occupying | ForEach-Object { "  pid {0} {1} ({2})" -f $_.Id, $_.ProcessName, $_.ExecutablePath }) -join "`n"
     $lockText = @($lockedPaths | ForEach-Object { "  locked: {0}" -f $_ }) -join "`n"
     $details = @($processText, $lockText) | Where-Object { $_ }
     Add-LogText $preLog ("occupied:`n" + ($details -join "`n"))
     Stop-Pipeline -Step "preflight" -Why ("build outputs are in use:`n" + ($details -join "`n")) `
-        -Next "close cata_test-tiles/cataclysm-bn-tiles first (end those processes, then rerun); a running or locked .exe makes the linker fail with LNK1104" -LogPath $preLog
+        -Next "close cata_test-tiles/cataclysm-bn-tiles that run from this main repo first (end those processes, then rerun); a running or locked .exe makes the linker fail with LNK1104" -LogPath $preLog
 }
-Write-Host "PASS preflight-process (no cata_test-tiles/cataclysm-bn-tiles process, no locked .exe)"
+Write-Host "PASS preflight-process (no cata_test-tiles/cataclysm-bn-tiles process under MainRepo\out\build\...\Release, no locked .exe)"
 
 $res = Invoke-Git -Repo $MainRepo -ArgList @("rev-parse", "--verify", "refs/heads/$Branch")
 if ($res.Code -ne 0) {
@@ -561,6 +710,11 @@ else {
         Stop-Pipeline -Step "test" -Why ("targeted run printed no Catch2 summary for filter {0} (exit code {1})" -f $filterText, $code) `
             -Next ("open {0}; check the filter expression, a crash before the summary, and that cata_test-tiles is the right binary" -f $testLog) -LogPath $testLog
     }
+    if ($summary.Kind -eq "inconsistent") {
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none" -AcceptedNonZeroExit $false
+        Stop-Pipeline -Step "test" -Why ("targeted log has conflicting Catch2 counts: {0}" -f $summary.Evidence) `
+            -Next ("do not trust this log; rerun the targeted suite and keep the full stdout/stderr in {0}" -f $testLog) -LogPath $testLog
+    }
     if ($summary.Kind -eq "fail") {
         Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "fail" -AcceptedNonZeroExit $false
         Stop-Pipeline -Step "test" -Why ("targeted run reported failures: {0}" -f $summary.Evidence) `
@@ -569,19 +723,19 @@ else {
 
     $cases = $summary.Cases
     $assertions = $summary.Assertions
-    $acceptedNonZero = ($code -ne 0)
-    Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass" -AcceptedNonZeroExit $acceptedNonZero
+    if ($code -ne 0) {
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass" -AcceptedNonZeroExit $false
+        Stop-Pipeline -Step "test" -Why ("targeted suite passed but the test host exited {0}; a green log requires TEST_EXIT=0" -f $code) `
+            -Next ("rerun; if the host exit is a test_user_dir cleanup race, rerun until it exits 0 (self-check rejects a non-zero green exit): {0}" -f $testLog) -LogPath $testLog
+    }
+    Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass" -AcceptedNonZeroExit $false
     if ($cases -lt $ExpectCases) {
         Stop-Pipeline -Step "test" -Why ("only {0} test cases ran, expected at least {1} ({2})" -f $cases, $ExpectCases, $summary.Evidence) `
             -Next "check the filter expression and whether the targeted test files are still present, then rerun" -LogPath $testLog
     }
-    if ($ExpectAssertions -gt 0 -and $assertions -lt $ExpectAssertions) {
+    if ($assertions -lt $ExpectAssertions) {
         Stop-Pipeline -Step "test" -Why ("only {0} assertions ran, expected at least {1}" -f $assertions, $ExpectAssertions) `
             -Next "check the filter expression and whether the targeted test files are still present, then rerun" -LogPath $testLog
-    }
-    if ($code -ne 0) {
-        Write-Host ("WARN test host exited {0} after a passing suite (usually a test_user_dir cleanup race); parsed result accepted and marked accepted_nonzero_exit=1" -f $code) -ForegroundColor Yellow
-        Add-LogText $testLog ("WARN exit_code={0} but suite passed; parsed result accepted" -f $code)
     }
     Write-Host ("PASS test ({0} cases, {1} assertions)" -f $cases, $assertions)
 }
@@ -639,6 +793,7 @@ if ($DryRun) {
 }
 else {
     Write-Host ("  test cases  : {0} (>= {1})" -f $cases, $ExpectCases)
+    Write-Host ("  assertions  : {0} (>= {1})" -f $assertions, $ExpectAssertions)
 }
 Write-Host ("  logs        : {0}" -f $LogRoot)
 if (-not $Push -and -not $DryRun) {
