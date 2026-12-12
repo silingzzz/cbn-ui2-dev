@@ -267,8 +267,11 @@ function Get-DirtyEntries {
 
 function Get-BuildProcessInventory {
     # A same-named process from another worktree must never block this build.
-    # Match only executables under <RepoRoot>\out\build\...\Release\.
-    param([string]$RepoRoot)
+    # Match only executables under <RepoRoot>\out\build\...\<Config>\.
+    param(
+        [string]$RepoRoot,
+        [string]$Config = "Release"
+    )
 
     $names = @("cata_test-tiles", "cataclysm-bn-tiles")
     $scope = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot "out\build")).TrimEnd('\') + '\'
@@ -311,7 +314,7 @@ function Get-BuildProcessInventory {
             continue
         }
         if (-not $fullPath.StartsWith($scope, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-        if ($fullPath -notmatch '(?i)\\Release\\[^\\]+\.exe$') { continue }
+        if ($fullPath -notmatch ('(?i)\\' + [regex]::Escape($Config) + '\\[^\\]+\.exe$')) { continue }
         if ($names -notcontains [System.IO.Path]::GetFileNameWithoutExtension($fullPath)) { continue }
         $processes += [pscustomobject]@{ Id = $proc.ProcessId; ProcessName = $proc.Name; ExecutablePath = $fullPath }
     }
@@ -364,7 +367,7 @@ function Get-CatchSummary {
 
     $empty = [pscustomobject]@{
         Kind = "none"; Cases = 0; Assertions = 0; Evidence = ""
-        Consistent = $true; ConsistencyDetail = "no summary"; Sources = @()
+        Consistent = $true; ConsistencyDetail = "no summary"; HasSummaryLine = $false; Sources = @()
     }
     if (-not $Content) { return $empty }
 
@@ -373,25 +376,31 @@ function Get-CatchSummary {
     foreach ($m in [regex]::Matches($Content, "All tests passed \((\d[\d,]*)\s+assertions?\s+in\s+(\d[\d,]*)\s+test cases?\)")) {
         $sources.Add([pscustomobject]@{
                 Kind = "pass"; Cases = (ConvertTo-CatchCount $m.Groups[2].Value)
-                Assertions = (ConvertTo-CatchCount $m.Groups[1].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+                Assertions = (ConvertTo-CatchCount $m.Groups[1].Value); AssertionsKnown = $true; CasesKnown = $true; SummaryLine = $true; Evidence = $m.Value
+            }) | Out-Null
+    }
+    foreach ($m in [regex]::Matches($Content, "Passed all (\d[\d,]*)\s+test cases?\s+with\s+(\d[\d,]*)\s+assertions?")) {
+        $sources.Add([pscustomobject]@{
+                Kind = "pass"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; SummaryLine = $true; Evidence = $m.Value
             }) | Out-Null
     }
     foreach ($m in [regex]::Matches($Content, "Passed (\d[\d,]*)\s+test cases?\s+with\s+(\d[\d,]*)\s+assertions?")) {
         $sources.Add([pscustomobject]@{
                 Kind = "pass"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
-                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; SummaryLine = $true; Evidence = $m.Value
             }) | Out-Null
     }
     foreach ($m in [regex]::Matches($Content, "Failed (\d[\d,]*)\s+test cases?\s+with\s+(\d[\d,]*)\s+assertions?")) {
         $sources.Add([pscustomobject]@{
                 Kind = "fail"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
-                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; SummaryLine = $true; Evidence = $m.Value
             }) | Out-Null
     }
     foreach ($m in [regex]::Matches($Content, "Failed (\d[\d,]*)\s+test cases?,\s+failed\s+(\d[\d,]*)\s+assertions?")) {
         $sources.Add([pscustomobject]@{
                 Kind = "fail"; Cases = (ConvertTo-CatchCount $m.Groups[1].Value)
-                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; Evidence = $m.Value
+                Assertions = (ConvertTo-CatchCount $m.Groups[2].Value); AssertionsKnown = $true; CasesKnown = $true; SummaryLine = $true; Evidence = $m.Value
             }) | Out-Null
     }
     foreach ($m in [regex]::Matches($Content, "(?m)^test cases:\s*([\d,]+)\s*\|\s*([\d,]+)\s+passed\s*\|\s*([\d,]+)\s+failed")) {
@@ -400,7 +409,7 @@ function Get-CatchSummary {
         $sources.Add([pscustomobject]@{
                 Kind = $(if ($failed -gt 0) { "fail" } else { "pass" })
                 Cases = $(if ($failed -gt 0) { $failed } else { $total })
-                Assertions = 0; AssertionsKnown = $false; CasesKnown = $true; Evidence = $m.Value
+                Assertions = 0; AssertionsKnown = $false; CasesKnown = $true; SummaryLine = $false; Evidence = $m.Value
             }) | Out-Null
     }
     foreach ($m in [regex]::Matches($Content, "(?m)^assertions:\s*([\d,]+)\s*\|\s*([\d,]+)\s+passed\s*\|\s*([\d,]+)\s+failed")) {
@@ -409,11 +418,12 @@ function Get-CatchSummary {
         $sources.Add([pscustomobject]@{
                 Kind = $(if ($failed -gt 0) { "fail" } else { "pass" })
                 Cases = 0; Assertions = $(if ($failed -gt 0) { $failed } else { $total })
-                AssertionsKnown = $true; CasesKnown = $false; Evidence = $m.Value
+                AssertionsKnown = $true; CasesKnown = $false; SummaryLine = $false; Evidence = $m.Value
             }) | Out-Null
     }
 
     if ($sources.Count -eq 0) { return $empty }
+    $hasSummaryLine = @($sources | Where-Object { $_.SummaryLine }).Count -gt 0
 
     $failSources = @($sources | Where-Object { $_.Kind -eq "fail" })
     if ($failSources.Count -gt 0) {
@@ -435,15 +445,26 @@ function Get-CatchSummary {
     else {
         $kind = "pass"
         $primary = @($sources | Where-Object { $_.AssertionsKnown -and $_.CasesKnown })[0]
-        if (-not $primary) { $primary = $sources[0] }
-        $cases = $primary.Cases
-        $assertions = $primary.Assertions
-        $mismatch = @()
-        foreach ($source in $sources) {
-            if ($source.CasesKnown -and $source.Cases -ne $cases) { $mismatch += ("cases {0} vs {1} ('{2}')" -f $source.Cases, $cases, $source.Evidence) }
-            if ($source.AssertionsKnown -and $source.Assertions -ne $assertions) {
-                $mismatch += ("assertions {0} vs {1} ('{2}')" -f $source.Assertions, $assertions, $source.Evidence)
+        if ($primary) {
+            $cases = $primary.Cases
+            $assertions = $primary.Assertions
+            $mismatch = @()
+            foreach ($source in $sources) {
+                if ($source.CasesKnown -and $source.Cases -ne $cases) { $mismatch += ("cases {0} vs {1} ('{2}')" -f $source.Cases, $cases, $source.Evidence) }
+                if ($source.AssertionsKnown -and $source.Assertions -ne $assertions) {
+                    $mismatch += ("assertions {0} vs {1} ('{2}')" -f $source.Assertions, $assertions, $source.Evidence)
+                }
             }
+        }
+        else {
+            # No source carries both numbers (typically only the counts table):
+            # take each number from its own source, there is nothing to compare.
+            $casesSource = @($sources | Where-Object { $_.CasesKnown })[0]
+            $assertionsSource = @($sources | Where-Object { $_.AssertionsKnown })[0]
+            $primary = if ($casesSource) { $casesSource } else { $sources[0] }
+            $cases = if ($casesSource) { $casesSource.Cases } else { 0 }
+            $assertions = if ($assertionsSource) { $assertionsSource.Assertions } else { 0 }
+            $mismatch = @()
         }
     }
 
@@ -451,13 +472,13 @@ function Get-CatchSummary {
         return [pscustomobject]@{
             Kind = "inconsistent"; Cases = $cases; Assertions = $assertions
             Evidence = ("conflicting Catch2 counts: " + ($mismatch -join "; "))
-            Consistent = $false; ConsistencyDetail = ($mismatch -join "; ")
+            Consistent = $false; ConsistencyDetail = ($mismatch -join "; "); HasSummaryLine = $hasSummaryLine
             Sources = $sources.ToArray()
         }
     }
     return [pscustomobject]@{
         Kind = $kind; Cases = $cases; Assertions = $assertions; Evidence = $primary.Evidence
-        Consistent = $true; ConsistencyDetail = ("{0} source(s) agree" -f $sources.Count)
+        Consistent = $true; ConsistencyDetail = ("{0} source(s) agree" -f $sources.Count); HasSummaryLine = $hasSummaryLine
         Sources = $sources.ToArray()
     }
 }
@@ -551,7 +572,7 @@ $preLog = New-StepLog -Step "preflight" -Commit $head
 Add-LogText $preLog ("main_repo={0}`ncurrent_branch={1}" -f $MainRepo, $currentBranch)
 
 # 1a. no test/game process may hold the build outputs: cmake would fail with LNK1104.
-$inventory = Get-BuildProcessInventory -RepoRoot $MainRepo
+$inventory = Get-BuildProcessInventory -RepoRoot $MainRepo -Config $Config
 if ($inventory.Unknown.Count -gt 0) {
     $unknownText = @($inventory.Unknown | ForEach-Object {
             "  pid {0} {1}: {2}" -f $_.Id, $_.ProcessName, $_.Detail
@@ -713,6 +734,11 @@ else {
         Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none"
         Stop-Pipeline -Step "test" -Why ("targeted log has conflicting Catch2 counts: {0}" -f $summary.Evidence) `
             -Next ("do not trust this log; rerun the targeted suite and keep the full stdout/stderr in {0}" -f $testLog) -LogPath $testLog
+    }
+    if ($summary.Kind -eq "pass" -and -not $summary.HasSummaryLine) {
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none"
+        Stop-Pipeline -Step "test" -Why "targeted log has counts tables but no Catch2 summary line ('All tests passed (...)', 'Passed all N test cases with M assertions' or 'Passed N test cases with M assertions')" `
+            -Next ("do not trust this log; rerun and keep the binary's own summary line in {0}" -f $testLog) -LogPath $testLog
     }
     if ($summary.Kind -eq "fail") {
         Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "fail"

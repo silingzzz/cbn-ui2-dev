@@ -22,7 +22,10 @@ tools/ci/self-check.ps1 -Base HEAD -ExpectCases 143 -ExpectAssertions 1957
 
 `self-check.ps1` rejects logs whose Catch2 count sources disagree, whose
 `TEST_EXIT` is not an integer, a green log with `TEST_EXIT != 0`, and a red
-proof with `TEST_EXIT=0` (including `00`).
+proof with `TEST_EXIT=0` (including `00`). A green log must also hold a Catch2
+summary line (`All tests passed (...)`, `Passed all N test cases with M
+assertions` or `Passed N test cases with M assertions`); the `test cases:` /
+`assertions:` table alone is not a summary.
 
 `selftest.ps1` runs the regression cases for these checks without a build:
 

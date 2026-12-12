@@ -7,10 +7,13 @@
   Covers the review blockers:
     1. -ExpectCases/-ExpectAssertions are required and the baseline is enforced
        (a forged 47-case / 120-assertion log must fail against 143 / 1,957);
-    2. Catch2 count sources must agree (summary line vs `test cases:` table);
+    2. Catch2 count sources must agree (summary line vs `test cases:` table) and
+       a counts table without a summary line is rejected; the project's real
+       `Passed all N test cases with M assertions.` wording is accepted;
     3. TEST_EXIT is parsed as an integer (TEST_EXIT=00 is zero, not non-zero);
-    4. preflight ignores same-named processes from other worktrees and stops
-       with "cannot confirm" when process information is unreadable.
+    4. preflight ignores same-named processes from other worktrees, detects a
+       process from this repo's own build output, and stops with "cannot
+       confirm" when process information is unreadable.
 
   Runs without a build. Exit code 0 when all cases pass.
 #>
@@ -155,6 +158,44 @@ $run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-Expec
 Assert-Case "red-TEST_EXIT-00-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "TEST_EXIT parses to 0") `
     ("exit={0}; expected a red-proof FAIL for 00" -f $run.Code)
 
+# 2b. a counts table without a Catch2 summary line must not satisfy test-passed.
+$tableOnlyLog = New-FixtureLog "green-table-only.log" @"
+commit=$head built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe [aim]
+
+test cases: 143 | 143 passed | 0 failed
+assertions: 1957 | 1957 passed | 0 failed
+
+exit_code=0
+TEST_EXIT=0
+TEST_SUMMARY=pass
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+    "-TestLog", $tableOnlyLog, "-ProofLog", $redLog, "-LogDir", $tempRoot)
+Assert-Case "table-only-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL test-passed" -and $run.Output -match "without a Catch2 summary line") `
+    ("exit={0}; a hand-typed counts table must not pass test-passed" -f $run.Code)
+
+# 3b. the project binary prints "Passed all N test cases with M assertions.".
+$realFormatLog = New-FixtureLog "green-real-format.log" @"
+commit=$head built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe [aim]
+
+Starting the actual test at Sat Dec 12 09:04:48 2026
+Passed all 144 test cases with 1957 assertions.
+
+Ended test at Sat Dec 12 09:05:13 2026
+
+exit_code=0
+TEST_EXIT=0
+TEST_SUMMARY=pass
+"@
+
+$run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "144", "-ExpectAssertions", "1957",
+    "-TestLog", $realFormatLog, "-ProofLog", $redLog, "-LogDir", $tempRoot)
+Assert-Case "real-summary-format-accepted" ($run.Output -match "PASS test-passed" -and $run.Output -match "PASS test-case-count - 144" -and $run.Output -match "PASS test-assertions" -and $run.Output -match "PASS test-exit") `
+    ("'Passed all N test cases with M assertions' must satisfy the pass/count checks (clean-worktree may fail before commit); exit={0}" -f $run.Code)
+
 # 4. process matching: a same-named process outside MainRepo\out\build must be ignored.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($mergePipeline, [ref]$null, [ref]$null)
 $fn = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Get-BuildProcessInventory" }, $true))
@@ -178,6 +219,27 @@ finally {
     if ($fakeProc -and -not $fakeProc.HasExited) { Stop-Process -Id $fakeProc.Id -Force -ErrorAction SilentlyContinue }
 }
 
+# 4c. positive case: a process from this repo's own build output must be detected
+# (the two cases above only prove exclusion, so a scan that always returns
+# nothing would still pass them).
+function global:Get-CimInstance {
+    param($ClassName, $ErrorAction)
+    [pscustomobject]@{
+        Name           = "cata_test-tiles.exe"
+        ProcessId      = 4242
+        ExecutablePath = (Join-Path $repo "out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe")
+        CommandLine    = '"' + (Join-Path $repo "out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe") + '" [aim]'
+    }
+}
+try {
+    $inventory = Get-BuildProcessInventory -RepoRoot $repo
+    Assert-Case "own-worktree-process-detected" ($inventory.Processes.Count -eq 1 -and @($inventory.Processes)[0].Id -eq 4242 -and $inventory.Unknown.Count -eq 0) `
+        ("a cata_test-tiles.exe under {0}\out\build\...\Release must be reported as occupying the build output" -f $repo)
+}
+finally {
+    Remove-Item function:Get-CimInstance -Force -ErrorAction SilentlyContinue
+}
+
 # 4b. unreadable process information means "cannot confirm" (Unknown), not a lock.
 function global:Get-CimInstance {
     throw (New-Object System.UnauthorizedAccessException("Access is denied."))
@@ -190,6 +252,17 @@ try {
 finally {
     Remove-Item function:Get-CimInstance -Force -ErrorAction SilentlyContinue
 }
+
+# 4d. wiring: the real merge-pipeline preflight must STOP (non-zero) when the
+# process query is unreadable. The stub lives in a child session because the
+# script ends with `exit 1`.
+$stopCmd = @(
+    "function global:Get-CimInstance { throw (New-Object System.UnauthorizedAccessException('Access is denied.')) }"
+    "& '$mergePipeline' -Branch 'x' -Message 'x' -MainRepo '$repo' -LogRoot '$tempRoot' -DryRun -ExpectCases 143 -ExpectAssertions 1957"
+) -join "; "
+$stopOutput = (& powershell -NoProfile -ExecutionPolicy Bypass -Command $stopCmd 2>&1 | Out-String)
+Assert-Case "preflight-unknown-stops" ($LASTEXITCODE -ne 0 -and $stopOutput -match "cannot confirm whether a build-output process is running" -and $stopOutput -match "STOPPED at step: preflight") `
+    ("exit={0}; unreadable process information must stop preflight, not pass it" -f $LASTEXITCODE)
 
 Write-Host ""
 if ($script:failures -eq 0) {
