@@ -14,6 +14,45 @@ For a full run, read the exact case count from the current `full-*.log`
 (`All tests passed (...)` or `test cases:` line) and pass that number. The full
 baseline is at least 142 cases.
 
+Both scripts carry localized (Chinese) CI messages, so they are stored as UTF-8
+**with BOM**: Windows PowerShell 5.1 parses a BOM-less file as ANSI, which
+garbles or breaks non-ASCII literals. Keep the BOM when editing them.
+
+## MSVC build environment
+
+Build steps must run inside the MSVC developer environment; a bare shell makes
+`cmake --build` reconfigure with `No CMAKE_C_COMPILER could be found.`, which is
+an environment failure and not a source error.
+
+`merge-pipeline.ps1` resolves `vcvars64.bat` in this order:
+
+1. `-VcVars <path>` (explicit; a missing path is a hard stop, no fall-through)
+2. `$env:CBN_VCVARS`
+3. `$env:VSINSTALLDIR` (`<dir>\VC\Auxiliary\Build\vcvars64.bat`)
+4. `vswhere.exe` with the VC tools component, then any product
+5. the usual VS 2022/2019 `BuildTools`/`Enterprise`/`Professional`/`Community`
+   roots under `%ProgramFiles(x86)%` and `%ProgramFiles%`
+
+Before the merge, `preflight-env` runs `cl` inside that environment and logs the
+vcvars path, its source, and the cl version. A missing environment, or a vcvars
+that cannot run `cl.exe`, STOPS with `NEXT: 环境未就绪: ...` (environment not
+ready) and never suggests touching the source. Every build is then executed as:
+
+```sh
+cmd /c ""<vcvars64.bat>" && cd /d <repo> && cmake --build <builddir> --config Release --target cata_test-tiles --parallel"
+```
+
+The wrapper runs in a child process, so this shell never inherits
+`PATH`/`INCLUDE`/`LIB`. `-DryRun` prints the same wrapped command after running
+the environment probe, and stops if the environment is missing.
+
+```sh
+# Force one specific Visual Studio install.
+tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -SkipFull `
+    -VcVars "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" `
+    -ExpectCases 143 -ExpectAssertions 1957
+```
+
 ## Reproducible seed
 
 Every test run is invoked with `--rng-seed 1234567`. The value is

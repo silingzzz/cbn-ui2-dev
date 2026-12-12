@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   Regression tests for tools/ci/merge-pipeline.ps1 and tools/ci/self-check.ps1.
@@ -362,6 +362,11 @@ $fakeBuild = Join-Path $tempRoot "fake-build"
 $fakeLogs = Join-Path $tempRoot "fake-logs"
 New-Item -ItemType Directory -Force -Path $fakeBin, $fakeBuild, $fakeLogs | Out-Null
 New-FakeExe (Join-Path $fakeBin "cmake.exe") 'public class FakeCmake { public static int Main(string[] a) { return 0; } }'
+# The pipeline proves cl.exe runs before it builds; a fake vcvars + fake cl keep
+# the real-run cases independent of the host's Visual Studio install.
+$fakeVcVars = Join-Path $fakeBin "fake-vcvars64.bat"
+Set-Content -LiteralPath $fakeVcVars -Value "@echo off`r`nexit /b 0" -Encoding ASCII
+New-FakeExe (Join-Path $fakeBin "cl.exe") 'public class FakeCl { public static int Main(string[] a) { System.Console.WriteLine("Microsoft (R) C/C++ Optimizing Compiler Version 19.99.00000 for x64"); return 0; } }'
 $fakeTestExe = Join-Path $fakeBin "cata_test-tiles.exe"
 New-FakeExe $fakeTestExe 'public class FakeTest { public static int Main(string[] a) { System.Console.WriteLine("All tests passed (1958 assertions in 144 test cases)"); return 0; } }'
 
@@ -394,9 +399,10 @@ TEST_EXIT=1
 TEST_SUMMARY=fail
 "@
 
-$pipelineArgs = @("-Branch", "feat/selftest", "-Message", "selftest merge", "-MainRepo", $pipelineRepo,
+$pipelineArgsBasic = @("-Branch", "feat/selftest", "-Message", "selftest merge", "-MainRepo", $pipelineRepo,
     "-BuildDir", $fakeBuild, "-TestExe", $fakeTestExe, "-LogRoot", $fakeLogs, "-SkipFull", "-AllowDiverged",
     "-ExpectCases", "144", "-ExpectAssertions", "1958")
+$pipelineArgs = $pipelineArgsBasic + @("-VcVars", $fakeVcVars)
 
 $oldPath = $env:PATH
 try {
@@ -413,6 +419,35 @@ try {
 finally {
     $env:PATH = $oldPath
 }
+
+# 7. build steps need the MSVC environment: a missing vcvars64.bat must STOP in
+#    preflight-env with 环境未就绪 (environment not ready) before the merge, and
+#    must not tell anyone to fix the source. -DryRun keeps this read-only.
+$missingVcVars = Join-Path $tempRoot "no-vs\VC\Auxiliary\Build\vcvars64.bat"
+$run = Invoke-PsFile $mergePipeline ($pipelineArgsBasic + @("-DryRun", "-VcVars", $missingVcVars))
+Assert-Case "env-missing-stops" ($run.Code -ne 0 -and $run.Output -match "STOPPED at step: preflight-env" -and $run.Output -match "环境未就绪" -and $run.Output -notmatch "fix the source|fix the first error") `
+    ("exit={0}; a missing vcvars64.bat must STOP before the merge and name the environment" -f $run.Code)
+
+# 8. the resolved vcvars64.bat must appear in the DRY-RUN build command, wrapped
+#    in cmd /c. On a host with Visual Studio the real probe result is required;
+#    without one the -VcVars override still exercises the same wiring.
+$resolveFn = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Resolve-VsDevEnvironment" }, $true))
+if ($resolveFn.Count -eq 1) { Invoke-Expression $resolveFn[0].Extent.Text }
+else { throw "Resolve-VsDevEnvironment not found in $mergePipeline" }
+
+$detected = Resolve-VsDevEnvironment
+if ($detected.Found) {
+    $dryArgs = $pipelineArgsBasic + @("-DryRun")
+    $expectedVcVars = $detected.Path
+}
+else {
+    $dryArgs = $pipelineArgsBasic + @("-DryRun", "-VcVars", $fakeVcVars)
+    $expectedVcVars = $fakeVcVars
+}
+$run = Invoke-PsFile $mergePipeline $dryArgs
+$buildLine = @($run.Output -split "`r?`n" | Where-Object { $_ -match "DRY-RUN build cata_test-tiles: would run" }) | Select-Object -First 1
+Assert-Case "env-vcvars-in-build-command" ($run.Code -eq 0 -and $buildLine -and $buildLine.Contains($expectedVcVars) -and $buildLine -match "cmd /c" -and $buildLine -match "cmake --build") `
+    ("the wrapped build command must name {0}; line: {1}" -f $expectedVcVars, $buildLine)
 
 Write-Host ""
 if ($script:failures -eq 0) {
