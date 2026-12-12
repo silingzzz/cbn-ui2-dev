@@ -568,6 +568,56 @@ TEST_CASE( "slash container source includes nested containers",
     CHECK( find_row( build_slash_snapshot( you, inventory ), "rock" ) != nullptr );
 }
 
+TEST_CASE( "slash container source reaches a depth-two nested container",
+           "[slash][container][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *parent = wear_container( you, "backpack" );
+    REQUIRE( parent != nullptr );
+    item *middle = insert_into( *parent, "backpack" );
+    item *leaf = insert_into( *middle, "backpack" );
+    REQUIRE( middle != nullptr );
+    REQUIRE( leaf != nullptr );
+    insert_into( *leaf, "bandages" );
+    you.i_add( item::spawn( "hammer" ) );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *leaf );
+    REQUIRE( ref );
+    REQUIRE( ref->chain.size() == 2 );
+    CHECK( ref->chain[0].ptr == middle );
+    CHECK( ref->chain[1].ptr == leaf );
+    CHECK( ref->chain[0].index == 0 );
+    CHECK( ref->chain[1].index == 0 );
+    CHECK( slash_resolve_container( you, *ref ) == leaf );
+
+    const slash_source source = container_source( *ref );
+    const slash_snapshot snap = build_slash_snapshot( you, source );
+    REQUIRE( snap.available );
+    REQUIRE( snap.rows.size() == 1 );
+    CHECK( find_row( snap, "bandages" ) != nullptr );
+
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_snapshot inv = build_slash_snapshot( you, inventory );
+    const slash_row *hammer = find_row( inv, "hammer" );
+    REQUIRE( hammer != nullptr );
+    const slash_move_report put = slash_move_rows( you, inventory, source,
+                                  { { slash_row_key( *hammer ) } } );
+    CHECK( put.status == slash_move_status::ok );
+    CHECK( put.moved == 1 );
+
+    // The hammer must land in the depth-two leaf, not in the middle or root.
+    const std::vector<item *> leaf_kids = leaf->contents.all_items_top();
+    CHECK( std::ranges::any_of( leaf_kids, []( const item * it ) {
+        return it != nullptr && it->typeId().str() == "hammer";
+    } ) );
+    CHECK( middle->contents.all_items_top().size() == 1 );
+    CHECK( parent->contents.all_items_top().size() == 1 );
+    const slash_snapshot refilled = build_slash_snapshot( you, source );
+    REQUIRE( refilled.available );
+    CHECK( find_row( refilled, "hammer" ) != nullptr );
+}
+
 TEST_CASE( "slash nested container never redirects to a shifted sibling",
            "[slash][container][inventory]" )
 {

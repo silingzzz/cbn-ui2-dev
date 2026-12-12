@@ -123,13 +123,13 @@ auto carried_roots( Character &who ) -> std::vector<carried_root>
 }
 
 /// Collect the path to one reachable item as parallel index and instance
-/// chains. `trail` has one index per hop below the root; `nodes` starts with
-/// the root and ends with the item. Both are empty on failure.
+/// chains. The caller seeds `nodes` with the root; this appends exactly one
+/// item per hop, so `nodes[i]` is the child named by `trail[i - 1]`. Both
+/// vectors are back at their seed state on failure.
 auto find_nested_chain( item &node, item *needle, std::vector<int> &trail,
                         std::vector<item *> &nodes ) -> bool
 {
     if( &node == needle ) {
-        nodes.push_back( &node );
         return true;
     }
     const std::vector<item *> kids = node.contents.all_items_top();
@@ -621,7 +621,8 @@ auto slash_container_ref_of( Character &who, item &container )
             continue;
         }
         std::vector<int> trail;
-        std::vector<item *> nodes;
+        // Seed with the root so nodes[i] pairs with trail[i - 1] at every depth.
+        std::vector<item *> nodes{ root.ptr };
         if( !find_nested_chain( *root.ptr, &container, trail, nodes ) ) {
             continue;
         }
