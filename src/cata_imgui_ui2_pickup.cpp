@@ -264,22 +264,6 @@ auto run_two_char_popup() -> void
     }
 }
 
-/// Tiles render curses colors through windowsPalette. Map the ncurses pair back
-/// to the exact RGB the legacy window would have shown.
-auto nc_color_to_imgui( const nc_color &color ) -> ImVec4
-{
-    const auto &pair = cata_cursesport::colorpairs[color.to_color_pair_index()];
-    const SDL_Color rgb = windowsPalette[static_cast<size_t>( pair.FG )];
-    return ImVec4( static_cast<float>( rgb.r ) / 255.0f,
-                   static_cast<float>( rgb.g ) / 255.0f,
-                   static_cast<float>( rgb.b ) / 255.0f, 1.0f );
-}
-
-auto default_text_color() -> ImVec4
-{
-    return ImGui::GetStyleColorVec4( ImGuiCol_Text );
-}
-
 /// Draw a translated format with `%N$s` placeholders, coloring each argument
 /// independently. Keeps the legacy load line text byte-identical while restoring
 /// the red over-capacity numbers.
@@ -314,7 +298,7 @@ auto draw_colored_format( const std::string &format,
             }
             if( digit_end + 1 < format.size() && format[digit_end] == '$' &&
                 format[digit_end + 1] == 's' ) {
-                emit( literal, default_text_color() );
+                emit( literal, ui2::list::imgui_text_color() );
                 literal.clear();
                 if( index >= 1 && index <= static_cast<int>( args.size() ) ) {
                     emit( args[static_cast<size_t>( index - 1 )].first,
@@ -327,7 +311,7 @@ auto draw_colored_format( const std::string &format,
         literal.push_back( format[pos] );
         pos++;
     }
-    emit( literal, default_text_color() );
+    emit( literal, ui2::list::imgui_text_color() );
 }
 
 } // namespace
@@ -652,8 +636,8 @@ void draw()
                 "%.1f", round_up( convert_weight( you.weight_capacity() ), 1 ) );
     const auto fmted_volume_predict = format_volume( prediction.volume );
     const auto fmted_volume_capacity = format_volume( you.volume_capacity() );
-    const auto default_color = default_text_color();
-    const auto danger_color = nc_color_to_imgui( c_red );
+    const auto default_color = ui2::list::imgui_text_color();
+    const auto danger_color = ui2::list::imgui_color( c_red );
     draw_colored_format( _( "PICK Wgt %1$s/%2$s  Vol %3$s/%4$s" ), {
         { fmted_weight_predict, over_weight ? danger_color : default_color },
         { fmted_weight_capacity, default_color },
@@ -773,7 +757,7 @@ void draw()
             const auto temperature = rot::temp::for_location( get_map(), selected_item );
             const auto title = "< " + remove_color_tags( selected_item.display_name() ) + " >";
             ImGui::PushStyleColor( ImGuiCol_Text,
-                                   nc_color_to_imgui( selected_item.color_in_inventory() ) );
+                                   ui2::list::imgui_color( selected_item.color_in_inventory() ) );
             ImGui::TextUnformatted( title.c_str() );
             ImGui::PopStyleColor();
             ImGui::Separator();

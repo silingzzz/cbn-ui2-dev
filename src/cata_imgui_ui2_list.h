@@ -10,6 +10,13 @@
 
 #include "color.h"
 
+#if defined( TILES )
+// Only declared here: including imgui.h from this widely used header would put
+// it after the game's DebugLog macro, which breaks ImGui's own DebugLog
+// declaration in unrelated translation units.
+struct ImVec4;
+#endif
+
 namespace ui2
 {
 namespace list
@@ -95,6 +102,13 @@ struct row_event {
 /// effect; this only reports it.
 auto draw_row( int display, float width, bool focused, const row_cells &cells,
                const row_colors &colors ) -> row_event;
+
+/// Curses color mapped back to the RGB the legacy window would have shown.
+/// Shared by every ImGui list so the palette conversion lives in one place.
+auto imgui_color( const nc_color &color ) -> ImVec4;
+
+/// The caller's default text color, used for unstyled segments.
+auto imgui_text_color() -> ImVec4;
 #endif
 
 } // namespace list
