@@ -61,6 +61,7 @@ struct aim_hotkey_context {
     bool any_item_active = false;
     bool text_input_wanted = false;
     bool control_down = false;
+    bool alt_down = false;
 };
 
 /// ImGui key the panel currently polls for `hotkey`: the DEFAULTMODE binding
@@ -78,7 +79,7 @@ auto aim_row_hotkey_for_imgui_key( int imgui_key ) -> row_hotkey;
 
 /// Whether a direct row hotkey may run: the panel window is focused, no popup
 /// is up, a row is selected, no widget is active (a focused search box owns its
-/// letters), no text input is wanted and Ctrl shortcuts stay with the panel.
+/// letters), no text input is wanted and Ctrl/Alt shortcuts stay with the panel.
 auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool;
 
 /// Run one hotkey against the current selection with the same availability
