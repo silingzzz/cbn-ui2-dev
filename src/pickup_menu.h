@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "cata_imgui_ui2_list.h"
 #include "item_stack.h"
 #include "units.h"
 
@@ -83,19 +84,9 @@ struct pickup_pick_value {
     int quantity = 0;
 };
 
-/// Paging state of the pickup list (Tab / PgUp / PgDn / arrows).
-struct pickup_viewport {
-    int selected = 0;
-    int start = 0;
-    int maxitems = 0;
-
-    auto prev_page( size_t total ) -> void;
-    auto next_page( size_t total ) -> void;
-    auto move_up( size_t total ) -> void;
-    auto move_down( size_t total ) -> void;
-    /// Clamp the first visible row after the window was resized.
-    auto clamp_to_selection() -> void;
-};
+/// Paging state of the pickup list (Tab / PgUp / PgDn / arrows). The shared
+/// ui2::list viewport owns the focus and page rules now.
+struct pickup_viewport : ui2::list::viewport {};
 
 /// Pure model of the pickup menu: rows, letters, selection, load prediction and
 /// the final list of items to pick up. It must not draw or read input.
