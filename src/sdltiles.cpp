@@ -3766,14 +3766,16 @@ static void CheckMessages()
             break;
         }
     }
-    // The platform shell is modal for the keyboard. `process_event()` normally
-    // consumes key events before they reach `last_input`, but input can also be
-    // populated by paths that do not pass through its return value (for example
-    // a legacy menu pumping keys while the overlay is on screen). Enforce the
-    // ownership rule at the delivery boundary: while the shell is visible, drop
-    // any keyboard event that still made it into `last_input`. Mouse events are
-    // left alone so the non-modal world panel keeps its click-through.
-    if( cata_imgui::is_open() && last_input.type == input_event_t::keyboard ) {
+    // The platform shell is modal for the keyboard only while a business panel
+    // is open. `process_event()` normally consumes key events before they reach
+    // `last_input`, but input can also be populated by paths that do not pass
+    // through its return value (for example a legacy menu pumping keys while
+    // the overlay is on screen). Enforce the ownership rule at the delivery
+    // boundary: drop keyboard events still in `last_input` only while the
+    // overlay owns the keyboard. A bare shell bar (all panels closed) must let
+    // movement keys through to the world; mouse events are left alone so the
+    // non-modal world panel keeps its click-through.
+    if( cata_imgui::want_capture_keyboard() && last_input.type == input_event_t::keyboard ) {
         last_input = input_event();
     }
     bool resized = false;

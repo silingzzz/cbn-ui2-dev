@@ -84,8 +84,11 @@ auto world_mouse_allowed( const world_mouse_route &route ) -> bool;
 /// remains fully modal. Set by ui2::world::set_open().
 void set_mouse_passthrough( bool enabled );
 
-/// True when ImGui holds keyboard focus. Query only: the game's own keyboard
-/// handling is deliberately not changed by this prototype.
+/// True when the overlay owns the keyboard for the current state: the shell is
+/// visible and at least one modal business panel is open. A bare shell bar is a
+/// passive HUD, so movement keys go back to the world. This is the single
+/// ownership predicate both the SDL event router and the input delivery
+/// boundary must consult.
 auto want_capture_keyboard() -> bool;
 
 /// Append one diagnostic line to the CBN_IMGUI_TRACE file. No-op when tracing

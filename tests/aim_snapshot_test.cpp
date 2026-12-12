@@ -2051,6 +2051,47 @@ TEST_CASE( "ui2 shell escape closes exactly one layer per press", "[aim][ui]" )
     ui2::shell::reset_session();
 }
 
+TEST_CASE( "overlay keyboard ownership follows the open panel", "[overlay_kb]" )
+{
+    // r16 regression: Esc closed the AIM panel but the shell bar stayed up. The
+    // old ownership rule keyed off overlay visibility alone, so arrow keys kept
+    // routing to overlay_capture and the character never moved even though the
+    // map was visible. Ownership must follow the modal panel, not the HUD.
+    const bool was_open = cata_imgui::is_open();
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    REQUIRE_FALSE( cata_imgui::is_open() );
+
+    // Bare shell bar: visible, no panel. Movement keys belong to the world.
+    cata_imgui::toggle();
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( ui2::shell::any_open() );
+    CHECK_FALSE( cata_imgui::want_capture_keyboard() );
+
+    // Opening a panel makes the same overlay modal for the keyboard.
+    ui2::shell::open( ui2::shell::panel::aim );
+    REQUIRE( ui2::aim::is_open() );
+    CHECK( cata_imgui::want_capture_keyboard() );
+
+    // One Esc closes the panel but leaves the shell bar resident. The keyboard
+    // must go back to the world on this exact transition.
+    REQUIRE( ui2::shell::handle_escape( false ) );
+    CHECK_FALSE( ui2::shell::any_open() );
+    CHECK( cata_imgui::is_open() );
+    CHECK_FALSE( cata_imgui::want_capture_keyboard() );
+
+    ui2::aim::reset_session();
+    ui2::shell::close_all();
+    ui2::shell::reset_session();
+    if( cata_imgui::is_open() != was_open ) {
+        cata_imgui::toggle();
+    }
+}
+
 TEST_CASE( "overlay wake click never becomes a world action", "[aim][ui][input]" )
 {
     // A focused AIM button activated with Space (or clicked) queues a deferred

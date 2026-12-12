@@ -816,11 +816,13 @@ auto process_event( const SDL_Event &event ) -> bool
                 trace_key( event, "aim_nav" );
                 return true;
             }
-            // The UI 2.0 overlay is modal: while it is open, the game must not
-            // act on keys that ImGui did not route to a text field. This also
-            // keeps Space/Enter from leaking to the paused game when a
-            // checkbox or button has focus.
-            const bool captured = g_open;
+            // While a business panel is open the UI 2.0 overlay is modal: the
+            // game must not act on keys that ImGui did not route to a text
+            // field. This also keeps Space/Enter from leaking to the paused game
+            // when a checkbox or button inside the panel has focus. A bare shell
+            // bar (every panel closed) does not own the keyboard: Esc there is
+            // the "return to map" state, so movement keys must reach the world.
+            const bool captured = want_capture_keyboard();
             key_owner_table[slot] = captured ? KEY_OWNER_IMGUI : KEY_OWNER_GAME;
             if( trace_on() && captured ) {
                 ++g_trace.key_ui;
@@ -1122,12 +1124,14 @@ void set_mouse_passthrough( bool enabled )
 
 auto want_capture_keyboard() -> bool
 {
-    // The shell is a modal layer while it is visible. ImGui reports
-    // WantCaptureKeyboard=false when only buttons exist (no text field or
-    // active widget), which let gameplay keys such as Space leak through and
-    // trigger actions behind the overlay. While open, the platform owns the
-    // keyboard; legacy popup scopes hide the overlay first.
-    return g_open && g_initialized;
+    // Ownership follows a modal business panel, not the bare shell bar. ImGui
+    // keeps WantCaptureKeyboard=true for as long as the shell window is
+    // visible, so keying this off g_open alone left every key routed to
+    // overlay_capture after Esc closed the last panel: the map was visible but
+    // arrow keys could not move. With every panel closed the shell bar is a
+    // passive HUD, so the keyboard goes back to the world. Legacy popup scopes
+    // hide the overlay first, so they never reach this predicate.
+    return g_open && ui2::shell::any_open();
 }
 
 void trace_note( const char *note )
