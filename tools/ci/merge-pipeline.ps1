@@ -562,7 +562,7 @@ if ($inventory.Unknown.Count -gt 0) {
         -Next ("confirm by hand (Task Manager or Get-CimInstance Win32_Process) that no cata_test-tiles/cataclysm-bn-tiles is running from {0}\out\build\...\Release, then rerun; this is not a confirmed file lock" -f $MainRepo) -LogPath $preLog
 }
 $occupying = @($inventory.Processes)
-$lockedPaths = Get-LockedBuildPaths -BuildRoot $BuildDir -TestPath $TestExe -Config $Config
+$lockedPaths = @(Get-LockedBuildPaths -BuildRoot $BuildDir -TestPath $TestExe -Config $Config)
 if ($occupying.Count -gt 0 -or $lockedPaths.Count -gt 0) {
     $processText = @($occupying | ForEach-Object { "  pid {0} {1} ({2})" -f $_.Id, $_.ProcessName, $_.ExecutablePath }) -join "`n"
     $lockText = @($lockedPaths | ForEach-Object { "  locked: {0}" -f $_ }) -join "`n"
