@@ -271,15 +271,13 @@ void draw_pane( int index, const slash_snapshot &snap )
         struct container_option {
             const ui2::gear::container_target *target = nullptr;
             std::optional<slash_container_ref> ref;
-            bool top_level = false;
         };
         std::vector<container_option> options;
         options.reserve( targets.size() );
         for( const ui2::gear::container_target &target : targets ) {
             if( target.ptr != nullptr ) {
                 options.push_back( { .target = &target,
-                                     .ref = slash_container_ref_of( you, *target.ptr ),
-                                     .top_level = target.key.nested.empty() } );
+                                     .ref = slash_container_ref_of( you, *target.ptr ) } );
             }
         }
         if( ImGui::BeginCombo( "##source_kind", kind_label.c_str() ) ) {
@@ -360,22 +358,37 @@ void draw_pane( int index, const slash_snapshot &snap )
 
         // One-click container picks: selecting the source and the container is
         // the first step of `put into container`, so it must cost one click.
-        if( std::ranges::any_of( options, &container_option::top_level ) ) {
+        // The row wraps instead of growing a second selector, and nested
+        // containers are included so every container keeps the same cost.
+        const bool any_container = std::ranges::any_of( options, []( const container_option &option ) {
+            return option.ref.has_value();
+        } );
+        if( any_container ) {
             ImGui::TextDisabled( "容器快捷：" );
+            const float available_width = ImGui::GetContentRegionAvail().x;
+            float used_width = 0.0f;
             int shown = 0;
             for( const container_option &option : options ) {
-                if( !option.top_level || !option.ref ) {
+                if( !option.ref ) {
                     continue;
                 }
-                ImGui::SameLine();
                 char label[320];
                 std::snprintf( label, sizeof( label ), "%s##quick_container%d",
                                option.target->path.c_str(), shown++ );
+                const float button_width = ImGui::CalcTextSize( option.target->path.c_str() ).x +
+                                           ImGui::GetStyle().FramePadding.x * 2.0f +
+                                           ImGui::GetStyle().ItemSpacing.x;
+                if( used_width > 0.0f && used_width + button_width > available_width ) {
+                    used_width = 0.0f;
+                } else {
+                    ImGui::SameLine();
+                }
                 if( ImGui::SmallButton( label ) ) {
                     pane.source.kind = slash_source_kind::container;
                     pane.source.container = *option.ref;
                     pane.checked.clear();
                 }
+                used_width += button_width;
             }
         }
 
