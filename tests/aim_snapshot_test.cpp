@@ -2971,6 +2971,32 @@ auto aim_row_index_of( const aim_snapshot &snap, const std::string &type_id ) ->
     return -1;
 }
 
+/// True when every byte belongs to a complete UTF-8 sequence. A cut through a
+/// multi-byte code point leaves a lone continuation byte or a truncated lead
+/// behind, which this returns false for.
+auto utf8_is_complete( const std::string &text ) -> bool
+{
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const auto lead = static_cast<unsigned char>( text[at] );
+        const std::size_t length = lead < 0x80          ? 1
+                                   : ( lead >> 5 ) == 0x6 ? 2
+                                   : ( lead >> 4 ) == 0xe ? 3
+                                   : ( lead >> 3 ) == 0x1e ? 4
+                                                           : 0;
+        if( length == 0 || at + length > text.size() ) {
+            return false;
+        }
+        for( std::size_t offset = 1; offset < length; ++offset ) {
+            if( ( static_cast<unsigned char>( text[at + offset] ) >> 6 ) != 0x2 ) {
+                return false;
+            }
+        }
+        at += length;
+    }
+    return true;
+}
+
 /// Throwaway ImGui context for tests that must run the real panel. There is no
 /// renderer backend here, so the font atlas is built by hand: NewFrame would
 /// otherwise dereference a null font. The context is destroyed and the caller's
@@ -3946,22 +3972,76 @@ TEST_CASE( "aim omitted-count suffix stays inside the 900 px status line",
         ui2::aim::draw();
         ImGui::EndFrame();
     }
-    // The final line must carry the omitted-count suffix, and the drawn line is
-    // the fitted one: the cut ends in the ellipsis and keeps only whole leading
-    // code points, so the visible text is shorter than the source line.
-    const std::string full = long_notice + "（另有 1 条已省略）";
+    // The final line must carry the omitted-count suffix. The suffix is
+    // information, so the fitter keeps it whole and truncates only the notice
+    // in front of it: the body still ends in the ellipsis, and the cut keeps
+    // only whole leading code points.
+    const std::string suffix = "（另有 1 条已省略）";
+    const std::string full = long_notice + suffix;
     REQUIRE( ui2::aim::status_text() == full );
     const std::string shown = ui2::aim::status_shown_text();
     const std::string ellipsis = "…";
     REQUIRE( !shown.empty() );
-    CHECK( shown.ends_with( ellipsis ) );
+    CHECK( shown.ends_with( suffix ) );
     CHECK( shown.size() < full.size() );
-    CHECK( full.starts_with( shown.substr( 0, shown.size() - ellipsis.size() ) ) );
+    const std::string body = shown.substr( 0, shown.size() - suffix.size() );
+    REQUIRE( body.ends_with( ellipsis ) );
+    const std::string kept = body.substr( 0, body.size() - ellipsis.size() );
+    CHECK( full.starts_with( kept ) );
 
     const ui2::aim::aim_status_geometry status = ui2::aim::status_geometry();
     REQUIRE( status.valid );
     CHECK( status.panel.x1 - status.panel.x0 == Approx( 900.0f ).margin( 1.0f ) );
     REQUIRE_FALSE( aim_rect_is_empty( status.text ) );
+    CHECK( status.text.x0 >= status.clip.x0 );
+    CHECK( status.text.x1 <= status.clip.x1 );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim status line cut falls on a UTF-8 code point boundary",
+           "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    // Only three-byte code points here, so a byte-wise cut would leave a lone
+    // continuation byte behind and the kept prefix would not be a multiple of
+    // three bytes. The line is far wider than the 900 px panel.
+    std::string long_notice;
+    for( int i = 0; i < 100; ++i ) {
+        long_notice += "物品";
+    }
+    ui2::aim::hold_status_for_test( long_notice, {} );
+
+    // The panel settles its 900 px width on the first frames, so fit against the
+    // same drawn frame the footer records its text from.
+    for( int frame = 0; frame < 3; ++frame ) {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    }
+
+    const std::string shown = ui2::aim::status_shown_text();
+    const std::string ellipsis = "…";
+    REQUIRE( !shown.empty() );
+    CHECK( shown.size() < long_notice.size() );
+    REQUIRE( shown.ends_with( ellipsis ) );
+    // No half character: every byte is part of a whole UTF-8 sequence and the
+    // kept body is a source prefix that ends between code points.
+    CHECK( utf8_is_complete( shown ) );
+    const std::string kept = shown.substr( 0, shown.size() - ellipsis.size() );
+    CHECK( long_notice.starts_with( kept ) );
+    CHECK( kept.size() % 3 == 0 );
+    CHECK( kept.size() >= 3 );
+
+    // The fitted line also stays inside the panel it is drawn in.
+    const ui2::aim::aim_status_geometry status = ui2::aim::status_geometry();
+    REQUIRE( status.valid );
+    CHECK( status.text.x1 - status.text.x0 <= status.panel.x1 - status.panel.x0 );
     CHECK( status.text.x0 >= status.clip.x0 );
     CHECK( status.text.x1 <= status.clip.x1 );
 
