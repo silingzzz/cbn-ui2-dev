@@ -10,6 +10,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -37,6 +38,7 @@
 #include "map/map.h"
 #include "messages.h"
 #include "output.h"
+#include "string_formatter.h"
 #include "translations.h"
 #include "units.h"
 
@@ -96,6 +98,23 @@ aim_status_hold g_status_hold;
 // Last direct hotkey a frame applied, refusal included. Test telemetry: a
 // regression can assert which action a key resolved to without running it.
 ui2::aim::aim_hotkey_event g_last_hotkey;
+// Last catalog key the panel dispatched, and whether one ever was. The F1
+// key-table regression drives every displayed key and compares this record, so
+// "the bar shows it" and "the panel handles it" are the same statement.
+ui2::aim::aim_key_id g_last_handled_key = ui2::aim::aim_key_id::dismiss;
+bool g_has_handled_key = false;
+// The F1 key table. `g_help_requested` opens the modal on the next frame;
+// `g_help_shown` is the modal's state in the last drawn frame, so the outside
+// F1 poll and the inside close path cannot both toggle it in one frame.
+bool g_help_requested = false;
+bool g_help_shown = false;
+// Key bar telemetry for the width judgement: the text as fitted and the three
+// rectangles it can be compared against.
+std::string g_keybar_shown;
+ui2::aim::aim_keybar_geometry g_keybar_geometry;
+// Scroll of the item list child in the last drawn frame. Opening the modal key
+// table must not move it, so a regression reads it before and after.
+float g_list_scroll_y = 0.0f;
 // Set by the test hook and consumed by the toolbar, which focuses the search
 // box before submitting it so a test types through the real InputText.
 bool g_focus_search_pending = false;
@@ -1409,34 +1428,70 @@ auto trace_avatar_position( const char *event ) -> void
     cata_imgui::trace_note( note );
 }
 
+/// One always-accepted navigation key. `listed` marks the primary arrow the key
+/// bar and the F1 table show; the numpad aliases still dispatch but are not
+/// separate displayed entries.
+struct aim_nav_key {
+    int sdl_key;
+    aim_nav_action action;
+    bool listed;
+};
+
+auto aim_nav_keys() -> const std::vector<aim_nav_key> &
+{
+    static const std::vector<aim_nav_key> keys = {
+        { SDLK_UP, aim_nav_action::up, true },
+        { SDLK_KP_8, aim_nav_action::up, false },
+        { SDLK_DOWN, aim_nav_action::down, true },
+        { SDLK_KP_2, aim_nav_action::down, false },
+        { SDLK_PAGEUP, aim_nav_action::page_up, true },
+        { SDLK_KP_9, aim_nav_action::page_up, false },
+        { SDLK_PAGEDOWN, aim_nav_action::page_down, true },
+        { SDLK_KP_3, aim_nav_action::page_down, false },
+        { SDLK_HOME, aim_nav_action::home, true },
+        { SDLK_END, aim_nav_action::end, true },
+    };
+    return keys;
+}
+
+auto key_id_for_nav( aim_nav_action action ) -> aim_key_id
+{
+    switch( action ) {
+        case aim_nav_action::up:
+            return aim_key_id::nav_up;
+        case aim_nav_action::down:
+            return aim_key_id::nav_down;
+        case aim_nav_action::page_up:
+            return aim_key_id::nav_page_up;
+        case aim_nav_action::page_down:
+            return aim_key_id::nav_page_down;
+        case aim_nav_action::home:
+            return aim_key_id::nav_home;
+        case aim_nav_action::end:
+            return aim_key_id::nav_end;
+        case aim_nav_action::none:
+            break;
+    }
+    return aim_key_id::nav_up;
+}
+
+/// Record a successful dispatch for the key-bar/key-table regression.
+void note_handled_key( aim_key_id id )
+{
+    g_last_handled_key = id;
+    g_has_handled_key = true;
+}
+
 } // namespace
 
 auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action
 {
-    // The numpad is bound to movement in keybindings.json. Accept the physical
-    // aliases directly so the panel works even before/without bindings being
-    // loaded; 9/3 are the numpad PageUp/PageDown equivalents used by the
-    // acceptance harness. 4/6 have no vertical meaning here, but they still go
-    // through the binding lookup below when a user rebinds UP/DOWN to them.
-    switch( sdl_key ) {
-        case SDLK_UP:
-        case SDLK_KP_8:
-            return aim_nav_action::up;
-        case SDLK_DOWN:
-        case SDLK_KP_2:
-            return aim_nav_action::down;
-        case SDLK_PAGEUP:
-        case SDLK_KP_9:
-            return aim_nav_action::page_up;
-        case SDLK_PAGEDOWN:
-        case SDLK_KP_3:
-            return aim_nav_action::page_down;
-        case SDLK_HOME:
-            return aim_nav_action::home;
-        case SDLK_END:
-            return aim_nav_action::end;
-        default:
-            break;
+    // One table drives both this resolver and the displayed navigation rows, so
+    // a key the bar advertises can never be a key the panel stopped accepting.
+    for( const aim_nav_key &key : aim_nav_keys() ) {
+        if( key.sdl_key == sdl_key ) {
+            return key.action;
+        }
     }
 
     const int input_key = sdl_key_to_input_key( sdl_key );
@@ -1519,6 +1574,8 @@ void set_open( bool open )
         g_nav_request = {};
         g_container_cursor = -1;
         g_container_picker_visible = false;
+        g_help_requested = false;
+        g_help_shown = false;
         g_hit_press = aim_hit_press{};
         g_mouse_clicks.clear();
     }
@@ -1543,21 +1600,27 @@ auto handle_key( int sdl_key, bool text_input ) -> bool
     switch( action ) {
         case aim_nav_action::down:
             ++g_nav_request.delta;
+            note_handled_key( key_id_for_nav( action ) );
             return true;
         case aim_nav_action::up:
             --g_nav_request.delta;
+            note_handled_key( key_id_for_nav( action ) );
             return true;
         case aim_nav_action::page_down:
             g_nav_request.delta += 10;
+            note_handled_key( key_id_for_nav( action ) );
             return true;
         case aim_nav_action::page_up:
             g_nav_request.delta -= 10;
+            note_handled_key( key_id_for_nav( action ) );
             return true;
         case aim_nav_action::home:
             g_nav_request.to_home = true;
+            note_handled_key( key_id_for_nav( action ) );
             return true;
         case aim_nav_action::end:
             g_nav_request.to_end = true;
+            note_handled_key( key_id_for_nav( action ) );
             return true;
         case aim_nav_action::none:
         default:
@@ -1737,6 +1800,13 @@ void reset_session()
     g_container_row_key.clear();
     g_container_cursor = -1;
     g_container_picker_visible = false;
+    g_help_requested = false;
+    g_help_shown = false;
+    g_last_handled_key = aim_key_id::dismiss;
+    g_has_handled_key = false;
+    g_keybar_shown.clear();
+    g_keybar_geometry = {};
+    g_list_scroll_y = 0.0f;
     g_scroll_to_selected = false;
     g_focus_pending = false;
     g_nav_request = {};
@@ -2143,6 +2213,252 @@ auto aim_row_hotkey_for_imgui_key( int imgui_key ) -> row_hotkey
         return row_hotkey::use;
     }
     return row_hotkey::none;
+}
+
+namespace
+{
+
+/// One row-letter entry from the catalog. The key comes from the same
+/// DEFAULTMODE resolution dispatch polls, so a rebind moves both.
+auto make_row_key( aim_key_id id, row_hotkey hotkey, const std::string &action,
+                   const std::string &bar_action ) -> aim_key_entry
+{
+    const int key = aim_row_hotkey_key( hotkey );
+    std::string label = row_hotkey_label( key );
+    if( label.empty() ) {
+        label = "?";
+    }
+    return {
+        .id = id,
+        .group = aim_key_group::row_action,
+        .label = std::move( label ),
+        .action = action,
+        .bar_action = bar_action,
+        .imgui_key = key,
+        .hotkey = hotkey,
+    };
+}
+
+auto make_nav_key( aim_nav_action action, const std::string &label,
+                   const std::string &desc, const std::string &bar_action ) -> aim_key_entry
+{
+    int sdl_key = 0;
+    for( const aim_nav_key &key : aim_nav_keys() ) {
+        if( key.listed && key.action == action ) {
+            sdl_key = key.sdl_key;
+            break;
+        }
+    }
+    return {
+        .id = key_id_for_nav( action ),
+        .group = aim_key_group::nav,
+        .label = label,
+        .action = desc,
+        .bar_action = bar_action,
+        .sdl_key = sdl_key,
+        .nav = action,
+    };
+}
+
+} // namespace
+
+auto aim_key_catalog() -> std::vector<aim_key_entry>
+{
+    std::vector<aim_key_entry> keys;
+    keys.reserve( 20 );
+    keys.push_back( make_nav_key( aim_nav_action::up, "↑", _( "上一行" ), _( "上移" ) ) );
+    keys.push_back( make_nav_key( aim_nav_action::down, "↓", _( "下一行" ), _( "下移" ) ) );
+    keys.push_back( make_nav_key( aim_nav_action::page_up, "PgUp", _( "上翻一页（10 行）" ),
+                                  _( "翻页" ) ) );
+    keys.push_back( make_nav_key( aim_nav_action::page_down, "PgDn", _( "下翻一页（10 行）" ),
+                                  _( "翻页" ) ) );
+    keys.push_back( make_nav_key( aim_nav_action::home, "Home", _( "跳到首行" ), _( "首行" ) ) );
+    keys.push_back( make_nav_key( aim_nav_action::end, "End", _( "跳到末行" ), _( "末行" ) ) );
+
+    keys.push_back( make_row_key( aim_key_id::row_wear, row_hotkey::wear, _( "穿上选中行" ),
+                                  _( "穿" ) ) );
+    keys.push_back( make_row_key( aim_key_id::row_takeoff, row_hotkey::takeoff, _( "脱下选中行" ),
+                                  _( "脱" ) ) );
+    keys.push_back( make_row_key( aim_key_id::row_container, row_hotkey::container,
+                                  _( "放入容器" ), _( "放入容器" ) ) );
+    keys.push_back( make_row_key( aim_key_id::row_drop, row_hotkey::drop, _( "丢下到脚下" ),
+                                  _( "丢下" ) ) );
+    keys.push_back( make_row_key( aim_key_id::row_eat, row_hotkey::eat, _( "吃 / 喝" ),
+                                  _( "吃/喝" ) ) );
+    keys.push_back( make_row_key( aim_key_id::row_use, row_hotkey::use, _( "使用选中行" ),
+                                  _( "使用" ) ) );
+    keys.push_back( aim_key_entry{
+        .id = aim_key_id::row_letter,
+        .group = aim_key_group::row_action,
+        .label = _( "字母" ),
+        .action = _( "对当前行执行对应动作" ),
+        .bar_action = _( "对该行" ),
+    } );
+
+    keys.push_back( aim_key_entry{
+        .id = aim_key_id::batch_select_all,
+        .group = aim_key_group::batch,
+        .label = "Ctrl+A",
+        .action = _( "全选当前筛选" ),
+        .bar_action = _( "全选" ),
+        .imgui_key = ImGuiKey_A,
+        .ctrl = true,
+    } );
+    keys.push_back( aim_key_entry{
+        .id = aim_key_id::batch_move,
+        .group = aim_key_group::batch,
+        .label = "Ctrl+Enter",
+        .action = _( "移动勾选的行" ),
+        .bar_action = _( "移动 %d 件" ),
+        .imgui_key = ImGuiKey_Enter,
+        .ctrl = true,
+    } );
+
+    keys.push_back( aim_key_entry{
+        .id = aim_key_id::help_keys,
+        .group = aim_key_group::search_panel,
+        .label = "F1",
+        .action = _( "打开 / 关闭键位表" ),
+        .bar_action = _( "键位表" ),
+        .imgui_key = ImGuiKey_F1,
+    } );
+    keys.push_back( aim_key_entry{
+        .id = aim_key_id::dismiss,
+        .group = aim_key_group::search_panel,
+        .label = "Esc",
+        .action = _( "退出输入 / 关闭键位表" ),
+        .bar_action = _( "退出输入" ),
+        .imgui_key = ImGuiKey_Escape,
+    } );
+    return keys;
+}
+
+auto aim_key_by_id( aim_key_id id ) -> aim_key_entry
+{
+    for( const aim_key_entry &entry : aim_key_catalog() ) {
+        if( entry.id == id ) {
+            return entry;
+        }
+    }
+    return {};
+}
+
+auto aim_key_handles( aim_key_id id, const aim_keybar_context &context ) -> bool
+{
+    if( context.popup_open ) {
+        return id == aim_key_id::help_keys || id == aim_key_id::dismiss;
+    }
+    switch( id ) {
+        case aim_key_id::nav_up:
+        case aim_key_id::nav_down:
+        case aim_key_id::nav_page_up:
+        case aim_key_id::nav_page_down:
+        case aim_key_id::nav_home:
+        case aim_key_id::nav_end:
+            // The event layer refuses navigation while a text field owns the
+            // key. With a row selected the bar shows that row's actions (the
+            // documented selected-row line) instead of mixing both groups.
+            return !context.search_focused && !context.row_selected;
+        case aim_key_id::row_wear:
+        case aim_key_id::row_takeoff:
+        case aim_key_id::row_container:
+        case aim_key_id::row_drop:
+        case aim_key_id::row_eat:
+        case aim_key_id::row_use:
+        case aim_key_id::row_letter:
+            // Same guard draw() applies through aim_hotkey_allowed().
+            return context.row_selected && !context.search_focused;
+        case aim_key_id::batch_select_all:
+        case aim_key_id::batch_move:
+            return context.checked > 0 && !context.search_focused;
+        case aim_key_id::help_keys:
+            return true;
+        case aim_key_id::dismiss:
+            return context.search_focused;
+    }
+    return false;
+}
+
+auto aim_keybar_entries( const aim_keybar_context &context ) -> std::vector<aim_key_entry>
+{
+    // Group order is fixed (navigation, row actions, batch, search/panel). A
+    // context change only adds or removes entries inside its group, so the line
+    // never re-shuffles under the player's eyes.
+    std::vector<aim_key_entry> shown;
+    const aim_key_group order[] = { aim_key_group::nav, aim_key_group::row_action,
+                                    aim_key_group::batch, aim_key_group::search_panel };
+    for( const aim_key_group group : order ) {
+        for( const aim_key_entry &entry : aim_key_catalog() ) {
+            if( entry.group == group && aim_key_handles( entry.id, context ) ) {
+                shown.push_back( entry );
+            }
+        }
+    }
+    return shown;
+}
+
+auto aim_keybar_text( const aim_keybar_context &context ) -> std::string
+{
+    std::string text;
+    if( context.search_focused ) {
+        text = _( "输入筛选（字母只进搜索框）" );
+    }
+    for( const aim_key_entry &entry : aim_keybar_entries( context ) ) {
+        std::string action = entry.bar_action;
+        if( action.find( '%' ) != std::string::npos ) {
+            action = string_format( action, context.checked );
+        }
+        if( !text.empty() ) {
+            text += " · ";
+        }
+        text += entry.label + " " + action;
+    }
+    return text;
+}
+
+auto aim_keybar_context_now( const aim_snapshot &snap ) -> aim_keybar_context
+{
+    // Liveness follows the panel's own state: a selected row, the checked
+    // count, and the search box actually wanting text input this frame.
+    const bool has_context = ImGui::GetCurrentContext() != nullptr;
+    return {
+        .row_selected = g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ),
+        .checked = static_cast<int>( g_checked_anchors.size() ),
+        .search_focused = has_context && ImGui::GetIO().WantTextInput,
+        // A modal prompt or the container picker owns the keys this frame, so
+        // the bar does not advertise row actions that cannot run behind it.
+        .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible,
+    };
+}
+
+auto aim_keybar_shown_text() -> std::string
+{
+    return g_keybar_shown;
+}
+
+auto keybar_geometry() -> aim_keybar_geometry
+{
+    return g_keybar_geometry;
+}
+
+auto aim_list_scroll_y() -> float
+{
+    return g_list_scroll_y;
+}
+
+auto aim_keys_help_open() -> bool
+{
+    return g_help_shown;
+}
+
+auto last_handled_key() -> aim_key_id
+{
+    return g_last_handled_key;
+}
+
+auto has_last_handled_key() -> bool
+{
+    return g_has_handled_key;
 }
 
 auto aim_hotkey_allowed( const aim_hotkey_context &context ) -> bool
@@ -2829,8 +3145,8 @@ void draw()
     // line + their spacing). The hint line is reserved even when nothing is
     // selected so the list height never jumps when a row is picked.
     const auto &footer_style = ImGui::GetStyle();
-    const float footer_height = ImGui::GetTextLineHeight() * 2.0f +
-                                footer_style.ItemSpacing.y * 4.0f + 1.0f;
+    const float footer_height = ImGui::GetTextLineHeight() * 3.0f +
+                                footer_style.ItemSpacing.y * 5.0f + 1.0f;
     const float content_height = -footer_height;
     // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
     // and reach the rows instead of stopping at the child window boundary.
@@ -3320,6 +3636,7 @@ void draw()
             const ImVec2 child_size = ImGui::GetWindowSize();
             const ImVec2 child_max( child_min.x + child_size.x, child_min.y + child_size.y );
             const float scroll_y = ImGui::GetScrollY();
+            g_list_scroll_y = scroll_y;
             std::string signature;
             char chunk[192];
             std::snprintf( chunk, sizeof( chunk ), "rows=%zu scroll=%.1f view=%.1f sel=%d",
@@ -3425,6 +3742,7 @@ void draw()
     // then runs on the ring's index.
     if( row_nav_use_fired && focused_row_index >= 0 ) {
         apply_row_hotkey_at( snap, focused_row_index, row_hotkey::use );
+        note_handled_key( aim_key_id::row_use );
     }
 
     ImGui::SameLine();
@@ -3771,12 +4089,87 @@ void draw()
         g_drop_confirm_shown = drop_confirm_open;
     }
 
+    // F1 key table. The modal renders the same catalog the dispatch reads, so a
+    // key listed here cannot be a key the panel stopped handling. Escape and F1
+    // both close it; neither touches the selection, the checks or the scroll.
+    const aim_key_entry help_key = aim_key_by_id( aim_key_id::help_keys );
+    const aim_key_entry dismiss_key = aim_key_by_id( aim_key_id::dismiss );
+    bool help_opened_now = false;
+    if( !g_help_shown && help_key.imgui_key != 0 &&
+        ImGui::IsKeyPressed( static_cast<ImGuiKey>( help_key.imgui_key ), false ) ) {
+        g_help_requested = true;
+        note_handled_key( aim_key_id::help_keys );
+    }
+    if( g_help_requested ) {
+        ImGui::OpenPopup( "键位表##aim" );
+        g_help_requested = false;
+        help_opened_now = true;
+    }
+    ImGui::SetNextWindowSize( ImVec2( 560.0f, 560.0f ), ImGuiCond_Appearing );
+    if( ImGui::BeginPopupModal( "键位表##aim", nullptr, ImGuiWindowFlags_NoSavedSettings ) ) {
+        ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开面板" ) );
+        const std::pair<aim_key_group, const char *> groups[] = {
+            { aim_key_group::nav, _( "导航" ) },
+            { aim_key_group::row_action, _( "行动作" ) },
+            { aim_key_group::batch, _( "批量" ) },
+            { aim_key_group::search_panel, _( "搜索与面板" ) },
+        };
+        for( const auto &[group, title] : groups ) {
+            ImGui::Spacing();
+            ImGui::SeparatorText( title );
+            for( const aim_key_entry &entry : aim_key_catalog() ) {
+                if( entry.group != group ) {
+                    continue;
+                }
+                ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+            }
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextDisabled( "%s", _( "关闭后选中行、勾选与滚动位置保持不变。" ) );
+        bool close_help = false;
+        if( !help_opened_now && dismiss_key.imgui_key != 0 &&
+            ImGui::IsKeyPressed( static_cast<ImGuiKey>( dismiss_key.imgui_key ), false ) ) {
+            close_help = true;
+            note_handled_key( aim_key_id::dismiss );
+        }
+        if( !help_opened_now && help_key.imgui_key != 0 &&
+            ImGui::IsKeyPressed( static_cast<ImGuiKey>( help_key.imgui_key ), false ) ) {
+            close_help = true;
+            note_handled_key( aim_key_id::help_keys );
+        }
+        if( close_help ) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    g_help_shown = ImGui::IsPopupOpen( "键位表##aim" );
+
     ImGui::Separator();
-    // The selection's direct keys sit above the message line: a refusal can then
-    // name the reason while the row still shows the keys that do work.
-    const std::string hint = hotkey_hint( snap );
-    if( !hint.empty() ) {
-        ImGui::TextDisabled( "%s", hint.c_str() );
+    // The persistent key bar: the keys that really work in the current context.
+    // It is fitted to the panel width; a 1280 px screen still shows the whole
+    // line, and the F1 table carries the full descriptions when it does not.
+    const std::string keybar = aim_keybar_text( aim_keybar_context_now( snap ) );
+    const std::string keybar_shown =
+        ellipsize_to_width( keybar, ImGui::GetContentRegionAvail().x, std::string{} );
+    g_keybar_shown = keybar_shown;
+    ImGui::TextDisabled( "%s", keybar_shown.c_str() );
+    {
+        const ImVec2 text_min = ImGui::GetItemRectMin();
+        const ImVec2 text_max = ImGui::GetItemRectMax();
+        const ImVec2 panel_min = ImGui::GetWindowPos();
+        const ImVec2 panel_size = ImGui::GetWindowSize();
+        const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
+        const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
+        g_keybar_geometry = {
+            .valid = true,
+            .panel = { .x0 = panel_min.x, .y0 = panel_min.y,
+                       .x1 = panel_min.x + panel_size.x, .y1 = panel_min.y + panel_size.y },
+            .clip = { .x0 = clip_min.x, .y0 = clip_min.y,
+                      .x1 = clip_max.x, .y1 = clip_max.y },
+            .text = { .x0 = text_min.x, .y0 = text_min.y,
+                      .x1 = text_max.x, .y1 = text_max.y },
+        };
     }
     // One clipped line inside the fixed footer band: truncate it to the panel
     // width at a code-point boundary so a long notice and its omitted-count
@@ -3830,16 +4223,25 @@ void draw()
     ImGui::TextDisabled( "｜%s", carried_note );
 
     // Ctrl shortcuts keep their text-input guard: they are panel commands, not
-    // row actions, and must not fire while the search box is being edited.
+    // row actions, and must not fire while the search box is being edited. The
+    // chord keys come from the catalog so the bar and the dispatch agree.
+    const aim_key_entry select_all_key = aim_key_by_id( aim_key_id::batch_select_all );
+    const aim_key_entry move_key = aim_key_by_id( aim_key_id::batch_move );
     if( !ImGui::GetIO().WantTextInput &&
         ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows ) &&
         !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
-        if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_A ) ) {
+        if( select_all_key.imgui_key != 0 &&
+            ImGui::IsKeyChordPressed( ImGuiMod_Ctrl |
+                                      static_cast<ImGuiKey>( select_all_key.imgui_key ) ) ) {
             select_all_visible();
             g_status = "已全选当前筛选中的背包行";
+            note_handled_key( aim_key_id::batch_select_all );
         }
-        if( ImGui::IsKeyChordPressed( ImGuiMod_Ctrl | ImGuiKey_Enter ) && !g_move_pending ) {
+        if( move_key.imgui_key != 0 && !g_move_pending &&
+            ImGui::IsKeyChordPressed( ImGuiMod_Ctrl |
+                                      static_cast<ImGuiKey>( move_key.imgui_key ) ) ) {
             commit_current();
+            note_handled_key( aim_key_id::batch_move );
         }
     }
 
@@ -3868,12 +4270,18 @@ void draw()
     if( aim_hotkey_allowed( hotkey_context ) ) {
         bool letter_fired = false;
         if( has_focused_row ) {
-            for( const row_hotkey hotkey : { row_hotkey::eat, row_hotkey::wear,
-                                             row_hotkey::takeoff, row_hotkey::drop,
-                                             row_hotkey::container } ) {
+            // Walk the catalog's row keys, not a second hand-written list. A
+            // rebind therefore moves the bar, the table and the dispatch at once.
+            for( const aim_key_entry &entry : aim_key_catalog() ) {
+                if( entry.group != aim_key_group::row_action ||
+                    entry.hotkey == row_hotkey::none ||
+                    entry.hotkey == row_hotkey::use || entry.imgui_key == 0 ) {
+                    continue;
+                }
                 if( ImGui::IsKeyPressed(
-                        static_cast<ImGuiKey>( aim_row_hotkey_key( hotkey ) ), false ) ) {
-                    apply_row_hotkey_at( snap, focused_row_index, hotkey );
+                        static_cast<ImGuiKey>( entry.imgui_key ), false ) ) {
+                    apply_row_hotkey_at( snap, focused_row_index, entry.hotkey );
+                    note_handled_key( entry.id );
                     letter_fired = true;
                     break;
                 }
@@ -3882,11 +4290,14 @@ void draw()
         // Enter keeps its selected-row fallback only when the ring is not on a
         // row; with a focused row the activation above (or the strip button /
         // checkbox itself) already owns the key.
+        const aim_key_entry use_key = aim_key_by_id( aim_key_id::row_use );
         if( !letter_fired && !has_focused_row && row_key_allowed && !row_nav_use_fired &&
             g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) &&
-            ( ImGui::IsKeyPressed( ImGuiKey_Enter ) ||
+            use_key.imgui_key != 0 &&
+            ( ImGui::IsKeyPressed( static_cast<ImGuiKey>( use_key.imgui_key ) ) ||
               ImGui::IsKeyPressed( ImGuiKey_KeypadEnter ) ) ) {
             apply_row_hotkey( row_hotkey::use );
+            note_handled_key( aim_key_id::row_use );
         }
     }
 

@@ -287,6 +287,115 @@ enum class aim_nav_action : int {
 /// UP/DOWN/PAGE_UP/PAGE_DOWN bindings, so a rebind keeps working.
 auto aim_nav_action_for_key( int sdl_key ) -> aim_nav_action;
 
+/// Group a key is listed under in the persistent key bar and the F1 table.
+enum class aim_key_group : std::uint8_t {
+    nav,
+    row_action,
+    batch,
+    search_panel,
+};
+
+/// One key the panel really handles. It is the single record the key bar, the
+/// F1 table, the draw-time dispatch and the tests all read, so a displayed key
+/// cannot drift from a handled one.
+enum class aim_key_id : std::uint8_t {
+    nav_up,
+    nav_down,
+    nav_page_up,
+    nav_page_down,
+    nav_home,
+    nav_end,
+    row_wear,
+    row_takeoff,
+    row_container,
+    row_drop,
+    row_eat,
+    row_use,
+    row_letter,
+    batch_select_all,
+    batch_move,
+    help_keys,
+    dismiss,
+};
+
+/// One catalog entry. `imgui_key` is set for draw-level keys, `sdl_key` for the
+/// event-layer navigation keys; `ctrl` marks a Ctrl chord. `bar_action` is the
+/// short bar text and may contain one %d for the checked count, `action` is the
+/// longer F1-table description.
+struct aim_key_entry {
+    aim_key_id id = aim_key_id::dismiss;
+    aim_key_group group = aim_key_group::search_panel;
+    std::string label;
+    std::string action;
+    std::string bar_action;
+    int imgui_key = 0;
+    int sdl_key = 0;
+    row_hotkey hotkey = row_hotkey::none;
+    aim_nav_action nav = aim_nav_action::none;
+    bool ctrl = false;
+};
+
+/// The panel's complete key catalog. Row letters resolve through the player's
+/// DEFAULTMODE bindings exactly like dispatch, so a rebind reaches the bar and
+/// the table too.
+auto aim_key_catalog() -> std::vector<aim_key_entry>;
+
+/// Look one catalog entry up by id. Returns a default entry (empty label) when
+/// the id is unknown, so callers never need a second constant.
+auto aim_key_by_id( aim_key_id id ) -> aim_key_entry;
+
+/// What the persistent key bar shows this frame. Named fields: a swapped bool
+/// would silently advertise an action key while the search box owns the letters.
+struct aim_keybar_context {
+    bool row_selected = false;
+    int checked = 0;
+    bool search_focused = false;
+    bool popup_open = false;
+};
+
+/// The keys the bar lists for `context`, in display order. This is also the
+/// definition of "handled right now": every entry must be dispatched by the
+/// panel in the same context, which `aim_key_handles` states for tests.
+auto aim_keybar_entries( const aim_keybar_context &context ) -> std::vector<aim_key_entry>;
+
+/// Whether the panel dispatches `id` in `context`. The bar filter and the
+/// dispatch guards both call this one predicate.
+auto aim_key_handles( aim_key_id id, const aim_keybar_context &context ) -> bool;
+
+/// Rendered key bar text for `context`, e.g.
+/// "W 穿 · T 脱 · C 放入容器 · D 丢下 · E 吃/喝 · Enter 使用 · 字母 对该行".
+auto aim_keybar_text( const aim_keybar_context &context ) -> std::string;
+
+/// The live context of the last/current drawn frame.
+auto aim_keybar_context_now( const aim_snapshot &snap ) -> aim_keybar_context;
+
+/// The bar text exactly as the last drawn frame rendered it, after fitting it
+/// to the panel width. Test telemetry for the 1280 px width judgement.
+auto aim_keybar_shown_text() -> std::string;
+
+/// Screen-space rectangles recorded by the last drawn frame for the key bar.
+struct aim_keybar_geometry {
+    bool valid = false;
+    aim_rect panel;
+    aim_rect clip;
+    aim_rect text;
+};
+auto keybar_geometry() -> aim_keybar_geometry;
+
+/// Y scroll of the item list child in the last drawn frame. The F1 overlay is
+/// modal, so opening and closing it must not move this (nor the selection or
+/// the checked batch).
+auto aim_list_scroll_y() -> float;
+
+/// Whether the F1 key table was open in the last drawn frame.
+auto aim_keys_help_open() -> bool;
+
+/// Last key the panel actually dispatched, for the "bar text vs handled keys"
+/// regression. `dismiss` is a real key, so an explicit has_last_handled_key()
+/// tells "nothing dispatched yet" apart from "Esc was dispatched".
+auto last_handled_key() -> aim_key_id;
+auto has_last_handled_key() -> bool;
+
 /// Queue one navigation key for the AIM list. Up/Down/PageUp/PageDown/Home/End
 /// and their numpad equivalents are consumed so they can never reach the paused
 /// game as movement. Returns false (and queues nothing) when the panel is
