@@ -1,5 +1,7 @@
 #include "pickup.h"
 
+#include "pickup_menu.h"
+
 #include "activity_actor.h"
 #include "activity_actor_definitions.h"
 #include "auto_pickup.h"
@@ -77,17 +79,8 @@ static std::optional<tripoint_abs_omt> get_note_pos_from_item( const item &it );
 static void maybe_remove_favorite_drop_note( const tripoint_abs_omt &note_pos,
         const std::string &item_name );
 
-struct pickup_count {
-    bool pick = false;
-    // nullopt if the whole stack is being picked up, nonzero otherwise.
-    std::optional<int> count;
-    std::optional<size_t> parent;
-    std::vector<size_t> children;
-    bool all_children_picked = false;
-};
-
 static bool select_autopickup_items( const std::vector<std::list<item_stack::iterator>> &here,
-                                     std::vector<pickup_count> &getitem )
+                                     pickup::pickup_menu_model &menu )
 {
     bool found_something = false;
 
@@ -134,7 +127,7 @@ static bool select_autopickup_items( const std::vector<std::list<item_stack::ite
             }
 
             if( do_pickup ) {
-                getitem[i].pick = true;
+                menu.set_picked( i, true );
                 found_something = true;
             }
         }
@@ -494,28 +487,6 @@ bool do_pickup( std::vector<pick_drop_selection> &targets, bool autopickup )
     return !problem;
 }
 
-static std::vector<std::optional<size_t>> calculate_parents(
-        const std::vector<std::list<item_stack::iterator>> &stacked_here )
-{
-    std::vector<std::optional<size_t>> parents( stacked_here.size() );
-    if( !stacked_here.empty() ) {
-        size_t last_parent_index = 0;
-        item_drop_token last_parent_token = *( *stacked_here.front().front() )->drop_token;
-        for( size_t i = 1; i < stacked_here.size(); i++ ) {
-            auto item_iter = *stacked_here[i].front();
-            const item_drop_token &this_token = *item_iter->drop_token;
-            if( this_token.is_child_of( last_parent_token ) ) {
-                parents[i] = last_parent_index;
-            } else {
-                last_parent_token = this_token;
-                last_parent_index = i;
-            }
-        }
-    }
-
-    return parents;
-}
-
 struct parent_child_check_t {
     bool parent_exists = false;
     bool child_exists = false;
@@ -635,7 +606,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
     }
 
     // Not many items, just grab them
-    if( static_cast<int>( here.size() ) <= min && min != -1 ) {
+    if( pickup::within_min_quick_path( here.size(), min ) ) {
         g->u.assign_activity( std::make_unique<player_activity>( std::make_unique<pickup_activity_actor>(
         std::vector<pickup::pick_drop_selection> { { *here.front(), std::nullopt, {} } },
         starting_pos ) ) );
@@ -646,26 +617,24 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
     // To avoid having to rewrite things.
     // TODO: Remove flattening
     const auto stacked_here = pickup::flatten( stacked_here_new );
-    auto getitem = std::vector<pickup_count>( stacked_here.size() );
-    const auto parents = pickup::calculate_parents( stacked_here );
-    for( size_t i = 0; i < getitem.size(); i++ ) {
-        getitem[i].parent = parents[i];
-        if( parents[i] ) {
-            getitem[*parents[i]].children.push_back( i );
-        }
-    }
+    const std::string all_pickup_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:;";
+    pickup::pickup_menu_model menu( stacked_here, pickup::pickup_hotkeys( all_pickup_chars ),
+                                    starting_pos ? pickup::pickup_source::ground :
+                                    pickup::pickup_source::cargo );
 
     if( min == -1 ) { //Auto Pickup, select matching items
-        if( !select_autopickup_items( stacked_here, getitem ) ) {
+        if( !select_autopickup_items( stacked_here, menu ) ) {
             // If we didn't find anything, bail out now.
             return;
         }
     } else {
         g->temp_exit_fullscreen();
 
-        int start = 0;
-        int selected = 0;
-        int maxitems = 0;
+        pickup::pickup_viewport viewport;
+        // The rest of this function keeps using these names; the state lives in the viewport model.
+        int &start = viewport.start;
+        int &selected = viewport.selected;
+        int &maxitems = viewport.maxitems;
         int pickupH = 0;
         int pickupW = 44;
         int pickupX = 0;
@@ -684,7 +653,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
             const int minmaxitems = 9;
             maxitems = clamp<int>( stacked_here.size(), minmaxitems, maxmaxitems );
 
-            start = selected - selected % maxitems;
+            viewport.clamp_to_selection();
 
             pickupH = maxitems + pickupBorderRows;
 
@@ -716,8 +685,6 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
             ui.position( point( pickupX, 0 ), point( pickupW, TERMY ) );
         } );
         ui.mark_resize();
-
-        std::optional<int> itemcount;
 
         std::string action;
         int raw_input_char = ' ';
@@ -756,8 +723,6 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
         units::mass weight_predict = 0_gram;
         units::volume volume_predict = 0_ml;
 
-        const std::string all_pickup_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:;";
-
         ui.on_redraw( [&]( const ui_adaptor & ) {
             const item &selected_item = **stacked_here[matches[selected]].front();
 
@@ -785,7 +750,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
             wprintw( w_item_info, " >" );
             wnoutrefresh( w_item_info );
 
-            const std::string pickup_chars = ctxt.get_available_single_char_hotkeys( all_pickup_chars );
+            menu.set_hotkeys( ctxt.get_available_single_char_hotkeys( all_pickup_chars ) );
 
             werase( w_pickup );
             for( int cur_it = start; cur_it < start + maxitems; cur_it++ ) {
@@ -797,22 +762,18 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
                         icolor = hilite( c_white );
                     }
 
-                    if( cur_it < static_cast<int>( pickup_chars.size() ) ) {
-                        mvwputch( w_pickup, point( 0, 1 + ( cur_it % maxitems ) ), icolor,
-                                  static_cast<char>( pickup_chars[cur_it] ) );
-                    } else if( cur_it < static_cast<int>( pickup_chars.size() ) + static_cast<int>
-                               ( pickup_chars.size() ) *
-                               static_cast<int>( pickup_chars.size() ) ) {
-                        int p = cur_it - pickup_chars.size();
-                        int p1 = p / pickup_chars.size();
-                        int p2 = p % pickup_chars.size();
-                        mvwprintz( w_pickup, point( 0, 1 + ( cur_it % maxitems ) ), icolor, "`%c%c",
-                                   static_cast<char>( pickup_chars[p1] ), static_cast<char>( pickup_chars[p2] ) );
+                    const std::string letter = menu.hotkeys().label( static_cast<size_t>( cur_it ) );
+                    if( letter.size() == 1 && letter != " " ) {
+                        mvwputch( w_pickup, point( 0, 1 + ( cur_it % maxitems ) ), icolor, letter[0] );
+                    } else if( letter.size() > 1 ) {
+                        mvwprintz( w_pickup, point( 0, 1 + ( cur_it % maxitems ) ), icolor, "%s",
+                                   letter.c_str() );
                     } else {
                         mvwputch( w_pickup, point( 0, 1 + ( cur_it % maxitems ) ), icolor, ' ' );
                     }
-                    if( getitem[true_it].parent ) {
-                        const pickup_count &parent = getitem[*getitem[true_it].parent];
+                    const pickup::pickup_row &row = menu.row( static_cast<size_t>( true_it ) );
+                    if( row.parent ) {
+                        const pickup::pickup_row &parent = menu.row( *row.parent );
                         nc_color color = parent.pick ?
                                          ( parent.all_children_picked ? c_light_blue : c_yellow ) :
                                          c_dark_gray;
@@ -821,8 +782,8 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
                     } else {
                         wprintw( w_pickup, " " );
                     }
-                    if( getitem[true_it].pick ) {
-                        if( getitem[true_it].count ) {
+                    if( row.pick ) {
+                        if( row.count ) {
                             wprintz( w_pickup, c_light_blue, "# " );
                         } else {
                             wprintz( w_pickup, c_light_blue, "+ " );
@@ -830,44 +791,9 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
                     } else {
                         wprintw( w_pickup, "- " );
                     }
-                    std::string item_name;
-                    if( ( *stacked_here[true_it].front() )->is_money() ) {
-                        //Count charges
-                        // TODO: transition to the item_location system used for the inventory
-                        unsigned int charges_total = 0;
-                        for( const item_stack::iterator &it : stacked_here[true_it] ) {
-                            charges_total += ( *it )->charges;
-                        }
-                        //Picking up none or all the cards in a stack
-                        if( !getitem[true_it].pick || !getitem[true_it].count ) {
-                            item_name = ( *stacked_here[true_it].front() )->display_money( stacked_here[true_it].size(),
-                                        charges_total );
-                        } else {
-                            unsigned int charges = 0;
-                            int item_count = getitem[true_it].count ? *getitem[true_it].count : 0;
-                            int c = item_count;
-                            for( std::list<item_stack::iterator>::const_iterator it = stacked_here[true_it].begin();
-                                 it != stacked_here[true_it].end() && c > 0; ++it, --c ) {
-                                charges += ( **it )->charges;
-                            }
-
-                            item_name = ( *stacked_here[true_it].front() )->display_money( item_count, charges_total, charges );
-                        }
-                    } else {
-                        item_name = this_item.display_name( stacked_here[true_it].size() );
-                    }
-                    if( stacked_here[true_it].size() > 1 ) {
-                        item_name = string_format( "%d %s", stacked_here[true_it].size(), item_name );
-                    }
-                    if( get_option<bool>( "ITEM_SYMBOLS" ) ) {
-                        item_name = string_format( "%s %s", this_item.symbol().c_str(),
-                                                   item_name );
-                    }
-
-                    // if the item does not belong to your fraction then add the stolen symbol
-                    if( !this_item.is_owned_by( g->u, true ) ) {
-                        item_name = string_format( "<color_light_red>!</color> %s", item_name );
-                    }
+                    const std::string item_name = menu.row_name( g->u,
+                                                   static_cast<size_t>( true_it ),
+                                                   get_option<bool>( "ITEM_SYMBOLS" ) );
 
                     trim_and_print( w_pickup, point( 6, 1 + ( cur_it % maxitems ) ), pickupW - 4, icolor,
                                     item_name );
@@ -913,23 +839,12 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
         // Now print the two lists; those on the ground and about to be added to inv
         // Continue until we hit return or space
         do {
-            const std::string pickup_chars = ctxt.get_available_single_char_hotkeys( all_pickup_chars );
+            menu.set_hotkeys( ctxt.get_available_single_char_hotkeys( all_pickup_chars ) );
             int idx = -1;
 
             if( action == "ANY_INPUT" &&
                 raw_input_char >= '0' && raw_input_char <= '9' ) {
-                int raw_input_char_value = static_cast<char>( raw_input_char ) - '0';
-                if( !itemcount ) {
-                    itemcount.emplace( 0 );
-                }
-                *itemcount *= 10;
-                *itemcount += raw_input_char_value;
-                if( *itemcount < 0 ) {
-                    *itemcount = 0;
-                }
-                if( *itemcount == 0 ) {
-                    itemcount.reset();
-                }
+                menu.accumulate_digit( static_cast<char>( raw_input_char ) );
             } else if( action == "SCROLL_UP" ) {
                 iScrollPos--;
             } else if( action == "SCROLL_DOWN" ) {
@@ -950,44 +865,21 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
                     }
                 }
             } else if( action == "PREV_TAB" ) {
-                if( start > 0 ) {
-                    start -= maxitems;
-                } else {
-                    start = static_cast<int>( ( matches.size() - 1 ) / maxitems ) * maxitems;
-                }
-                selected = start;
+                viewport.prev_page( matches.size() );
             } else if( action == "NEXT_TAB" ) {
-                if( start + maxitems < static_cast<int>( matches.size() ) ) {
-                    start += maxitems;
-                } else {
-                    start = 0;
-                }
+                viewport.next_page( matches.size() );
                 iScrollPos = 0;
-                selected = start;
             } else if( action == "UP" ) {
-                selected--;
+                viewport.move_up( matches.size() );
                 iScrollPos = 0;
-                if( selected < 0 ) {
-                    selected = matches.size() - 1;
-                    start = static_cast<int>( matches.size() / maxitems ) * maxitems;
-                    if( start >= static_cast<int>( matches.size() ) ) {
-                        start -= maxitems;
-                    }
-                } else if( selected < start ) {
-                    start -= maxitems;
-                }
             } else if( action == "DOWN" ) {
-                selected++;
+                viewport.move_down( matches.size() );
                 iScrollPos = 0;
-                if( selected >= static_cast<int>( matches.size() ) ) {
-                    selected = 0;
-                    start = 0;
-                } else if( selected >= start + maxitems ) {
-                    start += maxitems;
-                }
             } else if( selected >= 0 && selected < static_cast<int>( matches.size() ) &&
-                       ( ( action == "RIGHT" && !getitem[matches[selected]].pick ) ||
-                         ( action == "LEFT" && getitem[matches[selected]].pick ) ) ) {
+                       ( ( action == "RIGHT" &&
+                           !menu.row( static_cast<size_t>( matches[selected] ) ).pick ) ||
+                         ( action == "LEFT" &&
+                           menu.row( static_cast<size_t>( matches[selected] ) ).pick ) ) ) {
                 idx = selected;
             } else if( action == "FILTER" ) {
                 new_filter = filter;
@@ -1009,14 +901,9 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
                 if( !can_handle.success() ) {
                     add_msg( m_info, "%s", can_handle.c_str() );
                 } else {
-                    auto direct_locations = std::vector<item *> {};
-                    auto direct_quantities = std::vector<int> {};
-                    direct_locations.push_back( *stacked_here[true_idx].front() );
-                    direct_quantities.push_back( 0 );
-                    for( const auto child_index : getitem[true_idx].children ) {
-                        direct_locations.push_back( *stacked_here[child_index].front() );
-                        direct_quantities.push_back( 0 );
-                    }
+                    auto direct_locations = pickup::direct_action_items(
+                                                menu, static_cast<size_t>( true_idx ) );
+                    auto direct_quantities = std::vector<int>( direct_locations.size(), 0 );
 
                     auto direct_targets = pickup::optimize_pickup( direct_locations, direct_quantities );
                     if( !direct_targets.empty() ) {
@@ -1049,77 +936,29 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
                                   .max_length( 2 )
                                   .query_string();
                 if( ext.size() == 2 ) {
-                    int p1 = pickup_chars.find( ext.at( 0 ) );
-                    int p2 = pickup_chars.find( ext.at( 1 ) );
-                    if( p1 != -1 && p2 != -1 ) {
-                        idx = pickup_chars.size() + ( p1 * pickup_chars.size() ) + p2;
+                    const int mapped = menu.hotkeys().index_for_two_chars( ext.at( 0 ), ext.at( 1 ) );
+                    if( mapped != -1 ) {
+                        idx = mapped;
                     }
                 }
             } else if( action == "ANY_INPUT" ) {
-                idx = ( raw_input_char <= 127 ) ? pickup_chars.find( raw_input_char ) : -1;
+                idx = ( raw_input_char <= 127 ) ?
+                      menu.hotkeys().index_for_char( static_cast<char>( raw_input_char ) ) : -1;
                 iScrollPos = 0;
             } else if( action == "SELECT_ALL" ) {
-                int count = 0;
-                for( auto i : matches ) {
-                    if( getitem[i].pick ) {
-                        count++;
-                    }
-                    getitem[i].pick = true;
-                    getitem[i].count.reset();
-                    // TODO: What about containers with children?
-                    // TODO: Recalc all_children_picked
-                }
-                if( count == static_cast<int>( stacked_here.size() ) ) {
-                    for( size_t i = 0; i < stacked_here.size(); i++ ) {
-                        getitem[i].pick = false;
-                        getitem[i].all_children_picked = false;
-                    }
-                }
+                menu.select_all( matches );
                 update = true;
             }
 
             if( idx >= 0 && idx < static_cast<int>( matches.size() ) ) {
-                size_t true_idx = matches[idx];
-                pickup_count &selected_stack = getitem[true_idx];
-                if( itemcount || selected_stack.count ) {
-                    const item &temp = **stacked_here[true_idx].front();
-                    int amount_available = temp.count_by_charges() ? temp.charges : stacked_here[true_idx].size();
-                    if( itemcount && *itemcount >= amount_available ) {
-                        itemcount.reset();
-                    }
-                    selected_stack.count = itemcount;
-                    itemcount.reset();
-                }
-
-                // Note: this might not change the value of getitem[idx] at all!
-                selected_stack.pick = ( action == "RIGHT" ? true :
-                                        ( action == "LEFT" ? false :
-                                          !selected_stack.pick ) );
-                if( action != "RIGHT" && action != "LEFT" ) {
+                const auto true_idx = static_cast<size_t>( matches[idx] );
+                const auto mode = action == "RIGHT" ? pickup::pickup_menu_model::toggle_mode::mark :
+                                  ( action == "LEFT" ? pickup::pickup_menu_model::toggle_mode::unmark :
+                                    pickup::pickup_menu_model::toggle_mode::flip );
+                menu.toggle_row( true_idx, mode );
+                if( mode == pickup::pickup_menu_model::toggle_mode::flip ) {
                     selected = idx;
                     start = ( idx / maxitems ) * maxitems;
-                }
-
-                if( !selected_stack.pick ) {
-                    selected_stack.count.reset();
-                }
-                selected_stack.all_children_picked = selected_stack.pick;
-                for( size_t child_index : selected_stack.children ) {
-                    pickup_count &child_stack = getitem[child_index];
-                    child_stack.pick = selected_stack.pick;
-                    child_stack.count.reset();
-                }
-                if( selected_stack.parent ) {
-                    pickup_count &parent_stack = getitem[*selected_stack.parent];
-                    if( selected_stack.pick ) {
-                        parent_stack.all_children_picked = std::ranges::all_of(
-                                                               parent_stack.children,
-                        [&]( size_t child_index ) {
-                            return getitem[child_index].pick;
-                        } );
-                    } else {
-                        parent_stack.all_children_picked = false;
-                    }
                 }
 
                 update = true;
@@ -1160,24 +999,9 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
 
             if( update ) { // Update weight & volume information
                 update = false;
-                units::mass weight_picked_up = 0_gram;
-                units::volume volume_picked_up = 0_ml;
-                for( size_t i = 0; i < getitem.size(); i++ ) {
-                    if( getitem[i].pick ) {
-                        // Make a copy for calculating weight/volume
-                        item &temp = *item::spawn_temporary( **stacked_here[i].front() );
-                        if( temp.count_by_charges() && getitem[i].count && *getitem[i].count < temp.charges ) {
-                            temp.charges = *getitem[i].count;
-                        }
-                        int num_picked = std::min( stacked_here[i].size(),
-                                                   getitem[i].count ? *getitem[i].count : stacked_here[i].size() );
-                        weight_picked_up += temp.weight() * num_picked;
-                        volume_picked_up += temp.volume() * num_picked;
-                    }
-                }
-
-                weight_predict = g->u.weight_carried() + weight_picked_up;
-                volume_predict = g->u.volume_carried() + volume_picked_up;
+                const pickup::pickup_prediction prediction = menu.prediction( g->u );
+                weight_predict = prediction.weight;
+                volume_predict = prediction.volume;
             }
 
             ui_manager::redraw();
@@ -1186,13 +1010,7 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
 
         } while( action != "QUIT" && action != "CONFIRM" );
 
-        bool item_selected = false;
-        // Check if we have selected an item.
-        for( const pickup_count &selection : getitem ) {
-            if( selection.pick ) {
-                item_selected = true;
-            }
-        }
+        const bool item_selected = menu.any_picked();
         if( action != "CONFIRM" || !item_selected ) {
             add_msg( _( "Never mind." ) );
             g->reenter_fullscreen();
@@ -1201,40 +1019,15 @@ auto pick_up_from_items( const std::vector<item_stack::iterator> &here, const in
     }
 
     // At this point we've selected our items, register an activity to pick them up.
-    std::vector<std::pair<item_stack::iterator, int>> pick_values;
-    for( size_t i = 0; i < stacked_here.size(); i++ ) {
-        const pickup_count &selection = getitem[i];
-        if( !selection.pick ) {
-            continue;
-        }
-
-        const std::list<item_stack::iterator> &stack = stacked_here[i];
-        // Note: items can be both charged and stacked
-        // For robustness, let's assume they can be both in the same stack
-        int count = selection.count ? *selection.count : 0;
-        for( const item_stack::iterator &it : stack ) {
-            if( selection.count && count == 0 ) {
-                break;
-            }
-
-            if( ( *it )->count_by_charges() ) {
-                int num_picked = std::min( ( *it )->charges, count );
-                pick_values.emplace_back( it, num_picked );
-                count -= num_picked;
-            } else {
-                pick_values.emplace_back( it, 0 );
-                --count;
-            }
-        }
-    }
+    const std::vector<pickup::pickup_pick_value> pick_values = menu.commit_plan();
 
     std::vector<item *> locations;
     std::vector<int> quantities;
 
-    for( std::pair<item_stack::iterator, int> &iter_qty : pick_values ) {
-        item *loc = *iter_qty.first;
+    for( const pickup::pickup_pick_value &iter_qty : pick_values ) {
+        item *loc = *iter_qty.iter;
         locations.push_back( loc );
-        quantities.push_back( iter_qty.second );
+        quantities.push_back( iter_qty.quantity );
     }
 
     std::vector<pickup::pick_drop_selection> targets = pickup::optimize_pickup( locations, quantities );
