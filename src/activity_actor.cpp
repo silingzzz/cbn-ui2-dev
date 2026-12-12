@@ -5,6 +5,7 @@
 #include "activity_handlers.h" // put_into_vehicle_or_drop and drop_on_map
 #include "activity_speed.h"
 #include "advanced_inv.h"
+#include "aim_action.h"
 #include "avatar.h"
 #include "avatar_action.h"
 #include "calendar.h"
@@ -1065,19 +1066,18 @@ void move_items_activity_actor::do_turn( player_activity &act, Character &who )
             continue;
         }
 
-        // Check that we can pick it up.
-        if( target->made_of( LIQUID ) ) {
+        // Drop the items the target tile cannot take, but count them: the
+        // caller's batch message reports misses, so the activity may not lose
+        // them without a trace.
+        if( aim_move_skip_reason( who, *target ) != aim_move_skip::none ) {
+            ++skipped_items;
             continue;
         }
 
         // This is for hauling across zlevels, remove when going up and down stairs
         // is no longer teleportation
         // Also ignores items owned by other NPCs, unless they'd already attack on sight
-        if( target->is_owned_by( who, true ) || target->get_owner()->likes_u < -10 ) {
-            target->set_owner( who );
-        } else {
-            continue;
-        }
+        target->set_owner( who );
 
         const auto src = target->abs_pos();
         detached_ptr<item> newit = quantity == 0 ? target->detach() : target->split( quantity );
@@ -1097,6 +1097,9 @@ void move_items_activity_actor::do_turn( player_activity &act, Character &who )
     if( target_items.empty() ) {
         // Nuke the current activity, leaving the backlog alone.
         act.set_to_null();
+        if( skipped_items > 0 ) {
+            who.add_msg_if_player( m_info, _( "%d 件物品未移动：液体或不属于你。" ), skipped_items );
+        }
         if( who.is_hauling() && !has_haulable_items( who.bub_pos() ) ) {
             who.stop_hauling();
         }
@@ -1112,6 +1115,7 @@ void move_items_activity_actor::serialize( JsonOut &jsout ) const
     jsout.member( "quantities", quantities );
     jsout.member( "to_vehicle", to_vehicle );
     jsout.member( "relative_destination", relative_destination );
+    jsout.member( "skipped_items", skipped_items );
 
     jsout.end_object();
 }
@@ -1128,6 +1132,7 @@ std::unique_ptr<activity_actor> move_items_activity_actor::deserialize( JsonIn &
     data.read( "quantities", actor->quantities );
     data.read( "to_vehicle", actor->to_vehicle );
     data.read( "relative_destination", actor->relative_destination );
+    data.read( "skipped_items", actor->skipped_items );
 
     return actor;
 }

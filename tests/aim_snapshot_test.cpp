@@ -3554,6 +3554,8 @@ TEST_CASE( "aim batch counts a checked row that is not in the backpack",
     const aim_batch_plan plan = ui2::aim::plan_checked_batch( snap, 1 );
     CHECK( plan.requests.empty() );
     CHECK( plan.skipped() == 1 );
+    CHECK( plan.skipped_unmovable == 1 );
+    CHECK( aim_move_skip_reason( you, *worn ) == aim_move_skip::none );
 
     const aim_move_target &ground = aim_move_targets().front();
     ui2::aim::queue_checked_batch( snap, 1, ground );
@@ -3575,6 +3577,9 @@ TEST_CASE( "aim batch counts a checked liquid row instead of letting the activit
     item *water = &you.i_add( item::spawn( "water_clean", calendar::start_of_cataclysm, 2 ) );
     REQUIRE( water != nullptr );
     REQUIRE( water->made_of( LIQUID ) );
+    // Keep the auto-needs pass out of the way: a thirsty avatar would drink the
+    // water during do_turn, which is not the move path under test.
+    you.set_thirst( 0 );
     const aim_snapshot snap = build_aim_snapshot( you );
     REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, water ) ) );
     REQUIRE( ui2::aim::checked_count() == 1 );
@@ -3584,6 +3589,8 @@ TEST_CASE( "aim batch counts a checked liquid row instead of letting the activit
     const aim_batch_plan plan = ui2::aim::plan_checked_batch( snap, 1 );
     CHECK( plan.requests.empty() );
     CHECK( plan.skipped() == 1 );
+    CHECK( plan.skipped_liquid == 1 );
+    CHECK( aim_move_skip_reason( you, *water ) == aim_move_skip::liquid );
 
     const aim_move_target &ground = aim_move_targets().front();
     ui2::aim::queue_checked_batch( snap, 1, ground );
@@ -3594,6 +3601,24 @@ TEST_CASE( "aim batch counts a checked liquid row instead of letting the activit
     CHECK( status.find( "1 行" ) != std::string::npos );
     CHECK( status.find( "液体" ) != std::string::npos );
     CHECK( status.find( "已跳过" ) != std::string::npos );
+
+    // The execution-time skip this count stands for: the same row handed straight
+    // to the move activity never arrives at the target tile. Finishing any
+    // activity also leaks carried liquids at the player's own tile, so the check
+    // is that the target tile - one step north - stays dry.
+    const aim_move_target &north = aim_move_targets()[1];
+    const std::optional<aim_row> water_row = row_for_pointer( you, snap, water );
+    REQUIRE( water_row );
+    REQUIRE( aim_move_items( you, water_row->stack_index, water_row->type_id, 1,
+                             north.offset ) == aim_move_result::started );
+    finish_activity( you );
+    int target_water = 0;
+    for( item *landed : get_map().i_at( you.bub_pos() + north.offset ) ) {
+        if( landed != nullptr && landed->typeId().str() == "water_clean" ) {
+            ++target_water;
+        }
+    }
+    CHECK( target_water == 0 );
     ui2::aim::reset_session();
 }
 
@@ -3619,6 +3644,8 @@ TEST_CASE( "aim batch counts a checked row owned by someone else",
     const aim_batch_plan plan = ui2::aim::plan_checked_batch( snap, 1 );
     CHECK( plan.requests.empty() );
     CHECK( plan.skipped() == 1 );
+    CHECK( plan.skipped_owned == 1 );
+    CHECK( aim_move_skip_reason( you, *knife ) == aim_move_skip::not_owned );
 
     const aim_move_target &ground = aim_move_targets().front();
     ui2::aim::queue_checked_batch( snap, 1, ground );

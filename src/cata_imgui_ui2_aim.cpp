@@ -868,6 +868,9 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
         }
         const aim_row &row = snap.rows[static_cast<std::size_t>( decision.row )];
         if( row.source != aim_row_source::backpack ) {
+            // Worn/wielded rows are checked rows too; they cannot be batched to
+            // the map, so they are counted rather than dropped without a word.
+            ++plan.skipped_unmovable;
             continue;
         }
         // A move request names its stack by slot and type, so build one only when
@@ -882,6 +885,17 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
             ++plan.skipped_changed;
             continue;
         }
+        // The activity would drop these items on the floor of its loop without a
+        // word. Apply the same rule here and count them in the batch report.
+        const aim_move_skip skip = aim_move_skip_reason( you, *resolved.live );
+        if( skip == aim_move_skip::liquid ) {
+            ++plan.skipped_liquid;
+            continue;
+        }
+        if( skip == aim_move_skip::not_owned ) {
+            ++plan.skipped_owned;
+            continue;
+        }
         aim_move_request request;
         request.stack_index = row.stack_index;
         request.type = row.type_id;
@@ -893,6 +907,27 @@ auto build_checked_batch_plan( const aim_snapshot &snap, int amount )
     return plan;
 }
 
+/// Append one "；N 行 …已跳过" note per non-zero skip reason, so a batch report
+/// always names how many checks it did not move and why.
+auto append_skip_notes( std::string &msg, const aim_batch_plan &plan ) -> void
+{
+    if( plan.skipped_ambiguous > 0 ) {
+        msg += string_format( "；%d 行因对象不唯一已跳过", plan.skipped_ambiguous );
+    }
+    if( plan.skipped_changed > 0 ) {
+        msg += string_format( "；%d 行对象已变化已跳过", plan.skipped_changed );
+    }
+    if( plan.skipped_unmovable > 0 ) {
+        msg += string_format( "；%d 行不在背包（穿戴/持握）已跳过", plan.skipped_unmovable );
+    }
+    if( plan.skipped_liquid > 0 ) {
+        msg += string_format( "；%d 行是液体，无法移动，已跳过", plan.skipped_liquid );
+    }
+    if( plan.skipped_owned > 0 ) {
+        msg += string_format( "；%d 行不属于你，已跳过", plan.skipped_owned );
+    }
+}
+
 /// Submit `plan` and say exactly how much of the batch it could not take. The
 /// skipped checks stay in the list, so the player can uncheck or resolve them.
 auto submit_checked_batch( const aim_batch_plan &plan,
@@ -900,12 +935,7 @@ auto submit_checked_batch( const aim_batch_plan &plan,
 {
     if( plan.empty() ) {
         std::string msg = "未提交：没有可移动的勾选行";
-        if( plan.skipped_ambiguous > 0 ) {
-            msg += string_format( "；%d 行因对象不唯一已跳过", plan.skipped_ambiguous );
-        }
-        if( plan.skipped_changed > 0 ) {
-            msg += string_format( "；%d 行对象已变化已跳过", plan.skipped_changed );
-        }
+        append_skip_notes( msg, plan );
         g_status = msg + "；勾选保留。";
         return;
     }
@@ -917,12 +947,7 @@ auto submit_checked_batch( const aim_batch_plan &plan,
     std::string msg = string_format( "已提交：%d 行 / 共 %d 件 → %s，游戏自动执行",
                                      static_cast<int>( plan.requests.size() ), plan.total,
                                      target.label );
-    if( plan.skipped_ambiguous > 0 ) {
-        msg += string_format( "；%d 行因对象不唯一已跳过", plan.skipped_ambiguous );
-    }
-    if( plan.skipped_changed > 0 ) {
-        msg += string_format( "；%d 行对象已变化已跳过", plan.skipped_changed );
-    }
+    append_skip_notes( msg, plan );
     g_status = msg + "。";
 }
 
@@ -1057,8 +1082,14 @@ void apply_pending_action()
             } else {
                 cata_imgui::end_legacy_popup();
                 clear_selection();
-                g_checked_anchors.clear();
-                g_status = "背包已变化：批量选择已清除，请重新选择";
+                // Policy: a failed submit never cancels the checks. Only an item
+                // that left the list drops its own check. Say what stayed and why
+                // nothing moved instead of clearing the batch silently.
+                g_status = string_format(
+                               "批量移动未能开始：%d 行 / 共 %d 件未移动（提交后背包已变化），"
+                               "%d 行勾选保留；请核对后重试",
+                               static_cast<int>( pending.requests.size() ), pending.amount,
+                               static_cast<int>( g_checked_anchors.size() ) );
             }
             break;
         }

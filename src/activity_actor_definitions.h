@@ -502,6 +502,9 @@ class move_items_activity_actor : public activity_actor
         std::vector<int> quantities;
         bool to_vehicle;
         tripoint_rel_ms relative_destination;
+        /// Items this activity left where they were (liquid or not takeable).
+        /// Reported once when the activity finishes instead of dropped silently.
+        int skipped_items = 0;
 
     public:
         move_items_activity_actor( std::vector<item *> items, std::vector<int> quantities,

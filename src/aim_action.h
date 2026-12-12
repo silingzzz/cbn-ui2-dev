@@ -3,18 +3,23 @@
 #define CATA_SRC_AIM_ACTION_H
 
 #include <array>
+#include <cstdint>
 #include <vector>
 
 #include "coordinates.h"
 #include "type_id.h"
 
 class Character;
+class item;
 
 /// PR-2A AIM-2: one-to-N item move command.
 ///
-/// This layer only builds the existing game activity request. It deliberately
-/// performs no capacity, weight, ownership or placement checks: `ACT_MOVE_ITEMS`
-/// decides all of that when the activity runs, so the UI cannot fork the rules.
+/// This layer only builds the existing game activity request. Capacity, weight
+/// and placement stay with `ACT_MOVE_ITEMS` when it runs, so the UI cannot fork
+/// the rules. The two conditions the activity uses to drop an item outright
+/// (liquid, owner that would object) are exposed through
+/// `aim_move_skip_reason()` so a batch can count them instead of losing them
+/// silently.
 enum class aim_move_result {
     started,
     /// The stack slot no longer exists, is empty, or now holds another type.
@@ -42,9 +47,29 @@ struct aim_batch_plan {
     int row_max = 0;
     int skipped_ambiguous = 0;
     int skipped_changed = 0;
+    /// Checked rows that cannot be moved as a batch: not in the backpack.
+    int skipped_unmovable = 0;
+    /// Checked rows the move activity would silently drop: liquids and items
+    /// owned by someone else. Counted here so the status line can say so.
+    int skipped_liquid = 0;
+    int skipped_owned = 0;
     auto empty() const -> bool { return requests.empty(); }
-    auto skipped() const -> int { return skipped_ambiguous + skipped_changed; }
+    auto skipped() const -> int {
+        return skipped_ambiguous + skipped_changed + skipped_unmovable +
+               skipped_liquid + skipped_owned;
+    }
 };
+
+/// Why the move activity will not move `it` for `who`. The activity applies
+/// these same rules when it runs, so a planner that skips such rows up front
+/// never hands it an item it would drop without a word.
+enum class aim_move_skip : std::uint8_t {
+    none,
+    liquid,    ///< liquids cannot be carried to the map as items
+    not_owned, ///< owned by a faction that would object to the taking
+};
+
+auto aim_move_skip_reason( const Character &who, const item &it ) -> aim_move_skip;
 
 /// The nine map tiles under and around the player, in screen order.
 auto aim_move_targets() -> const std::array<aim_move_target, 9> &;
