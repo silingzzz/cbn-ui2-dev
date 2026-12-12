@@ -94,14 +94,17 @@ auto make_model( std::vector<std::list<item_stack::iterator>> rows,
 
 auto add_parent_with_children( pickup_testing_stack &stack ) -> void
 {
-    auto parent_iter = stack.insert_with_return( item::spawn( "backpack" ) );
-    auto first_child = stack.insert_with_return( item::spawn( "jeans" ) );
-    auto second_child = stack.insert_with_return( item::spawn( "longshirt" ) );
+    stack.insert_with_return( item::spawn( "backpack" ) );
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    // Inserting into a location_vector reallocates the item pointer buffer behind
+    // every iterator it handed out before, so capture them only once it is full.
+    const auto iters = iterators_of( stack );
 
     drop_token_provider &provider = drop_token::get_provider();
     const item_drop_token parent_token = provider.make_next( calendar::turn );
-    *( *parent_iter )->drop_token = parent_token;
-    for( const item_stack::iterator &child : { first_child, second_child } ) {
+    *( *iters[0] )->drop_token = parent_token;
+    for( const item_stack::iterator &child : { iters[1], iters[2] } ) {
         *( *child )->drop_token = provider.make_next( calendar::turn );
         ( *child )->drop_token->parent_number = parent_token.drop_number;
     }
@@ -288,14 +291,15 @@ TEST_CASE( "pickup menu quantity, select all and load prediction", "[pickup][pic
 {
     clear_all_state();
     pickup_testing_stack stack;
-    auto row_items = std::vector<item_stack::iterator>{};
-    for( int i = 0; i < 20; i++ ) {
-        row_items.push_back( stack.insert_with_return( item::spawn( "jeans" ) ) );
+    for( int i = 0; i < 21; i++ ) {
+        stack.insert_with_return( item::spawn( "jeans" ) );
     }
-    row_items.push_back( stack.insert_with_return( item::spawn( "jeans" ) ) );
-    row_items.push_back( stack.insert_with_return( item::spawn( "longshirt" ) ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
     REQUIRE( stack.size() == 22 );
 
+    // Capture the iterators only after the stack is complete: each insert may
+    // reallocate the vector behind them and dangle the ones captured earlier.
+    const auto row_items = iterators_of( stack );
     std::vector<std::list<item_stack::iterator>> rows;
     rows.emplace_back( row_items.begin(), row_items.begin() + 20 );
     rows.emplace_back( std::list<item_stack::iterator>{ row_items[20] } );
