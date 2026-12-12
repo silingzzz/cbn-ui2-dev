@@ -91,6 +91,12 @@ void set_mouse_passthrough( bool enabled );
 /// boundary must consult.
 auto want_capture_keyboard() -> bool;
 
+/// True when SDL text input must be active so ordinary letters reach their
+/// owner: the world when the overlay does not own the keyboard, otherwise only
+/// a focused ImGui text widget or the pickup panel's text rows. Shares
+/// want_capture_keyboard() as the single ownership source.
+auto want_text_input() -> bool;
+
 /// Append one diagnostic line to the CBN_IMGUI_TRACE file. No-op when tracing
 /// is off. UI code uses it for per-frame decisions that the aggregate counters
 /// cannot explain (which key arrived, which path consumed it).

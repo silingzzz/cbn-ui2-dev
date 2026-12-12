@@ -519,16 +519,17 @@ void toggle()
         }
     }
     if( g_open ) {
-        // Do not enable SDL text input globally: wait until a widget reports
-        // ImGuiIO::WantTextInput. Most UI2 panels are button/list driven and
-        // must not turn on the OS IME just because the shell opened.
-        sync_text_input( false );
+        // A bare shell bar does not own the keyboard, so ordinary letters must
+        // keep flowing to the world through SDL text input; only an open panel
+        // (or a focused text widget / pickup rows) turns it off. Use the same
+        // predicate as render() instead of re-deriving it from g_open here.
+        sync_text_input( want_text_input() );
         ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
         // The map is visible again and its game loop needs SDL text input for
         // ordinary letters; the overlay had switched it off on the way in.
-        sync_text_input( true );
+        sync_text_input( want_text_input() );
         g_redraw_pending = true;
         g_mouse_passthrough = false;
         // A focused text widget would otherwise keep eating keystrokes after the
@@ -1014,10 +1015,10 @@ auto render( SDL_Renderer *renderer ) -> void
 
     ImGui::NewFrame();
     // Keep SDL text input in step with whoever currently owns the keyboard:
-    // the game whenever the overlay is hidden, an ImGui text widget while one
-    // is focused, and neither while a button-only overlay owns the keys.
-    sync_text_input( !g_open || ImGui::GetIO().WantTextInput ||
-                     ui2::pickup_panel::is_open() );
+    // the world whenever the overlay does not own the keyboard, an ImGui text
+    // widget while one is focused, and the pickup panel's text rows. A bare
+    // shell bar owns no keyboard, so the world keeps its letters.
+    sync_text_input( want_text_input() );
     trace_frame();
     if( g_clear_text_focus ) {
         // Drop any focused widget so a closed overlay stops consuming keys.
@@ -1132,6 +1133,20 @@ auto want_capture_keyboard() -> bool
     // passive HUD, so the keyboard goes back to the world. Legacy popup scopes
     // hide the overlay first, so they never reach this predicate.
     return g_open && ui2::shell::any_open();
+}
+
+auto want_text_input() -> bool
+{
+    // Ordinary letters reach the world only through SDL_EVENT_TEXT_INPUT; the
+    // KEY_DOWN path translates named keys and drops printable ones. SDL text
+    // input must therefore be on whenever the overlay does not own the
+    // keyboard. While it does own the keyboard, only a focused ImGui text
+    // widget or the pickup panel's text rows need it. This shares
+    // want_capture_keyboard() as the single ownership source instead of
+    // re-deriving `g_open`, which is what left letters dead behind a bare shell
+    // bar after Esc closed the last panel.
+    return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
+           ( ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput );
 }
 
 void trace_note( const char *note )

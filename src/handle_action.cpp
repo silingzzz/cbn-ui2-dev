@@ -2169,9 +2169,12 @@ bool game::handle_action()
         cata_imgui::trace_world_action( action.empty() ? action_ident( act ).c_str() : action.c_str() );
     }
     // Space is bound to "jump" in DEFAULTMODE. The SDL event layer already
-    // assigns it to ImGui while the overlay is open, but keep a narrow fallback
-    // here for synthetic/replayed input: UI focus must never move the avatar.
-    if( ( cata_imgui::is_open() || ui2::gear::is_open() ) && action == "jump" ) {
+    // assigns it to ImGui while a panel owns the keyboard, but keep a narrow
+    // fallback here for synthetic/replayed input: UI focus must never move the
+    // avatar. A bare shell bar owns no keyboard, so jump must keep working
+    // after Esc closes the last panel (the gear panel is a shell panel and is
+    // already covered by want_capture_keyboard()).
+    if( cata_imgui::want_capture_keyboard() && action == "jump" ) {
         return false;
     }
 #endif
