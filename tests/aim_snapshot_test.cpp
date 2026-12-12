@@ -3499,6 +3499,139 @@ TEST_CASE( "aim batch keeps a check whose identity is not unique", "[aim][ui][ge
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim batch submit failure keeps the checks and the reason", "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    item *knife = add_tagged_item( you, "pockknife", "checked" );
+    REQUIRE( knife != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, knife ) ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    const aim_move_target &ground = aim_move_targets().front();
+    const aim_batch_plan plan = ui2::aim::queue_checked_batch( snap, 1, ground );
+    REQUIRE_FALSE( plan.empty() );
+    REQUIRE( ui2::aim::has_deferred_action() );
+
+    // The row disappears between submit and execution, so the action layer
+    // rejects the whole batch. The check must survive (only a row that left the
+    // list drops its own check) and the panel must say nothing moved and why.
+    const auto removed = you.inv_remove_item( knife );
+    REQUIRE( removed );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    CHECK_FALSE( you.activity );
+    CHECK( ui2::aim::checked_count() == 1 );
+    const std::string status = ui2::aim::status_text();
+    CHECK( status.find( "未移动" ) != std::string::npos );
+    CHECK( status.find( "勾选保留" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch counts a checked row that is not in the backpack",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    auto jeans_item = item::spawn( "jeans" );
+    jeans_item->set_var( "aim_test_tag", "worn" );
+    item *worn = jeans_item.get();
+    REQUIRE( worn != nullptr );
+    REQUIRE_FALSE( you.wear_item( std::move( jeans_item ), false ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int worn_index = present_row_index( you, snap, worn );
+    REQUIRE( snap.rows[static_cast<std::size_t>( worn_index )].source == aim_row_source::worn );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, worn_index ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    // A worn row cannot be moved to the map, but it is still a checked row: it
+    // has to show up in the skipped count instead of disappearing silently.
+    const aim_batch_plan plan = ui2::aim::plan_checked_batch( snap, 1 );
+    CHECK( plan.requests.empty() );
+    CHECK( plan.skipped() == 1 );
+
+    const aim_move_target &ground = aim_move_targets().front();
+    ui2::aim::queue_checked_batch( snap, 1, ground );
+    CHECK( ui2::aim::checked_count() == 1 );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    const std::string status = ui2::aim::status_text();
+    CHECK( status.find( "1 行不在背包" ) != std::string::npos );
+    CHECK( status.find( "已跳过" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch counts a checked liquid row instead of letting the activity drop it",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+
+    item *water = &you.i_add( item::spawn( "water_clean", calendar::start_of_cataclysm, 2 ) );
+    REQUIRE( water != nullptr );
+    REQUIRE( water->made_of( LIQUID ) );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, water ) ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    // The move activity silently skips liquids. The batch must not hand it such
+    // a row and then report a submission that moved nothing: count it as skipped.
+    const aim_batch_plan plan = ui2::aim::plan_checked_batch( snap, 1 );
+    CHECK( plan.requests.empty() );
+    CHECK( plan.skipped() == 1 );
+
+    const aim_move_target &ground = aim_move_targets().front();
+    ui2::aim::queue_checked_batch( snap, 1, ground );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( count_avatar_items( you, "water_clean" ) == 1 );
+    CHECK( ui2::aim::checked_count() == 1 );
+    const std::string status = ui2::aim::status_text();
+    CHECK( status.find( "1 行" ) != std::string::npos );
+    CHECK( status.find( "液体" ) != std::string::npos );
+    CHECK( status.find( "已跳过" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim batch counts a checked row owned by someone else",
+           "[aim][ui][gear]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.set_fac_id( "your_followers" );
+
+    item *knife = add_tagged_item( you, "pockknife", "owned" );
+    REQUIRE( knife != nullptr );
+    knife->set_owner( faction_id( "old_guard" ) );
+    REQUIRE( knife->get_owner() == faction_id( "old_guard" ) );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, present_row_index( you, snap, knife ) ) );
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    // The move activity also silently skips items it may not take. Same rule:
+    // the batch skips the row up front and says how many it dropped.
+    const aim_batch_plan plan = ui2::aim::plan_checked_batch( snap, 1 );
+    CHECK( plan.requests.empty() );
+    CHECK( plan.skipped() == 1 );
+
+    const aim_move_target &ground = aim_move_targets().front();
+    ui2::aim::queue_checked_batch( snap, 1, ground );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( count_avatar_items( you, "pockknife" ) == 1 );
+    CHECK( ui2::aim::checked_count() == 1 );
+    const std::string status = ui2::aim::status_text();
+    CHECK( status.find( "1 行" ) != std::string::npos );
+    CHECK( status.find( "不属于你" ) != std::string::npos );
+    CHECK( status.find( "已跳过" ) != std::string::npos );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim batch status keeps the action message", "[aim][ui][gear]" )
 {
     clear_avatar();
