@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_SLASH_INVENTORY_H
 #define CATA_SRC_SLASH_INVENTORY_H
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,8 @@ enum class slash_source_kind {
     all_around,
     /// AIM_DRAGGED: the vehicle the avatar is currently grabbing.
     dragged_vehicle,
+    /// One reachable item container (worn/wielded/backpack or nested).
+    container,
 };
 
 enum class slash_sort {
@@ -36,10 +39,35 @@ enum class slash_sort {
     count,
 };
 
+/// Where a container's root item is carried. The key intentionally ignores the
+/// container's contents: a container pane stays on the same container while its
+/// contents change in place, which a content fingerprint could not do.
+enum class slash_container_root {
+    backpack,
+    worn,
+    wielded,
+};
+
+struct slash_container_ref {
+    slash_container_root root = slash_container_root::backpack;
+    itype_id root_type;
+    /// Type, birthday and damage of the root item, i.e. stable instance state
+    /// that does not change when its contents move in or out.
+    std::string root_shell;
+    /// Indices into contents.all_items_top() for every nested level.
+    std::vector<int> nested;
+    /// Type of the selected container, checked after walking `nested`.
+    itype_id container_type;
+    /// Display only, never used for resolution.
+    std::string path;
+};
+
 struct slash_source {
     slash_source_kind kind = slash_source_kind::inventory;
     /// Only used by ground/vehicle sources; relative to the avatar.
     tripoint_rel_ms offset = tripoint_rel_ms::zero();
+    /// Only used by the container source.
+    slash_container_ref container;
 };
 
 struct slash_row {
@@ -95,6 +123,18 @@ struct slash_move_report {
 
 /// Stable identity for a row inside one snapshot: category|type|stack slot.
 auto slash_row_key( const slash_row &row ) -> std::string;
+
+/// Build a persistent container reference for a reachable container item.
+/// Returns nothing when the item is not carried or cannot be named uniquely.
+auto slash_container_ref_of( Character &who, item &container )
+-> std::optional<slash_container_ref>;
+
+/// Resolve a container reference against the live character. Returns null when
+/// the container was removed, replaced, or matches more than one carried item.
+auto slash_resolve_container( Character &who, const slash_container_ref &ref ) -> item *;
+
+/// Structural equality; the display path is ignored.
+auto slash_same_container( const slash_container_ref &a, const slash_container_ref &b ) -> bool;
 
 auto slash_source_label( const slash_source &source ) -> std::string;
 

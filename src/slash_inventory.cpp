@@ -10,6 +10,9 @@
 
 #include "aim_action.h"
 #include "avatar.h"
+#include "cata_imgui_ui2_gear.h"
+#include "cata_imgui_ui2_list.h"
+#include "calendar.h"
 #include "character.h"
 #include "enums.h"
 #include "flag.h"
@@ -17,7 +20,9 @@
 #include "inventory.h"
 #include "item.h"
 #include "item_category.h"
+#include "item_contents.h"
 #include "map/map.h"
+#include "output.h"
 #include "translations.h"
 #include "vehicle/vehicle.h"
 #include "vehicle/vpart_position.h"
@@ -33,6 +38,8 @@ struct stack_origin {
     tripoint_bub_ms pos = tripoint_bub_ms::zero();
     vehicle *veh = nullptr;
     int vstor = -1;
+    /// Container the stack lives in, for slash_source_kind::container.
+    item *container = nullptr;
     /// Shown in the AIM_ALL list so an aggregated row still says which tile it
     /// comes from. Empty for single-location panes.
     std::string label;
@@ -50,6 +57,7 @@ struct source_view {
     tripoint_bub_ms pos = tripoint_bub_ms::zero();
     vehicle *veh = nullptr;
     int vstor = -1;
+    item *container = nullptr;
 };
 
 /// Inputs for one vehicle cargo bay. An options struct because the call sites
@@ -64,6 +72,129 @@ struct vehicle_stack_options {
 auto is_vehicle_source( slash_source_kind kind ) -> bool
 {
     return kind == slash_source_kind::vehicle || kind == slash_source_kind::dragged_vehicle;
+}
+
+auto plain_name( const item &it ) -> std::string
+{
+    return remove_color_tags( it.tname() );
+}
+
+auto container_root_shell( const item &it ) -> std::string
+{
+    char buf[256];
+    std::snprintf( buf, sizeof( buf ), "%s|%d|%d", it.typeId().str().c_str(),
+                   to_turn<int>( it.birthday() ), it.damage() );
+    return buf;
+}
+
+struct carried_root {
+    slash_container_root source = slash_container_root::backpack;
+    item *ptr = nullptr;
+    std::string slot;
+    int index = -1;
+};
+
+auto carried_roots( Character &who ) -> std::vector<carried_root>
+{
+    std::vector<carried_root> out;
+    const std::vector<item *> wielded = who.wielded_items();
+    for( std::size_t i = 0; i < wielded.size(); ++i ) {
+        if( wielded[i] != nullptr ) {
+            out.push_back( { .source = slash_container_root::wielded, .ptr = wielded[i],
+                             .slot = "持握", .index = static_cast<int>( i ) } );
+        }
+    }
+    const std::vector<item *> &worn = who.worn.as_vector();
+    for( std::size_t i = 0; i < worn.size(); ++i ) {
+        if( worn[i] != nullptr ) {
+            out.push_back( { .source = slash_container_root::worn, .ptr = worn[i],
+                             .slot = "穿戴", .index = static_cast<int>( i ) } );
+        }
+    }
+    const location_inventory &inv = who.get_inv();
+    for( int i = 0; i < static_cast<int>( inv.size() ); ++i ) {
+        const std::vector<item *> &stack = inv.const_stack( i );
+        if( !stack.empty() && stack.front() != nullptr ) {
+            out.push_back( { .source = slash_container_root::backpack, .ptr = stack.front(),
+                             .slot = "背包", .index = i } );
+        }
+    }
+    return out;
+}
+
+auto find_nested_path( item &node, item *needle, std::vector<int> &trail,
+                       std::vector<int> &out ) -> bool
+{
+    if( &node == needle ) {
+        out = trail;
+        return true;
+    }
+    const std::vector<item *> kids = node.contents.all_items_top();
+    for( std::size_t i = 0; i < kids.size(); ++i ) {
+        if( kids[i] == nullptr ) {
+            continue;
+        }
+        trail.push_back( static_cast<int>( i ) );
+        if( find_nested_path( *kids[i], needle, trail, out ) ) {
+            return true;
+        }
+        trail.pop_back();
+    }
+    return false;
+}
+
+auto walk_nested( item *root, const std::vector<int> &nested ) -> item *
+{
+    item *cur = root;
+    for( const int index : nested ) {
+        if( cur == nullptr ) {
+            return nullptr;
+        }
+        const std::vector<item *> kids = cur->contents.all_items_top();
+        if( index < 0 || index >= static_cast<int>( kids.size() ) ) {
+            return nullptr;
+        }
+        cur = kids[static_cast<std::size_t>( index )];
+    }
+    return cur;
+}
+
+/// One shell match only: two indistinguishable roots could silently swap, so
+/// the reference is refused instead of guessing (same rule as the gear key).
+auto match_root( Character &who, const slash_container_ref &ref ) -> item *
+{
+    item *found = nullptr;
+    for( const carried_root &root : carried_roots( who ) ) {
+        if( root.ptr == nullptr || root.source != ref.root ||
+            root.ptr->typeId() != ref.root_type ||
+            container_root_shell( *root.ptr ) != ref.root_shell ) {
+            continue;
+        }
+        if( found != nullptr ) {
+            return nullptr;
+        }
+        found = root.ptr;
+    }
+    return found;
+}
+
+auto ref_display_path( const carried_root &root, const std::vector<int> &nested ) -> std::string
+{
+    std::string path = root.slot + "[" + std::to_string( root.index ) + "] " +
+                       plain_name( *root.ptr );
+    item *cur = root.ptr;
+    for( const int index : nested ) {
+        if( cur == nullptr ) {
+            break;
+        }
+        const std::vector<item *> kids = cur->contents.all_items_top();
+        if( index < 0 || index >= static_cast<int>( kids.size() ) ) {
+            break;
+        }
+        cur = kids[static_cast<std::size_t>( index )];
+        path += " / " + std::to_string( index ) + ":" + plain_name( *cur );
+    }
+    return path;
 }
 
 void append_group( std::vector<std::vector<item *>> &stacks, item *it )
@@ -174,6 +305,24 @@ auto resolve_source( Character &who, const slash_source &source ) -> source_view
             view.pos = who.bub_pos();
             add_all_around_stacks( view, who );
             break;
+        case slash_source_kind::container: {
+            view.container = slash_resolve_container( who, source.container );
+            if( view.container == nullptr ) {
+                view.problem = "容器已失效或无法唯一确定，请重新选择";
+                break;
+            }
+            view.available = true;
+            std::vector<std::vector<item *>> local;
+            for( item *it : view.container->contents.all_items_top() ) {
+                append_group( local, it );
+            }
+            for( std::vector<item *> &group : local ) {
+                view.stacks.push_back( std::move( group ) );
+                view.origins.push_back( { .kind = slash_source_kind::container,
+                                          .container = view.container } );
+            }
+            break;
+        }
         case slash_source_kind::dragged_vehicle: {
             view.here = &here;
             if( get_avatar().get_grab_type() != OBJECT_VEHICLE ) {
@@ -286,6 +435,8 @@ auto detach_from( const source_view &source, const stack_origin &origin, item *i
             return source.here->i_rem( origin.pos, it );
         case slash_source_kind::vehicle:
             return origin.veh->remove_item( origin.vstor, it );
+        case slash_source_kind::container:
+            return it->detach();
         default:
             break;
     }
@@ -308,6 +459,15 @@ auto deliver( Character &who, const source_view &dest, detached_ptr<item> piece 
         case slash_source_kind::vehicle:
         case slash_source_kind::dragged_vehicle:
             return dest.veh->add_item( dest.vstor, std::move( piece ) );
+        case slash_source_kind::container:
+            if( dest.container == nullptr ) {
+                break;
+            }
+            if( !ui2::gear::container_rejection( *dest.container, *piece.get() ).empty() ) {
+                return std::move( piece );
+            }
+            dest.container->contents.insert_item( std::move( piece ) );
+            return detached_ptr<item>();
         case slash_source_kind::all_around:
             // AIM_ALL is only a source view; the move loop refuses it earlier.
             break;
@@ -328,10 +488,41 @@ auto restore_to_source( const source_view &source, const stack_origin &origin,
             return source.here->add_item_or_charges( origin.pos, std::move( piece ), false );
         case slash_source_kind::vehicle:
             return origin.veh->add_item( origin.vstor, std::move( piece ) );
+        case slash_source_kind::container:
+            if( origin.container != nullptr ) {
+                origin.container->contents.insert_item( std::move( piece ) );
+                return detached_ptr<item>();
+            }
+            break;
         default:
             break;
     }
     return std::move( piece );
+}
+
+auto same_container_ref( const slash_container_ref &a, const slash_container_ref &b ) -> bool
+{
+    return a.root == b.root && a.root_type == b.root_type && a.root_shell == b.root_shell &&
+           a.nested == b.nested && a.container_type == b.container_type;
+}
+
+auto same_endpoint( const slash_source &a, const slash_source &b ) -> bool
+{
+    if( a.kind != b.kind ) {
+        return false;
+    }
+    switch( a.kind ) {
+        case slash_source_kind::inventory:
+        case slash_source_kind::all_around:
+        case slash_source_kind::dragged_vehicle:
+            return true;
+        case slash_source_kind::container:
+            return same_container_ref( a.container, b.container );
+        case slash_source_kind::ground:
+        case slash_source_kind::vehicle:
+            return a.offset == b.offset;
+    }
+    return false;
 }
 
 auto destination_rejection( Character &who, const source_view &dest, units::mass weight,
@@ -390,6 +581,10 @@ auto destination_rejection( Character &who, const source_view &dest, units::mass
                 return slash_move_status::no_space;
             }
             return slash_move_status::ok;
+        case slash_source_kind::container:
+            // Every item is checked against the container's own rules in the
+            // move loop, so a batch cannot pass a per-item capacity check here.
+            return slash_move_status::ok;
         case slash_source_kind::all_around:
             break;
     }
@@ -405,6 +600,48 @@ auto slash_row_key( const slash_row &row ) -> std::string
            std::to_string( row.stack_index );
 }
 
+auto slash_container_ref_of( Character &who, item &container )
+-> std::optional<slash_container_ref>
+{
+    for( const carried_root &root : carried_roots( who ) ) {
+        if( root.ptr == nullptr ) {
+            continue;
+        }
+        std::vector<int> trail;
+        std::vector<int> nested;
+        if( !find_nested_path( *root.ptr, &container, trail, nested ) ) {
+            continue;
+        }
+        slash_container_ref ref;
+        ref.root = root.source;
+        ref.root_type = root.ptr->typeId();
+        ref.root_shell = container_root_shell( *root.ptr );
+        ref.nested = std::move( nested );
+        ref.container_type = container.typeId();
+        ref.path = ref_display_path( root, ref.nested );
+        return ref;
+    }
+    return std::nullopt;
+}
+
+auto slash_resolve_container( Character &who, const slash_container_ref &ref ) -> item *
+{
+    item *root = match_root( who, ref );
+    if( root == nullptr ) {
+        return nullptr;
+    }
+    item *container = walk_nested( root, ref.nested );
+    if( container == nullptr || container->typeId() != ref.container_type ) {
+        return nullptr;
+    }
+    return container;
+}
+
+auto slash_same_container( const slash_container_ref &a, const slash_container_ref &b ) -> bool
+{
+    return same_container_ref( a, b );
+}
+
 auto slash_source_label( const slash_source &source ) -> std::string
 {
     switch( source.kind ) {
@@ -418,6 +655,8 @@ auto slash_source_label( const slash_source &source ) -> std::string
             return "全部周围";
         case slash_source_kind::dragged_vehicle:
             return "Grabbed Vehicle（GR）";
+        case slash_source_kind::container:
+            return "容器";
     }
     return "未知";
 }
@@ -440,12 +679,14 @@ auto slash_row_matches( const slash_row &row, const std::string &needle ) -> boo
 auto slash_visible_rows( const slash_snapshot &snap, const std::string &needle,
                          slash_sort order ) -> std::vector<std::size_t>
 {
+    const std::vector<int> kept = ui2::list::filtered_indices(
+                                       snap.rows.size(), [&snap, &needle]( std::size_t i ) {
+        return slash_row_matches( snap.rows[i], needle );
+    } );
     std::vector<std::size_t> out;
-    out.reserve( snap.rows.size() );
-    for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
-        if( slash_row_matches( snap.rows[i], needle ) ) {
-            out.push_back( i );
-        }
+    out.reserve( kept.size() );
+    for( const int index : kept ) {
+        out.push_back( static_cast<std::size_t>( index ) );
     }
     std::stable_sort( out.begin(), out.end(),
     [&snap, order]( std::size_t a, std::size_t b ) {
@@ -487,11 +728,7 @@ auto slash_move_rows( Character &who, const slash_source &from, const slash_sour
         report.message = "没有勾选任何物品";
         return report;
     }
-    if( from.kind == to.kind &&
-        ( from.kind == slash_source_kind::inventory ||
-          from.kind == slash_source_kind::all_around ||
-          from.kind == slash_source_kind::dragged_vehicle ||
-          from.offset == to.offset ) ) {
+    if( same_endpoint( from, to ) ) {
         report.status = slash_move_status::same_source;
         report.message = "两栏指向同一个位置";
         return report;
@@ -596,10 +833,20 @@ auto slash_move_rows( Character &who, const slash_source &from, const slash_sour
                 return report;
             }
             if( to_view.kind != slash_source_kind::inventory &&
+                to_view.kind != slash_source_kind::container &&
                 ( it->has_flag( flag_NO_DROP ) || it->has_flag( flag_DESTROY_ON_DROP ) ) ) {
                 report.status = slash_move_status::no_drop;
                 report.message = "目标只能容纳容器内物品；物品留在原位";
                 return report;
+            }
+            if( to_view.kind == slash_source_kind::container ) {
+                const std::string reason =
+                    ui2::gear::container_rejection( *to_view.container, *it );
+                if( !reason.empty() ) {
+                    report.status = slash_move_status::no_space;
+                    report.message = "拒绝搬运：" + reason + "；物品留在原位";
+                    return report;
+                }
             }
             total_weight += it->weight();
             total_volume += it->volume();

@@ -11,6 +11,7 @@
 #include "flag.h"
 #include "game.h"
 #include "item.h"
+#include "item_contents.h"
 #include "map/map.h"
 #include "player_helpers.h"
 #include "slash_inventory.h"
@@ -67,6 +68,30 @@ auto item_count( const slash_snapshot &snap ) -> int
         total += row.count;
     }
     return total;
+}
+
+auto wear_container( avatar &you, const std::string &type ) -> item *
+{
+    if( you.wear_item( item::spawn( type ), false ) ) {
+        return nullptr;
+    }
+    return you.worn.as_vector().back();
+}
+
+auto insert_into( item &container, const std::string &type ) -> item *
+{
+    auto piece = item::spawn( type );
+    item *ptr = piece.get();
+    container.contents.insert_item( std::move( piece ) );
+    return ptr;
+}
+
+auto container_source( const slash_container_ref &ref ) -> slash_source
+{
+    slash_source source;
+    source.kind = slash_source_kind::container;
+    source.container = ref;
+    return source;
 }
 
 } // namespace
@@ -450,6 +475,140 @@ TEST_CASE( "slash dragged vehicle reports both grab states and refreshes in plac
     CHECK_FALSE( released.available );
     CHECK( released.rows.empty() );
     CHECK( released.problem == _( "Not dragging any vehicle!" ) );
+}
+
+TEST_CASE( "slash container source lists contents and keeps its identity after a move",
+           "[slash][container][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *bag = wear_container( you, "backpack" );
+    REQUIRE( bag != nullptr );
+    insert_into( *bag, "bandages" );
+    insert_into( *bag, "hammer" );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *bag );
+    REQUIRE( ref );
+    const slash_source source = container_source( *ref );
+
+    const slash_snapshot snap = build_slash_snapshot( you, source );
+    REQUIRE( snap.available );
+    REQUIRE( snap.rows.size() == 2 );
+    CHECK( find_row( snap, "bandages" ) != nullptr );
+    CHECK( find_row( snap, "hammer" ) != nullptr );
+    CHECK( slash_resolve_container( you, *ref ) == bag );
+
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_row *bandages = find_row( snap, "bandages" );
+    REQUIRE( bandages != nullptr );
+    const slash_move_report out = slash_move_rows( you, source, inventory,
+                                  { { slash_row_key( *bandages ) } } );
+    CHECK( out.status == slash_move_status::ok );
+    CHECK( out.moved == 1 );
+    CHECK( find_row( build_slash_snapshot( you, inventory ), "bandages" ) != nullptr );
+
+    // Contents changed, but the pane still points at the same container: the
+    // reference keys the container shell, not its content fingerprint.
+    REQUIRE( slash_resolve_container( you, *ref ) == bag );
+    const slash_snapshot after_out = build_slash_snapshot( you, source );
+    REQUIRE( after_out.available );
+    REQUIRE( after_out.rows.size() == 1 );
+    CHECK( find_row( after_out, "hammer" ) != nullptr );
+
+    const slash_row *remaining = find_row( after_out, "hammer" );
+    REQUIRE( remaining != nullptr );
+    const slash_move_report out_hammer = slash_move_rows( you, source, inventory,
+                                       { { slash_row_key( *remaining ) } } );
+    REQUIRE( out_hammer.status == slash_move_status::ok );
+    CHECK( bag->contents.empty() );
+
+    const slash_snapshot back = build_slash_snapshot( you, inventory );
+    const slash_row *hammer = find_row( back, "hammer" );
+    REQUIRE( hammer != nullptr );
+    const slash_move_report in = slash_move_rows( you, inventory, source,
+                                  { { slash_row_key( *hammer ) } } );
+    CHECK( in.status == slash_move_status::ok );
+    CHECK( in.moved == 1 );
+    REQUIRE( bag->contents.all_items_top().size() == 1 );
+    const slash_snapshot refilled = build_slash_snapshot( you, source );
+    REQUIRE( refilled.available );
+    CHECK( find_row( refilled, "hammer" ) != nullptr );
+}
+
+TEST_CASE( "slash container source includes nested containers",
+           "[slash][container][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *bag = wear_container( you, "backpack" );
+    REQUIRE( bag != nullptr );
+    item *inner = insert_into( *bag, "backpack" );
+    REQUIRE( inner != nullptr );
+    insert_into( *inner, "rock" );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *inner );
+    REQUIRE( ref );
+    CHECK( ref->nested.size() == 1 );
+    const slash_source source = container_source( *ref );
+    const slash_snapshot snap = build_slash_snapshot( you, source );
+    REQUIRE( snap.available );
+    REQUIRE( snap.rows.size() == 1 );
+    CHECK( find_row( snap, "rock" ) != nullptr );
+
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_row *rock = find_row( snap, "rock" );
+    REQUIRE( rock != nullptr );
+    const slash_move_report out = slash_move_rows( you, source, inventory,
+                                  { { slash_row_key( *rock ) } } );
+    CHECK( out.status == slash_move_status::ok );
+    CHECK( inner->contents.empty() );
+    CHECK( find_row( build_slash_snapshot( you, inventory ), "rock" ) != nullptr );
+}
+
+TEST_CASE( "slash container refuses an oversized item and keeps both sides",
+           "[slash][container][inventory]" )
+{
+    prepare_world();
+    avatar &you = get_avatar();
+    item &bottle = you.i_add( item::spawn( "bottle_plastic" ) );
+    you.i_add( item::spawn( "2x4" ) );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, bottle );
+    REQUIRE( ref );
+    const slash_source source = container_source( *ref );
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_snapshot before = build_slash_snapshot( you, inventory );
+    const slash_row *plank = find_row( before, "2x4" );
+    REQUIRE( plank != nullptr );
+
+    const slash_move_report report = slash_move_rows( you, inventory, source,
+                                   { { slash_row_key( *plank ) } } );
+    CHECK( report.status == slash_move_status::no_space );
+    CHECK( report.moved == 0 );
+    CHECK( report.message.find( "留在原位" ) != std::string::npos );
+    CHECK( bottle.contents.empty() );
+    CHECK( find_row( build_slash_snapshot( you, inventory ), "2x4" ) != nullptr );
+}
+
+TEST_CASE( "slash move rejects two panes naming the same container",
+           "[slash][container][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *bag = wear_container( you, "backpack" );
+    REQUIRE( bag != nullptr );
+    insert_into( *bag, "bandages" );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *bag );
+    REQUIRE( ref );
+    const slash_source source = container_source( *ref );
+    const slash_snapshot snap = build_slash_snapshot( you, source );
+    REQUIRE( snap.rows.size() == 1 );
+
+    const slash_move_report report = slash_move_rows( you, source, source, requests_for( snap ) );
+    CHECK( report.status == slash_move_status::same_source );
+    CHECK( report.moved == 0 );
+    CHECK( bag->contents.all_items_top().size() == 1 );
 }
 
 #if defined( TILES )
