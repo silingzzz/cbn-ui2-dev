@@ -423,6 +423,41 @@ auto anchor_after_action( Character &who, const aim_snapshot &snap,
         }
     }
 
+    // The acted instance is provably gone: the call site only omits the
+    // post-action fingerprint when its pointer left the inventory. What remains
+    // of the stack is exactly the recorded leftovers, with no `changed`
+    // allowance: a collider shares the reduced shape but never the leftovers'
+    // full identities. One matching row is the stack itself; none means the row
+    // left the list (whole-item consumption), which is a clear, not a collision
+    // the action already explained.
+    if( expected.changed > 0 && expected.result_identities.empty() ) {
+        const aim_expected_members leftovers{ .identities = expected.identities };
+        int found = -1;
+        int found_count = 0;
+        for( std::size_t i = 0; i < snap.rows.size(); ++i ) {
+            const aim_row &row = snap.rows[i];
+            if( row.source != selection.source ||
+                !holds_expected_members( who, row, leftovers ) ) {
+                continue;
+            }
+            found = static_cast<int>( i );
+            ++found_count;
+        }
+        if( found_count > 1 ) {
+            result.status = aim_anchor_status::ambiguous;
+            return result;
+        }
+        if( found_count == 1 ) {
+            result.status = aim_anchor_status::migrated;
+            result.row = found;
+            result.selection = aim_carried_selection_from(
+                                   who, snap, snap.rows[static_cast<std::size_t>( found )] );
+            return result;
+        }
+        result.status = aim_anchor_status::gone;
+        return result;
+    }
+
     // The leftover stack. An in-place change keeps the reduced shape (charges,
     // contents and rot are not part of it), a removal keeps the key, but neither
     // alone names the stack: a colliding row shares the shape, and the freed key

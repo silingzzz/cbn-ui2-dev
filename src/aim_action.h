@@ -12,9 +12,11 @@ class Character;
 
 /// PR-2A AIM-2: one-to-N item move command.
 ///
-/// This layer only builds the existing game activity request. It deliberately
-/// performs no capacity, weight, ownership or placement checks: `ACT_MOVE_ITEMS`
-/// decides all of that when the activity runs, so the UI cannot fork the rules.
+/// This layer only builds the existing game activity request. Capacity, weight
+/// and placement stay with `ACT_MOVE_ITEMS` when it runs, so the UI cannot fork
+/// the rules. The two conditions core uses to drop an item outright (liquid,
+/// owner that would object) come from core's `item_move_skip.h`, so a batch can
+/// count them instead of losing them silently.
 enum class aim_move_result {
     started,
     /// The stack slot no longer exists, is empty, or now holds another type.
@@ -30,6 +32,29 @@ struct aim_move_request {
     int stack_index = -1;
     itype_id type;
     int amount = 0;
+};
+
+/// One checked batch submission. `requests` holds only rows whose live instance
+/// the identity rule can name uniquely; the skipped counts are reported in the
+/// status line, so a batch never shrinks without saying so.
+struct aim_batch_plan {
+    std::vector<aim_move_request> requests;
+    int total = 0;
+    /// Largest `count` among the planned rows, used to clamp the amount field.
+    int row_max = 0;
+    int skipped_ambiguous = 0;
+    int skipped_changed = 0;
+    /// Checked rows that cannot be moved as a batch: not in the backpack.
+    int skipped_unmovable = 0;
+    /// Checked rows core's move activity would drop (liquids, foreign ownership),
+    /// counted through `item_move_skip_reason()` so the status line can say so.
+    int skipped_liquid = 0;
+    int skipped_owned = 0;
+    auto empty() const -> bool { return requests.empty(); }
+    auto skipped() const -> int {
+        return skipped_ambiguous + skipped_changed + skipped_unmovable +
+               skipped_liquid + skipped_owned;
+    }
 };
 
 /// The nine map tiles under and around the player, in screen order.
