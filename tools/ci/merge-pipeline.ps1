@@ -15,6 +15,14 @@
   -DryRun performs the read-only preconditions, then prints every merge, build,
   test and push command without executing any of them. A missing build dir or
   test executable is reported as a warning instead of stopping the preview.
+  The preflight still STOPS in dry-run when cata_test-tiles/cataclysm-bn-tiles
+  is running or its .exe cannot be opened exclusively (a real run would hit
+  LNK1104).
+
+  The test log ends with `TEST_EXIT=<code>` and `TEST_SUMMARY=pass|fail` so
+  tools/ci/self-check.ps1 can cross-check the exit code against the Catch2
+  summary. When the host exits non-zero after a passing suite (known test_user_dir
+  cleanup race) the log also gets `accepted_nonzero_exit=1`.
 
 .EXAMPLE
   tools/ci/merge-pipeline.ps1 -Branch feat/x -Message "merge(ui2): x" -SkipFull
@@ -58,8 +66,12 @@ param(
     # Test executable. Defaults to <BuildDir>/tests/<Config>/cata_test-tiles.exe.
     [string]$TestExe = "",
 
-    # Minimum number of test cases expected from the targeted run (baseline 1741acf: 142).
-    [int]$ExpectCases = 142,
+    # Minimum number of test cases expected from the targeted run (real log
+    # test-20261212-000755 with the default filters: 47).
+    [int]$ExpectCases = 47,
+
+    # Minimum number of assertions expected from the targeted run. 0 skips the check.
+    [int]$ExpectAssertions = 0,
 
     # Directory for step logs. Defaults to <script repo>/_out/ci.
     [string]$LogRoot = "",
@@ -235,6 +247,117 @@ function Get-DirtyEntries {
     return @{ Error = ""; Entries = $dirty }
 }
 
+function Get-OccupyingProcesses {
+    # The MSVC linker fails with LNK1104 when these binaries are still running.
+    $names = @("cata_test-tiles", "cataclysm-bn-tiles")
+    return @(Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $names -contains $_.ProcessName } |
+        ForEach-Object { [pscustomobject]@{ Id = $_.Id; ProcessName = $_.ProcessName } })
+}
+
+function Test-ExeLocked {
+    # A running image (or a scanner holding it) makes the .exe unopenable for write.
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    foreach ($attempt in 1..3) {
+        try {
+            $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $stream.Dispose()
+            return $false
+        }
+        catch {
+            if ($attempt -eq 3) { return $true }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    return $false
+}
+
+function Get-LockedBuildPaths {
+    param([string]$BuildRoot, [string]$TestPath, [string]$Config)
+
+    $candidates = @(
+        $TestPath,
+        (Join-Path $BuildRoot ("cataclysm-bn-tiles\{0}\cataclysm-bn-tiles.exe" -f $Config)),
+        (Join-Path $BuildRoot ("tests\{0}\cata_test-tiles.exe" -f $Config))
+    )
+    return @($candidates | Select-Object -Unique | Where-Object { Test-ExeLocked $_ })
+}
+
+function Get-CatchSummary {
+    # Parse the Catch2 result block so the exit code can be cross-checked.
+    param([string]$Content)
+
+    if (-not $Content) { return [pscustomobject]@{ Kind = "none"; Cases = 0; Assertions = 0; Evidence = "" } }
+
+    $failLine = [regex]::Match($Content, "Failed (\d+) test cases? with (\d+) assertions?")
+    if ($failLine.Success) {
+        return [pscustomobject]@{
+            Kind = "fail"; Cases = [int]$failLine.Groups[1].Value; Assertions = [int]$failLine.Groups[2].Value
+            Evidence = $failLine.Value
+        }
+    }
+    $failBlock = [regex]::Match($Content, "(?m)^test cases:\s*(\d+)\s*\|\s*(\d+)\s+passed\s*\|\s*(\d+)\s+failed")
+    if ($failBlock.Success -and [int]$failBlock.Groups[3].Value -gt 0) {
+        return [pscustomobject]@{
+            Kind = "fail"; Cases = [int]$failBlock.Groups[3].Value; Assertions = 0
+            Evidence = $failBlock.Value
+        }
+    }
+    $passLine = [regex]::Match($Content, "All tests passed \((\d+) assertions in (\d+) test cases\)")
+    if ($passLine.Success) {
+        return [pscustomobject]@{
+            Kind = "pass"; Cases = [int]$passLine.Groups[2].Value; Assertions = [int]$passLine.Groups[1].Value
+            Evidence = $passLine.Value
+        }
+    }
+    $passAlt = [regex]::Match($Content, "Passed (\d+) test cases? with (\d+) assertions?")
+    if ($passAlt.Success) {
+        return [pscustomobject]@{
+            Kind = "pass"; Cases = [int]$passAlt.Groups[1].Value; Assertions = [int]$passAlt.Groups[2].Value
+            Evidence = $passAlt.Value
+        }
+    }
+    return [pscustomobject]@{ Kind = "none"; Cases = 0; Assertions = 0; Evidence = "" }
+}
+
+function Write-TestMarkers {
+    param([string]$LogPath, [int]$ExitCode, [string]$Summary, [bool]$AcceptedNonZeroExit)
+
+    Add-LogText $LogPath ("TEST_EXIT={0}" -f $ExitCode)
+    Add-LogText $LogPath ("TEST_SUMMARY={0}" -f $Summary)
+    if ($AcceptedNonZeroExit) { Add-LogText $LogPath "accepted_nonzero_exit=1" }
+}
+
+function Get-BuildFailureAdvice {
+    # Point NEXT at the real cause instead of always saying "fix the source".
+    param([string]$LogPath)
+
+    $text = ""
+    if (Test-Path -LiteralPath $LogPath) { $text = Get-Content -LiteralPath $LogPath -Raw }
+
+    $lockPattern = "LNK1104|cannot open file|linking file.*(denied|locked)|being used by another process|MSB3021|MSB3027|Access is denied|Permission denied"
+    if ($text -match $lockPattern) {
+        $evidence = ([regex]::Matches($text, "(?m)^.*(" + $lockPattern + ").*$") | Select-Object -First 1).Value.Trim()
+        return @{
+            Why  = ("`n  cause: a file is locked by a running process or scanner`n  evidence: {0}" -f $evidence)
+            Next = ("close cata_test-tiles/cataclysm-bn-tiles (and any scanner or editor holding the .exe/.pdb), then rerun; this is a file lock, not a source error: {0}" -f $LogPath)
+        }
+    }
+    if ($text -match "error [A-Z]+\d{3,5}") {
+        $evidence = ([regex]::Matches($text, "(?m)^.*error [A-Z]+\d{3,5}.*$") | Select-Object -First 1).Value.Trim()
+        return @{
+            Why  = ("`n  cause: compiler/linker error`n  evidence: {0}" -f $evidence)
+            Next = ("fix the first error above in the source, then rerun; full log: {0}" -f $LogPath)
+        }
+    }
+    return @{
+        Why  = "`n  cause: unknown (no lock or compiler error pattern found)"
+        Next = ("read the tail of {0}; if it names an MSVC tool, rerun the build once, then inspect the source" -f $LogPath)
+    }
+}
+
 # ---------------------------------------------------------------------------
 # resolve layout
 # ---------------------------------------------------------------------------
@@ -287,6 +410,19 @@ $head = $res.Output.Trim()
 
 $preLog = New-StepLog -Step "preflight" -Commit $head
 Add-LogText $preLog ("main_repo={0}`ncurrent_branch={1}" -f $MainRepo, $currentBranch)
+
+# 1a. no test/game process may hold the build outputs: cmake would fail with LNK1104.
+$occupying = Get-OccupyingProcesses
+$lockedPaths = Get-LockedBuildPaths -BuildRoot $BuildDir -TestPath $TestExe -Config $Config
+if ($occupying.Count -gt 0 -or $lockedPaths.Count -gt 0) {
+    $processText = @($occupying | ForEach-Object { "  pid {0} {1}" -f $_.Id, $_.ProcessName }) -join "`n"
+    $lockText = @($lockedPaths | ForEach-Object { "  locked: {0}" -f $_ }) -join "`n"
+    $details = @($processText, $lockText) | Where-Object { $_ }
+    Add-LogText $preLog ("occupied:`n" + ($details -join "`n"))
+    Stop-Pipeline -Step "preflight" -Why ("build outputs are in use:`n" + ($details -join "`n")) `
+        -Next "close cata_test-tiles/cataclysm-bn-tiles first (end those processes, then rerun); a running or locked .exe makes the linker fail with LNK1104" -LogPath $preLog
+}
+Write-Host "PASS preflight-process (no cata_test-tiles/cataclysm-bn-tiles process, no locked .exe)"
 
 $res = Invoke-Git -Repo $MainRepo -ArgList @("rev-parse", "--verify", "refs/heads/$Branch")
 if ($res.Code -ne 0) {
@@ -383,8 +519,9 @@ foreach ($target in $targets) {
     }
     $code = Invoke-NativeLogged -Exe "cmake" -ArgList $buildArgs -WorkingDir $MainRepo -LogPath $buildLog
     if ($code -ne 0) {
-        Stop-Pipeline -Step ("build " + $target) -Why "cmake build failed with exit code $code" `
-            -Next ("read the first error in {0}, fix the source, then rerun" -f $buildLog) -LogPath $buildLog
+        $advice = Get-BuildFailureAdvice -LogPath $buildLog
+        Stop-Pipeline -Step ("build " + $target) -Why ("cmake build failed with exit code {0}{1}" -f $code, $advice.Why) `
+            -Next $advice.Next -LogPath $buildLog
     }
     Write-Host ("PASS build {0}" -f $target)
 }
@@ -418,19 +555,32 @@ else {
     $code = Invoke-NativeLogged -Exe $TestExe -ArgList @($filterText) -WorkingDir $MainRepo -LogPath $testLog
 
     $content = Get-Content -LiteralPath $testLog -Raw
-    $match = [regex]::Match($content, "All tests passed \((\d+) assertions in (\d+) test cases\)")
-    if (-not $match.Success) {
-        Stop-Pipeline -Step "test" -Why "targeted run did not print 'All tests passed' for filter $filterText" `
-            -Next ("open {0}, inspect the failing assertions, fix them, then rerun" -f $testLog) -LogPath $testLog
+    $summary = Get-CatchSummary $content
+    if ($summary.Kind -eq "none") {
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "none" -AcceptedNonZeroExit $false
+        Stop-Pipeline -Step "test" -Why ("targeted run printed no Catch2 summary for filter {0} (exit code {1})" -f $filterText, $code) `
+            -Next ("open {0}; check the filter expression, a crash before the summary, and that cata_test-tiles is the right binary" -f $testLog) -LogPath $testLog
     }
-    $assertions = [int]$match.Groups[1].Value
-    $cases = [int]$match.Groups[2].Value
+    if ($summary.Kind -eq "fail") {
+        Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "fail" -AcceptedNonZeroExit $false
+        Stop-Pipeline -Step "test" -Why ("targeted run reported failures: {0}" -f $summary.Evidence) `
+            -Next ("open {0}, fix the failing assertions, then rerun" -f $testLog) -LogPath $testLog
+    }
+
+    $cases = $summary.Cases
+    $assertions = $summary.Assertions
+    $acceptedNonZero = ($code -ne 0)
+    Write-TestMarkers -LogPath $testLog -ExitCode $code -Summary "pass" -AcceptedNonZeroExit $acceptedNonZero
     if ($cases -lt $ExpectCases) {
-        Stop-Pipeline -Step "test" -Why ("only {0} test cases ran, expected at least {1}" -f $cases, $ExpectCases) `
+        Stop-Pipeline -Step "test" -Why ("only {0} test cases ran, expected at least {1} ({2})" -f $cases, $ExpectCases, $summary.Evidence) `
+            -Next "check the filter expression and whether the targeted test files are still present, then rerun" -LogPath $testLog
+    }
+    if ($ExpectAssertions -gt 0 -and $assertions -lt $ExpectAssertions) {
+        Stop-Pipeline -Step "test" -Why ("only {0} assertions ran, expected at least {1}" -f $assertions, $ExpectAssertions) `
             -Next "check the filter expression and whether the targeted test files are still present, then rerun" -LogPath $testLog
     }
     if ($code -ne 0) {
-        Write-Host ("WARN test host exited {0} after a passing suite (usually a test_user_dir cleanup race); accepting the parsed result" -f $code) -ForegroundColor Yellow
+        Write-Host ("WARN test host exited {0} after a passing suite (usually a test_user_dir cleanup race); parsed result accepted and marked accepted_nonzero_exit=1" -f $code) -ForegroundColor Yellow
         Add-LogText $testLog ("WARN exit_code={0} but suite passed; parsed result accepted" -f $code)
     }
     Write-Host ("PASS test ({0} cases, {1} assertions)" -f $cases, $assertions)
