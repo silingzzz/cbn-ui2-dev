@@ -35,9 +35,24 @@ C++ flags used by all builds:
 
 Additional C++ flags used by optimized builds:
 
-/Z7  Generate embedded CodeView debug information
 /Ob1 Inline Function Expansion (1 = only when marked as such)
 /Oi  Generate Intrinsic Functions
+
+Debug information format (CMAKE_MSVC_DEBUG_INFORMATION_FORMAT below):
+
+Debug                   /Z7  embedded CodeView in every object file
+Release, RelWithDebInfo /Zi  CodeView in a shared program database (.pdb)
+
+Optimized builds must not use /Z7: it copies the full debug information into
+every object file, and the common static library exceeds the 4 GB COFF
+archive limit on a clean full rebuild (5.07 GB, lib.exe reports LNK1248 with
+image size 0x10413D6FD).  /Zi keeps the debug information in a single .pdb:
+the same Release archive is 2.71 GB and links.
+
+Debug keeps /Z7 so the Debug experience does not change.  A clean Debug full
+build still fails with LNK1248 because the unoptimized object code alone is
+4.22 GB, whatever the debug information format; that is a separate issue
+(the common library has to be split) and is not fixed here.
 
 Linker flags used by all builds:
 
@@ -52,7 +67,9 @@ No need to force /TLBID:1 because is default
 
 # Path has changed, so this configure run will find cl.exe
 # CMP0141 is set before project() in CMakeLists.txt so this variable is honored.
-set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")
+# Optimized configs use /Zi so the common archive stays below the 4 GB limit,
+# Debug keeps /Z7 (see the comment block above).
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<CONFIG:Debug>,Embedded,ProgramDatabase>")
 set(CMAKE_C_COMPILER   cl.exe)
 set(CMAKE_CXX_COMPILER ${CMAKE_C_COMPILER})
 set(CMAKE_CXX_FLAGS_INIT "\
