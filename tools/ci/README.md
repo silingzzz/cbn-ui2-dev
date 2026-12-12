@@ -61,3 +61,37 @@ non-zero `TEST_EXIT`.
 ```sh
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/selftest.ps1
 ```
+
+## Full suite gate
+
+`run-full-sharded.ps1` runs the whole `cata_test-tiles` suite as one serial
+process or as two shards in parallel, giving each shard its own working
+directory (junctions to the read-only resources, private `--user-dir`) and
+reading results back from a per-shard JUnit report.
+
+```sh
+# the gate: 2 shards, fixed seed, balanced with the pinned plan
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/run-full-sharded.ps1 `
+    -Mode sharded -Plan tools/ci/full-plan.tsv `
+    -KnownFailures tools/ci/full-known-failures.txt
+```
+
+`full-plan.tsv` is the duration table from a serial run (`<seconds>\t<name>`,
+lines that do not parse are ignored). It is pinned because the verified 2-shard
+failure set was measured with this split; a different composition is not
+equivalent. A `-Plan` that does not exist is an error, never a silent fallback.
+
+`-KnownFailures` lists the cases that already fail on this tree (the same 6 the
+serial run fails, so the gate is green today and red only on a new failure or a
+crashed shard). Without it every failed case makes the run red.
+
+Defaults matter: `-ShardCount 2` and `-RngSeed 1234567`. Two shards are the only
+parallel configuration that is both memory-safe and equivalent to the serial
+run: one process peaks at 10.36 GB working set, so a 23.66 GB host fits 2, and
+with the same seed the 2-shard failure set is exactly the serial one (6 cases)
+while 4 shards add 9 failures and 4 shards plus a serial bucket is unstable
+(12 then 14 failures). A larger `-ShardCount` is refused before anything runs,
+printing the safe count and the peak/total memory, and exits with code 2.
+
+The run log records the commit, the exe and its timestamp, the seed and the
+full command line of every shard, so a green log is reproducible.
