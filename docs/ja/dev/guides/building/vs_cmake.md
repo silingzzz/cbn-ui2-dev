@@ -142,7 +142,7 @@ cmake --build --preset windows-msvc-relwithdebinfo --target translations_compile
 cmake --install out\build\windows-tiles-sounds-x64-msvc --config RelWithDebInfo
 ```
 
-> **注:** 通常のターミナル（VS 開発者ターミナルではない）から `cmake --build` を実行すると、`CMakeUserPresets.json` に保存された VS 環境に依存します。このビルドプリセットは構成プリセットと同じ名前なので、`cmake --build --preset windows-tiles-sounds-x64-msvc` は通常の PowerShell からも動作し、VS Build Tools のみをインストールしたマシンでも同様です。このファイルがない場合は `setup.ps1` で再生成するか、VS 開発者コマンドプロンプトを使ってください。
+> **注:** 通常のターミナル（VS 開発者ターミナルではない）から `cmake --build` を実行すると、`CMakeUserPresets.json` に保存された VS 環境に依存します。このビルドプリセットは構成プリセットと同じ名前で、既定では `Release` 構成をビルドするため、`cmake --build --preset windows-tiles-sounds-x64-msvc` は通常の PowerShell からも動作し、VS Build Tools のみをインストールしたマシンでも同様です（Debug は `windows-msvc-debug` ビルドプリセットを使用）。このファイルがない場合は `setup.ps1` で再生成するか、VS 開発者コマンドプロンプトを使ってください。
 
 ---
 
@@ -222,3 +222,20 @@ Remove-Item -Force CMakeUserPresets.json
 ### 再構成時に CMakeUserPresets.json が "already exists" と表示される
 
 これは意図された動作です。カスタマイズを上書きしないよう、ファイルは最初の構成時だけ生成されます。デフォルトの生成内容に戻すには削除して `setup.ps1` を実行してください。
+
+### 既存のチェックアウトを更新した後に `Invalid Preset Name` が出る
+
+プリセット名の修正（2026-12）より前に構成したチェックアウトには、ビルドプリセット名が空文字列のルート `CMakeUserPresets.json`（生成ファイル、gitignore 対象）が残っていることがあります。CMake はビルドスクリプトより先にこのファイルを検証するため、すべての `cmake --preset` コマンドが次のエラーで失敗します:
+
+```
+CMakeUserPresets.json:5: Invalid Preset Name
+```
+
+`setup.ps1` は空の名前を検出すると、ファイルを `CMakeUserPresets.json.stale-<timestamp>.bak` に移動し、次の構成で再生成します。手動で直す場合はファイルを削除して再構成してください:
+
+```powershell
+Remove-Item -Force CMakeUserPresets.json
+cmake --preset windows-tiles-sounds-x64-msvc
+```
+
+再生成されたファイルのビルドプリセットは構成プリセットと同じ名前になり、既定で `Release` 構成をビルドします。
