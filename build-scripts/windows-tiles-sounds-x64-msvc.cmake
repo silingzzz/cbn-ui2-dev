@@ -40,6 +40,14 @@ include(${CMAKE_SOURCE_DIR}/build-scripts/VsDevCmd.cmake)
 if("${BUILD_PRESET_NAME}" STREQUAL "")
     get_filename_component(BUILD_PRESET_NAME "${CMAKE_PROJECT_INCLUDE_BEFORE}" NAME_WE)
 endif()
+# The generated build preset defaults to Release: a Debug full build currently
+# dies at link time (LNK1248), so a bare `cmake --build --preset <name>` must not
+# land there. Debug stays available through the windows-msvc-debug preset.
+if("${CMAKE_BUILD_TYPE}" STREQUAL "")
+    set(BUILD_PRESET_CONFIGURATION Release)
+else()
+    set(BUILD_PRESET_CONFIGURATION "${CMAKE_BUILD_TYPE}")
+endif()
 set(CONFIGURE_PRESET "windows-tiles-sounds-x64-msvc")
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/CMakeUserPresets.json")
     configure_file(

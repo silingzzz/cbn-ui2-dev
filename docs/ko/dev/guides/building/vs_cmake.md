@@ -142,7 +142,7 @@ cmake --build --preset windows-msvc-relwithdebinfo --target translations_compile
 cmake --install out\build\windows-tiles-sounds-x64-msvc --config RelWithDebInfo
 ```
 
-> **참고:** 일반 터미널(VS 개발자 터미널이 아님)에서 `cmake --build`를 실행하면 `CMakeUserPresets.json`에 저장된 VS 환경을 사용합니다. 이 빌드 사전 설정은 구성 사전 설정과 같은 이름이므로 `cmake --build --preset windows-tiles-sounds-x64-msvc`가 일반 PowerShell 창에서도 동작하며, VS Build Tools만 설치된 컴퓨터에서도 마찬가지입니다. 이 파일이 없으면 `setup.ps1`로 다시 생성하거나 VS 개발자 명령 프롬프트를 사용하세요.
+> **참고:** 일반 터미널(VS 개발자 터미널이 아님)에서 `cmake --build`를 실행하면 `CMakeUserPresets.json`에 저장된 VS 환경을 사용합니다. 이 빌드 사전 설정은 구성 사전 설정과 같은 이름이며 기본으로 `Release` 구성을 빌드하므로 `cmake --build --preset windows-tiles-sounds-x64-msvc`가 일반 PowerShell 창에서도 동작하며, VS Build Tools만 설치된 컴퓨터에서도 마찬가지입니다(Debug는 `windows-msvc-debug` 빌드 사전 설정 사용). 이 파일이 없으면 `setup.ps1`로 다시 생성하거나 VS 개발자 명령 프롬프트를 사용하세요.
 
 ---
 
@@ -222,3 +222,20 @@ Remove-Item -Force CMakeUserPresets.json
 ### 재구성할 때 CMakeUserPresets.json이 "already exists"라고 표시됨
 
 의도된 동작입니다. 사용자 지정 설정을 덮어쓰지 않도록 이 파일은 최초 구성에서만 생성됩니다. 기본 생성 내용으로 초기화하려면 삭제한 뒤 `setup.ps1`을 실행하세요.
+
+### 기존 체크아웃을 업데이트한 뒤 `Invalid Preset Name` 오류
+
+사전 설정 이름 수정 이전(2026-12)에 구성한 체크아웃에는 빌드 사전 설정 이름이 빈 문자열인 루트 `CMakeUserPresets.json`(생성 파일, gitignore 대상)이 남아 있을 수 있습니다. CMake는 빌드 스크립트보다 먼저 이 파일을 검사하므로 모든 `cmake --preset` 명령이 다음 오류로 실패합니다:
+
+```
+CMakeUserPresets.json:5: Invalid Preset Name
+```
+
+`setup.ps1`은 빈 이름을 감지하면 파일을 `CMakeUserPresets.json.stale-<timestamp>.bak`로 옮기고 다음 구성에서 다시 생성합니다. 직접 고치려면 파일을 삭제하고 다시 구성하세요:
+
+```powershell
+Remove-Item -Force CMakeUserPresets.json
+cmake --preset windows-tiles-sounds-x64-msvc
+```
+
+다시 생성된 파일의 빌드 사전 설정은 구성 사전 설정과 같은 이름을 사용하며 기본으로 `Release` 구성을 빌드합니다.

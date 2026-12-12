@@ -52,6 +52,30 @@ $allOk = $true
 $vsPath = $null
 
 # ---------------------------------------------------------------------------
+# Check: stale CMakeUserPresets.json from an older revision
+# Revisions before the preset-name fix generated a build preset with an empty
+# name. CMake validates that file before any CMake code runs, so every
+# `cmake --preset` invocation fails with "Invalid Preset Name" until the file
+# is gone. The file is generated and gitignored, so move it aside (keeping a
+# .bak copy) and let the configure below regenerate it.
+# ---------------------------------------------------------------------------
+$userPresetsPath = Join-Path $PSScriptRoot "CMakeUserPresets.json"
+if (Test-Path $userPresetsPath) {
+    $userPresetsRaw = Get-Content $userPresetsPath -Raw
+    if ($userPresetsRaw -match '"name"\s*:\s*""') {
+        $userPresetsBackup = "$userPresetsPath.stale-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".bak"
+        Move-Item -Force $userPresetsPath $userPresetsBackup
+        Write-Header "Stale CMakeUserPresets.json found"
+        Write-Info "An older revision generated a build preset with an empty name,"
+        Write-Info "which makes cmake fail with:"
+        Write-Info "  CMakeUserPresets.json:5: Invalid Preset Name"
+        Write-Info "It was moved to: $(Split-Path -Leaf $userPresetsBackup)"
+        Write-Info "The configure below regenerates it; delete the .bak file once"
+        Write-Info "the new configure succeeds."
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Check: cmake
 # ---------------------------------------------------------------------------
 Write-Header "Checking prerequisites"
@@ -89,14 +113,14 @@ if (-not (Test-Path $vsWhere)) {
     Write-Info "Required workload: 'Desktop development with C++'"
     $allOk = $false
 } else {
-    $vsPath = & $vsWhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>&1
+    $vsPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>&1
     if (-not $vsPath -or $vsPath -match "^Error") {
         Write-Fail "Visual Studio 2022 with C++ tools not found."
         Write-Info "In the Visual Studio Installer, ensure the"
         Write-Info "'Desktop development with C++' workload is installed."
         $allOk = $false
     } else {
-        $vsVersion = & $vsWhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property catalog_productDisplayVersion 2>&1
+        $vsVersion = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property catalog_productDisplayVersion 2>&1
         Write-Ok "Visual Studio $vsVersion at: $vsPath"
     }
 }

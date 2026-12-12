@@ -206,10 +206,12 @@ cmake --install out\build\windows-tiles-sounds-x64-msvc --config RelWithDebInfo
 
 > **Note:** `cmake --build` from a plain terminal (not a VS Developer
 > terminal) relies on the baked VS environment in `CMakeUserPresets.json`.
-> That build preset is named after the configure preset, so
+> That build preset is named after the configure preset and builds the
+> `Release` configuration by default, so
 > `cmake --build --preset windows-tiles-sounds-x64-msvc` works from a normal
 > PowerShell window, including on machines that have only the VS Build Tools
-> installed. If the file is missing, run `setup.ps1` to regenerate it, or use a
+> installed (use the `windows-msvc-debug` build preset for Debug). If the file
+> is missing, run `setup.ps1` to regenerate it, or use a
 > VS Developer Command Prompt instead.
 
 ---
@@ -307,3 +309,26 @@ Remove-Item -Force CMakeUserPresets.json
 This is intentional. The file is only generated on first configure to
 avoid overwriting your customisations. If you want to reset it to the
 default generated content, delete it and run `setup.ps1`.
+
+### `Invalid Preset Name` after updating an existing checkout
+
+A checkout configured before the preset-name fix (2026-12) can still contain a
+root `CMakeUserPresets.json` (generated and gitignored) whose build preset has
+an empty name. CMake validates that file before any build script runs, so every
+`cmake --preset` command fails with:
+
+```
+CMakeUserPresets.json:5: Invalid Preset Name
+```
+
+`setup.ps1` detects the empty name, moves the file to
+`CMakeUserPresets.json.stale-<timestamp>.bak` and regenerates it on the next
+configure. To fix it by hand, delete the file and reconfigure:
+
+```powershell
+Remove-Item -Force CMakeUserPresets.json
+cmake --preset windows-tiles-sounds-x64-msvc
+```
+
+The regenerated file names its build preset after the configure preset and
+builds the `Release` configuration by default.
