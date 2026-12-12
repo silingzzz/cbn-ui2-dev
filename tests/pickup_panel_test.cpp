@@ -98,14 +98,17 @@ auto make_state( std::vector<std::list<item_stack::iterator>> rows, int rows_per
 
 auto add_parent_with_children( pickup_panel_testing_stack &stack ) -> void
 {
-    auto parent_iter = stack.insert_with_return( item::spawn( "backpack" ) );
-    auto first_child = stack.insert_with_return( item::spawn( "jeans" ) );
-    auto second_child = stack.insert_with_return( item::spawn( "longshirt" ) );
+    stack.insert_with_return( item::spawn( "backpack" ) );
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    // Inserting into a location_vector reallocates the item pointer buffer behind
+    // every iterator it handed out before, so capture them only once it is full.
+    const auto iters = iterators_of( stack );
 
     drop_token_provider &provider = drop_token::get_provider();
     const item_drop_token parent_token = provider.make_next( calendar::turn );
-    *( *parent_iter )->drop_token = parent_token;
-    for( const item_stack::iterator &child : { first_child, second_child } ) {
+    *( *iters[0] )->drop_token = parent_token;
+    for( const item_stack::iterator &child : { iters[1], iters[2] } ) {
         *( *child )->drop_token = provider.make_next( calendar::turn );
         ( *child )->drop_token->parent_number = parent_token.drop_number;
     }
@@ -114,7 +117,8 @@ auto add_parent_with_children( pickup_panel_testing_stack &stack ) -> void
 /// Restores the ImGui overlay and the shell after a case that brings them up
 /// headless, so the next case starts from the same closed state. Every piece of
 /// global state the case can touch is saved and put back, including the shell
-/// bar the standalone open hides.
+/// bar the standalone open hides and the panel session a case may leave open;
+/// the destructor runs on REQUIRE failures too, so a red case cannot leak it.
 struct imgui_overlay_scope {
     imgui_overlay_scope()
         : was_open( cata_imgui::is_open() )
@@ -122,6 +126,9 @@ struct imgui_overlay_scope {
     ~imgui_overlay_scope() {
         ui2::shell::close_all();
         ui2::shell::set_shell_bar_visible( was_shell_bar_visible );
+        // The panel rows hold item_stack iterators into the case's stack; that
+        // stack dies with the case, so the session must not outlive it.
+        ui2::pickup_panel::reset_session();
         if( cata_imgui::is_open() != was_open ) {
             cata_imgui::toggle();
         }
