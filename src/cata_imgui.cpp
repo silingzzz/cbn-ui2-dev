@@ -560,6 +560,7 @@ void init( SDL_Window *window, SDL_Renderer *renderer )
     // The project palette must win over the framework default, so apply it last.
     ImGui::StyleColorsDark();
     ::ui2::style::apply();
+    ::ui2::style::apply_font_scale_from_options();
 
     // Font atlas must exist before the renderer backend builds its texture.
     load_cjk_font();
@@ -581,6 +582,14 @@ void init( SDL_Window *window, SDL_Renderer *renderer )
     g_initialized = true;
     g_open = enabled_by_env;
     DebugLog( DL::Info, DC::Main ) << "ImGui prototype: initialized";
+}
+
+void refresh_ui2_font_scale()
+{
+    if( !g_initialized ) {
+        return;
+    }
+    ::ui2::style::apply_font_scale_from_options();
 }
 
 void shutdown()

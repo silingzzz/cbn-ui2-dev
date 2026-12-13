@@ -19,6 +19,7 @@
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_shell.h"
+#include "cata_imgui_ui2_style.h"
 #include "game.h"
 #include "input.h"
 #include "inventory.h"
@@ -26,6 +27,7 @@
 #include "item_category.h"
 #include "item_move_skip.h"
 #include "map/map.h"
+#include "options.h"
 #include "options_helpers.h"
 #include "player_activity.h"
 #include "player_helpers.h"
@@ -6536,6 +6538,63 @@ TEST_CASE( "aim F1 key table keeps selection checks and scroll", "[aim][ui]" )
     io.AddKeyEvent( ImGuiMod_Ctrl, false );
     frame();
     CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::batch_move );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "ui2 option defaults keep the current look", "[aim][ui]" )
+{
+    // Both settings ship with the values that reproduce today's behavior:
+    // 100% text and a visible key bar.
+    CHECK( get_option<std::string>( "UI2_FONT_SCALE" ) == "100" );
+    CHECK( get_option<bool>( "UI2_KEYBAR" ) );
+}
+
+TEST_CASE( "ui2 font scale applies to FontScaleMain", "[aim][ui]" )
+{
+    CHECK( ui2::style::font_scale_percent( "100" ) == 100 );
+    CHECK( ui2::style::font_scale_percent( "110" ) == 110 );
+    CHECK( ui2::style::font_scale_percent( "125" ) == 125 );
+    // Hand-edited or future values fall back to the current size.
+    CHECK( ui2::style::font_scale_percent( "bogus" ) == 100 );
+
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    CHECK( ui2::style::apply_font_scale( 100 ) == Approx( 1.0f ) );
+    CHECK( ImGui::GetStyle().FontScaleMain == Approx( 1.0f ) );
+    CHECK( ui2::style::apply_font_scale( 110 ) == Approx( 1.10f ) );
+    CHECK( ImGui::GetStyle().FontScaleMain == Approx( 1.10f ) );
+    CHECK( ui2::style::apply_font_scale( 125 ) == Approx( 1.25f ) );
+    CHECK( ImGui::GetStyle().FontScaleMain == Approx( 1.25f ) );
+    // Reapplying the same step must not multiply the live value.
+    CHECK( ui2::style::apply_font_scale( 125 ) == Approx( 1.25f ) );
+    CHECK( ImGui::GetStyle().FontScaleMain == Approx( 1.25f ) );
+}
+
+TEST_CASE( "ui2 key bar option hides the footer bar", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    // Default true draws the bar and records its rectangles.
+    REQUIRE_FALSE( ui2::aim::aim_keybar_shown_text().empty() );
+    REQUIRE( ui2::aim::keybar_geometry().valid );
+
+    {
+        override_option keybar( "UI2_KEYBAR", "false" );
+        frame();
+        CHECK( ui2::aim::aim_keybar_shown_text().empty() );
+        CHECK_FALSE( ui2::aim::keybar_geometry().valid );
+    }
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();

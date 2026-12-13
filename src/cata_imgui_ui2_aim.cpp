@@ -37,6 +37,7 @@
 #include "item_move_skip.h"
 #include "map/map.h"
 #include "messages.h"
+#include "options.h"
 #include "output.h"
 #include "string_formatter.h"
 #include "translations.h"
@@ -2479,6 +2480,11 @@ auto aim_keybar_shown_text() -> std::string
     return g_keybar_shown;
 }
 
+auto keybar_enabled() -> bool
+{
+    return get_option<bool>( "UI2_KEYBAR" );
+}
+
 auto keybar_geometry() -> aim_keybar_geometry
 {
     return g_keybar_geometry;
@@ -3201,7 +3207,11 @@ void draw()
     // line + their spacing). The hint line is reserved even when nothing is
     // selected so the list height never jumps when a row is picked.
     const auto &footer_style = ImGui::GetStyle();
-    const float footer_height = ImGui::GetTextLineHeight() * 4.0f +
+    // The key bar occupies one of the reserved footer lines. Hiding it in the
+    // option menu must hand that line back to the list instead of leaving a
+    // blank band at the bottom of the panel.
+    const bool keybar_visible = keybar_enabled();
+    const float footer_height = ImGui::GetTextLineHeight() * ( keybar_visible ? 4.0f : 3.0f ) +
                                 footer_style.ItemSpacing.y * 6.0f + 1.0f;
     const float content_height = -footer_height;
     // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
@@ -4233,25 +4243,31 @@ void draw()
     const aim_keybar_context key_context =
         aim_keybar_context_now( snap, has_focused_row, row_key_allowed,
                                 row_nav_focused );
-    const std::string keybar = aim_keybar_text( key_context );
-    g_keybar_shown = keybar;
-    ImGui::TextWrapped( "%s", keybar.c_str() );
-    {
-        const ImVec2 text_min = ImGui::GetItemRectMin();
-        const ImVec2 text_max = ImGui::GetItemRectMax();
-        const ImVec2 panel_min = ImGui::GetWindowPos();
-        const ImVec2 panel_size = ImGui::GetWindowSize();
-        const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
-        const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
-        g_keybar_geometry = {
-            .valid = true,
-            .panel = { .x0 = panel_min.x, .y0 = panel_min.y,
-                       .x1 = panel_min.x + panel_size.x, .y1 = panel_min.y + panel_size.y },
-            .clip = { .x0 = clip_min.x, .y0 = clip_min.y,
-                      .x1 = clip_max.x, .y1 = clip_max.y },
-            .text = { .x0 = text_min.x, .y0 = text_min.y,
-                      .x1 = text_max.x, .y1 = text_max.y },
-        };
+    // The setting gates drawing only. The same context still drives the Ctrl
+    // shortcuts and row hotkeys below, so hiding the bar never disables a key.
+    g_keybar_shown.clear();
+    g_keybar_geometry = {};
+    if( keybar_visible ) {
+        const std::string keybar = aim_keybar_text( key_context );
+        g_keybar_shown = keybar;
+        ImGui::TextWrapped( "%s", keybar.c_str() );
+        {
+            const ImVec2 text_min = ImGui::GetItemRectMin();
+            const ImVec2 text_max = ImGui::GetItemRectMax();
+            const ImVec2 panel_min = ImGui::GetWindowPos();
+            const ImVec2 panel_size = ImGui::GetWindowSize();
+            const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
+            const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
+            g_keybar_geometry = {
+                .valid = true,
+                .panel = { .x0 = panel_min.x, .y0 = panel_min.y,
+                           .x1 = panel_min.x + panel_size.x, .y1 = panel_min.y + panel_size.y },
+                .clip = { .x0 = clip_min.x, .y0 = clip_min.y,
+                          .x1 = clip_max.x, .y1 = clip_max.y },
+                .text = { .x0 = text_min.x, .y0 = text_min.y,
+                          .x1 = text_max.x, .y1 = text_max.y },
+            };
+        }
     }
     // One clipped line inside the fixed footer band: truncate it to the panel
     // width at a code-point boundary so a long notice and its omitted-count

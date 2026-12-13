@@ -399,6 +399,11 @@ auto aim_keybar_context_now( const aim_snapshot &snap, bool focused_row,
 /// instead of truncating, so this is the whole advertised set.
 auto aim_keybar_shown_text() -> std::string;
 
+/// Whether the persistent key bar is enabled (UI2_KEYBAR). Read on every draw
+/// so a settings change reaches the next frame; exposed so a test can assert
+/// the gate without a frame.
+auto keybar_enabled() -> bool;
+
 /// Screen-space rectangles recorded by the last drawn frame for the key bar.
 struct aim_keybar_geometry {
     bool valid = false;

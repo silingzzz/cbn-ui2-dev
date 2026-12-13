@@ -2592,6 +2592,19 @@ void options_manager::add_options_graphics()
          translate_marker( "Enable the experimental ImGui overlay used for UI development.  Press F10 in game to toggle the window.  Requires restart." ),
          true, COPT_CURSES_HIDE
        );
+
+    add( "UI2_FONT_SCALE", graphics, translate_marker( "UI 2.0 font scale" ),
+    translate_marker( "Font and line scale for the ImGui overlay.  Applies immediately." ), {
+        { "100", translate_marker( "100%" ) },
+        { "110", translate_marker( "110%" ) },
+        { "125", translate_marker( "125%" ) }
+    },
+    "100", COPT_CURSES_HIDE );
+
+    add( "UI2_KEYBAR", graphics, translate_marker( "UI 2.0 key bar" ),
+         translate_marker( "Show the hotkey bar at the bottom of the UI 2.0 item panel.  Applies immediately." ),
+         true, COPT_CURSES_HIDE
+       );
 #endif
     add( "FRAMEBUFFER_ACCEL", graphics, translate_marker( "Software framebuffer acceleration" ),
          translate_marker( "Use hardware acceleration for the framebuffer when using software rendering.  Requires restart." ),
@@ -4519,6 +4532,10 @@ void options_manager::cache_to_globals()
             preload_config::tristate_from_string(
                 ::get_option<std::string>( "TEXTURE_STREAMING" ) ) );
     }
+    // A UI 2.0 setting change must reach the live ImGui style without waiting
+    // for a restart. The refresh is a no-op before ImGui has been initialized,
+    // which is exactly the state while options are first loaded.
+    cata_imgui::refresh_ui2_font_scale();
 #endif
 }
 

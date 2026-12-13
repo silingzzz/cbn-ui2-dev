@@ -46,6 +46,10 @@ auto process_event( const SDL_Event &event ) -> bool;
 /// Create the ImGui context and backends.  No-op when the feature flag is off.
 void init( SDL_Window *window, SDL_Renderer *renderer );
 
+/// Re-read UI2_FONT_SCALE and apply it to the live ImGui style.  No-op until
+/// init() has created the context, so the option load/save paths can call it.
+void refresh_ui2_font_scale();
+
 void shutdown();
 
 auto is_open() -> bool;
