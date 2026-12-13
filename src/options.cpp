@@ -4245,10 +4245,22 @@ std::string options_manager::show( bool ingame, const bool world_options_only,
     bool terminal_size_changed = false;
     bool force_tile_change = false;
     bool colored_lighting_changed = false;
+#if defined(TILES)
+    // Set when the player changed IMGUI_PROTOTYPE on this native page: that is
+    // as explicit as the settings overlay, so it must start outranking
+    // CBN_IMGUI from the next start on.
+    bool ui2_toggle_changed = false;
+#endif
 
     for( auto &iter : OPTIONS_OLD ) {
         if( iter.second != OPTIONS[iter.first] ) {
             options_changed = true;
+
+#if defined(TILES)
+            if( iter.first == "IMGUI_PROTOTYPE" ) {
+                ui2_toggle_changed = true;
+            }
+#endif
 
             if( iter.second.getPage() == world_default ) {
                 world_options_changed = true;
@@ -4298,6 +4310,11 @@ std::string options_manager::show( bool ingame, const bool world_options_only,
             refresh_display();
 
             save();
+#if defined(TILES)
+            if( ui2_toggle_changed ) {
+                cata_imgui::mark_prototype_explicit( true );
+            }
+#endif
             if( ingame && world_options_changed ) {
                 world_generator->active_world->info->WORLD_OPTIONS = ACTIVE_WORLD_OPTIONS;
                 world_generator->active_world->info->save();

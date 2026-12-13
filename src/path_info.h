@@ -38,6 +38,7 @@ std::string options();
 std::string panel_options();
 std::string preload();
 std::string safemode();
+std::string ui2_prefs();
 std::string shaders();
 std::string distraction();
 std::string savedir();

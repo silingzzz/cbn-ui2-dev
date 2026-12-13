@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <utility>
@@ -31,6 +32,7 @@
 #include "map/map.h"
 #include "options.h"
 #include "options_helpers.h"
+#include "path_info.h"
 #include "player_activity.h"
 #include "player_helpers.h"
 
@@ -6659,6 +6661,95 @@ TEST_CASE( "ui2 settings shell and key table entries share one state",
 
     ui2::settings::close();
     ui2::reset_session();
+}
+
+namespace
+{
+
+/// The "player changed IMGUI_PROTOTYPE" marker is one bit in
+/// config/ui2_prefs.json. Each marker test starts and ends with no marker, in
+/// the throwaway user dir the test runner creates.
+struct prototype_marker_guard {
+    prototype_marker_guard() {
+        std::error_code ignored;
+        std::filesystem::remove( PATH_INFO::ui2_prefs(), ignored );
+        cata_imgui::reset_prototype_explicit_for_test();
+    }
+    ~prototype_marker_guard() {
+        std::error_code ignored;
+        std::filesystem::remove( PATH_INFO::ui2_prefs(), ignored );
+        cata_imgui::reset_prototype_explicit_for_test();
+    }
+    prototype_marker_guard( const prototype_marker_guard & ) = delete;
+    auto operator=( const prototype_marker_guard & ) -> prototype_marker_guard & = delete;
+};
+
+} // namespace
+
+TEST_CASE( "ui2 starts when the player never changed the option", "[ui][settings]" )
+{
+    const prototype_marker_guard clean;
+    // Judgement A: CBN_IMGUI still forces the overlay on when the player never
+    // touched IMGUI_PROTOTYPE, even if an older build left `false` in
+    // options.json (that value was a serialized default, not a choice).
+    CHECK( cata_imgui::prototype_enabled( /*env_hook=*/true, /*option_value=*/true,
+                                          /*option_explicit=*/false ) );
+    CHECK( cata_imgui::prototype_enabled( true, false, false ) );
+    // Judgement C: no environment hook and no explicit choice keeps the shipped
+    // default, which is on.
+    CHECK( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    CHECK( cata_imgui::prototype_enabled( false, true, false ) );
+}
+
+TEST_CASE( "ui2 explicit choice outranks CBN_IMGUI", "[ui][settings]" )
+{
+    // Judgement B: after an explicit off the stored value decides, so the
+    // environment hook no longer turns the overlay back on.
+    CHECK_FALSE( cata_imgui::prototype_enabled( /*env_hook=*/true, /*option_value=*/false,
+                 /*option_explicit=*/true ) );
+    CHECK_FALSE( cata_imgui::prototype_enabled( false, false, true ) );
+    // An explicit choice that happens to match the default stays authoritative
+    // in both directions.
+    CHECK( cata_imgui::prototype_enabled( true, true, true ) );
+    CHECK( cata_imgui::prototype_enabled( false, true, true ) );
+}
+
+TEST_CASE( "ui2 settings switch records an explicit player choice", "[ui][settings]" )
+{
+    ui2::reset_session();
+    const prototype_marker_guard clean;
+    const settings_no_persist_guard no_persist;
+    override_option ui2( "IMGUI_PROTOTYPE", "true" );
+
+    REQUIRE_FALSE( cata_imgui::prototype_explicitly_set() );
+    // Exactly the setter the overlay's on/off radio calls.
+    ui2::settings::set_ui2_enabled( false );
+    CHECK_FALSE( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    CHECK( cata_imgui::prototype_explicitly_set() );
+    // Judgement B judged on the value the option store now holds: the overlay
+    // itself records the choice, and the startup decision honours it.
+    CHECK_FALSE( cata_imgui::prototype_enabled(
+                     /*env_hook=*/true, get_option<bool>( "IMGUI_PROTOTYPE" ),
+                     cata_imgui::prototype_explicitly_set() ) );
+
+    ui2::settings::set_ui2_enabled( true );
+    CHECK( cata_imgui::prototype_enabled( true, get_option<bool>( "IMGUI_PROTOTYPE" ),
+                                          cata_imgui::prototype_explicitly_set() ) );
+}
+
+TEST_CASE( "ui2 explicit choice survives a restart", "[ui][settings]" )
+{
+    const prototype_marker_guard clean;
+    REQUIRE_FALSE( cata_imgui::prototype_explicitly_set() );
+
+    cata_imgui::mark_prototype_explicit( /*persist=*/true );
+    // Forget the in-memory cache: that is the state a new process is in before
+    // init() runs, so the marker has to come back from the file.
+    cata_imgui::reset_prototype_explicit_for_test();
+    CHECK( cata_imgui::prototype_explicitly_set() );
+    // And the decision after that restart still ignores CBN_IMGUI.
+    CHECK_FALSE( cata_imgui::prototype_enabled( true, false,
+                 cata_imgui::prototype_explicitly_set() ) );
 }
 
 TEST_CASE( "ui2 settings font scale reaches FontScaleMain immediately",
