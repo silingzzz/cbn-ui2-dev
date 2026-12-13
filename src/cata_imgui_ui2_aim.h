@@ -422,6 +422,27 @@ auto aim_list_scroll_y() -> float;
 /// Whether the F1 key table was open in the last drawn frame.
 auto aim_keys_help_open() -> bool;
 
+/// Screen-space rectangles recorded by the last drawn frame for the F1 key
+/// table. `window` is the modal popup, `body` its scrolling child. The table is
+/// sized and centred from `ImGuiIO::DisplaySize` every frame, so a regression
+/// can assert it fits 1366x768 (and still fits after a 1920->1366 resize)
+/// without a renderer. `widest_row` against `row_width` separates a row that
+/// scrolls from one whose text is cut off at the right edge.
+struct aim_key_table_geometry {
+    bool valid = false;
+    aim_rect window;
+    aim_rect body;
+    /// Widest catalog row and the width the body leaves for a row. A row wider
+    /// than `row_width` is cut at the right edge: the body has no horizontal
+    /// scrollbar, so that tail is text the player cannot read.
+    float widest_row = 0.0f;
+    float row_width = 0.0f;
+    /// The rows need more height than the body: they scroll, which is the
+    /// intended behaviour and not a clip.
+    bool body_scroll_y = false;
+};
+auto key_table_geometry() -> aim_key_table_geometry;
+
 /// Open the shared settings overlay from the F1 key table. The table closes so
 /// the settings window is not buried behind a modal popup; both entries (this
 /// one and the F10 shell) call the same ui2::settings state.

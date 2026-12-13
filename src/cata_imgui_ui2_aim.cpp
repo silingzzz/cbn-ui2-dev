@@ -3,6 +3,7 @@
 #if defined( TILES )
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -24,6 +25,7 @@
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
+#include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
@@ -120,6 +122,11 @@ bool g_has_handled_key = false;
 // F1 poll and the inside close path cannot both toggle it in one frame.
 bool g_help_requested = false;
 bool g_help_shown = false;
+// Rectangles of the F1 key table and its scrolling body in the last drawn
+// frame, plus whether the body scrolls. The table is sized from the draw space,
+// so a regression asserts it stays inside 1366x768 and after a resize instead of
+// trusting the constant.
+ui2::aim::aim_key_table_geometry g_key_table_geometry;
 // Key bar telemetry for the width judgement: the text as fitted and the three
 // rectangles it can be compared against.
 std::string g_keybar_shown;
@@ -150,6 +157,32 @@ bool g_status_overflow = false;
 // slot keeps the check while a colliding same-type stack that takes the slot is
 // never adopted. Re-validated once per frame, like the selection.
 std::vector<aim_carried_selection> g_checked_anchors;
+
+/// Rows the key bar reserves at the current window width. The advertised set is
+/// the widest the bar can get in this item state: focus and an open popup only
+/// remove entries, so the list keeps its height when the F1 table opens and
+/// closes. Cheap enough to recompute each frame and exact for the live font, so
+/// 125% text (or a longer translation) reserves its second line instead of
+/// drawing over the status line below.
+auto keybar_reserved_rows() -> float
+{
+    const float line_height = std::max( 1.0f, ImGui::GetTextLineHeight() );
+    const float width = ImGui::GetContentRegionAvail().x;
+    const ui2::aim::aim_keybar_context widest{
+        .row_selected = true,
+        .checked = static_cast<int>( g_checked_anchors.size() ),
+        .window_focused = true,
+        .focused_row = true,
+        .row_key_allowed = true,
+        .row_activation = true,
+    };
+    const std::string text = ui2::aim::aim_keybar_text( widest );
+    const ImVec2 size = ImGui::CalcTextSize( text.c_str(), nullptr, false, width );
+    // Wrapped text is always a whole number of lines; rounding keeps a 1.0000001
+    // line from stealing a row from the list.
+    return std::max( 1.0f, std::round( size.y / line_height ) );
+}
+
 bool g_scroll_to_selected = false;
 // Navigation captured at the SDL event layer, applied by draw() against the
 // current filter. Keeping it out of ImGui's key state makes it independent of
@@ -1644,6 +1677,7 @@ void set_open( bool open )
         g_container_picker_visible = false;
         g_help_requested = false;
         g_help_shown = false;
+        g_key_table_geometry = {};
         g_hit_press = aim_hit_press{};
         g_mouse_clicks.clear();
         g_row_tooltip_timer = {};
@@ -1881,6 +1915,7 @@ void reset_session()
     g_container_picker_visible = false;
     g_help_requested = false;
     g_help_shown = false;
+    g_key_table_geometry = {};
     g_last_handled_key = aim_key_id::dismiss;
     g_has_handled_key = false;
     g_keybar_shown.clear();
@@ -2577,12 +2612,18 @@ auto aim_keys_help_open() -> bool
     return g_help_shown;
 }
 
+auto key_table_geometry() -> aim_key_table_geometry
+{
+    return g_key_table_geometry;
+}
+
 void open_settings_from_key_table()
 {
     // The table is a modal popup, so the settings window must not open behind
     // it: drop the table first, then hand the request to the shared overlay.
     g_help_requested = false;
     g_help_shown = false;
+    g_key_table_geometry = {};
     ui2::settings::open( ui2::settings::entry::aim_key_table );
 }
 
@@ -3297,7 +3338,13 @@ void draw()
     // option menu must hand that line back to the list instead of leaving a
     // blank band at the bottom of the panel.
     const bool keybar_visible = keybar_enabled();
-    const float footer_height = ImGui::GetTextLineHeight() * ( keybar_visible ? 4.0f : 3.0f ) +
+    // Rows the key bar reserves. The context that gates row keys (panel focus,
+    // open popup) only ever removes entries, so the widest variant is a stable
+    // bound: opening the F1 table hides row keys without resizing the list under
+    // it. A 125% bar reserves its second line instead of drawing over the status
+    // line below.
+    const float keybar_rows = keybar_visible ? keybar_reserved_rows() : 0.0f;
+    const float footer_height = ImGui::GetTextLineHeight() * ( 3.0f + keybar_rows ) +
                                 footer_style.ItemSpacing.y * 6.0f + 1.0f;
     const float content_height = -footer_height;
     // NavFlattened shares the parent's focus scope so Tab can leave the toolbar
@@ -4283,14 +4330,21 @@ void draw()
         g_help_requested = false;
         help_opened_now = true;
     }
-    // The table scrolls inside a bounded window instead of assuming a font and
-    // line count: at 1366x768 it is at most 620 px tall (144 px of margin above
-    // and below), and a taller/short display only changes that bound.
-    const float help_max_height = std::max( 360.0f, ImGui::GetIO().DisplaySize.y - 148.0f );
-    ImGui::SetNextWindowSize( ImVec2( 600.0f, std::min( 620.0f, help_max_height ) ),
-                              ImGuiCond_Appearing );
+    // The table used to be sized and centred only on the frame it appeared, so
+    // resizing 1920x1080 -> 1366x768 while it was open kept its old centre and
+    // cut the bottom rows. Size and anchor are now re-derived from the draw space
+    // every frame: the request grows with the font (125% stays readable) and the
+    // display clamps it, so the table never extends past the screen.
+    const ImVec2 help_display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
+                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+    ImGui::SetNextWindowSize(
+        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        ImGuiCond_Always );
     if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                 ImGuiWindowFlags_NoSavedSettings ) ) {
+        const ImVec2 table_pos = ImGui::GetWindowPos();
+        const ImVec2 table_size = ImGui::GetWindowSize();
         ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开面板" ) );
         const std::pair<aim_key_group, const char *> groups[] = {
             { aim_key_group::nav, _( "导航" ) },
@@ -4298,8 +4352,11 @@ void draw()
             { aim_key_group::batch, _( "批量" ) },
             { aim_key_group::search_panel, _( "搜索与面板" ) },
         };
+        bool body_scroll_y = false;
+        float widest_row = 0.0f;
         if( ImGui::BeginChild( "keytable_body", ImVec2( 0.0f, -ImGui::GetTextLineHeightWithSpacing() * 2.0f ),
                                false ) ) {
+            const float row_width = ImGui::GetContentRegionAvail().x;
             for( const auto &[group, title] : groups ) {
                 ImGui::Spacing();
                 ImGui::SeparatorText( title );
@@ -4308,11 +4365,32 @@ void draw()
                         continue;
                     }
                     ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+                    // A child has no horizontal scrollbar, so a row wider than
+                    // this is cut at the right edge and its action text is
+                    // unreadable. Recording the widest row turns "the table is
+                    // wide enough" into an assertion instead of a screenshot.
+                    widest_row = std::max( widest_row, ImGui::GetItemRectSize().x );
                 }
                 if( group == aim_key_group::row_action ) {
                     ImGui::TextDisabled( "%s", _( "行动作字母作用于当前焦点行。" ) );
+                    widest_row = std::max( widest_row, ImGui::GetItemRectSize().x );
                 }
             }
+            body_scroll_y = ImGui::GetScrollMaxY() > 0.0f;
+            const ImVec2 body_pos = ImGui::GetWindowPos();
+            const ImVec2 body_size = ImGui::GetWindowSize();
+            g_key_table_geometry = {
+                .valid = true,
+                .window = { .x0 = table_pos.x, .y0 = table_pos.y,
+                            .x1 = table_pos.x + table_size.x,
+                            .y1 = table_pos.y + table_size.y },
+                .body = { .x0 = body_pos.x, .y0 = body_pos.y,
+                          .x1 = body_pos.x + body_size.x,
+                          .y1 = body_pos.y + body_size.y },
+                .widest_row = widest_row,
+                .row_width = row_width,
+                .body_scroll_y = body_scroll_y,
+            };
         }
         ImGui::EndChild();
         ImGui::Separator();
@@ -4344,6 +4422,11 @@ void draw()
         ImGui::EndPopup();
     }
     g_help_shown = ImGui::IsPopupOpen( help_title.c_str() );
+    if( !g_help_shown ) {
+        // Rectangles describe the popup the player can see; a closed table must
+        // not keep claiming last frame's window.
+        g_key_table_geometry = {};
+    }
 
     ImGui::Separator();
     // The persistent key bar: the keys that really work in the current context.
@@ -4497,7 +4580,13 @@ void draw()
         return;
     }
 
-    ImGui::SetNextWindowPos( ImVec2( 965.0f, 60.0f ), ImGuiCond_FirstUseEver );
+    // The ground pane sits to the right of the 900 px panel. A fixed 965 px x
+    // puts it at 1395 px on a 1366 wide screen, so the anchor follows the draw
+    // space: 965 keeps the 1920x1080 position, a narrower screen pulls it back
+    // until its right edge is the same 12 px in from the screen edge.
+    const float ground_x = std::min( 965.0f, ImGui::GetIO().DisplaySize.x - 430.0f -
+                                    layout::panel_margin );
+    ImGui::SetNextWindowPos( ImVec2( ground_x, 60.0f ), ImGuiCond_FirstUseEver );
     ImGui::SetNextWindowSize( ImVec2( 430.0f, 560.0f ), ImGuiCond_FirstUseEver );
     bool ground_open = true;
     if( ImGui::Begin( "地面物品##aim_ground", &ground_open,

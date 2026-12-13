@@ -9,6 +9,7 @@
 #include <imgui.h>
 
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_style.h"
 #include "options.h"
 #include "translations.h"
@@ -32,6 +33,10 @@ bool g_open = false;
 /// run cannot rewrite the machine's options.json.
 bool g_persist = true;
 overlay_rect g_geometry;
+/// Height the last drawn frame's content asked for. A CJK font at 125% wraps
+/// the disabled hint onto a second line, so the design height is a starting
+/// point, not a cap: the next frame grows to this and the display clamps it.
+float g_needed_height = 0.0f;
 
 void persist_if_changed()
 {
@@ -203,18 +208,19 @@ void draw()
         return;
     }
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    // FontScaleMain already scales the text; the bounds grow with it so the same
-    // three groups stay fully visible at 125% on a 768 px tall display.
-    const float scale = std::max( 1.0f, ImGui::GetStyle().FontScaleMain );
-    const float width = std::min( display.x * 0.86f, 520.0f * scale );
-    const float height = std::min( display.y * 0.86f, 340.0f * scale );
+    // Sized from the draw space, never from a design resolution: FontScaleMain
+    // grows the bounds so 125% text keeps its three groups, and the display
+    // clamps them so the window never reaches past the screen edge.
+    const ImVec2 size = layout::settings_overlay_size(
+                            display, ImGui::GetStyle().FontScaleMain, g_needed_height );
     // Bottom-right instead of centered: the item list keeps the whole upper-left
     // area usable, and this window is not modal, so a click outside it still
     // reaches the panel underneath. Pinned like the shell bar, so a display or
     // font-scale change re-anchors it on screen instead of leaving it offscreen.
-    ImGui::SetNextWindowPos( ImVec2( display.x - 12.0f, display.y - 12.0f ),
-                             ImGuiCond_Always, ImVec2( 1.0f, 1.0f ) );
-    ImGui::SetNextWindowSize( ImVec2( width, height ), ImGuiCond_Always );
+    ImGui::SetNextWindowPos(
+        ImVec2( display.x - layout::panel_margin, display.y - layout::panel_margin ),
+        ImGuiCond_Always, ImVec2( 1.0f, 1.0f ) );
+    ImGui::SetNextWindowSize( size, ImGuiCond_Always );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoCollapse |
@@ -276,9 +282,18 @@ void draw()
     ImGui::TextDisabled( "%s", _( "改动立即生效，不离开当前面板。" ) );
     {
         const ImVec2 pos = ImGui::GetWindowPos();
-        const ImVec2 size = ImGui::GetWindowSize();
-        g_geometry = { .valid = true, .x0 = pos.x, .y0 = pos.y,
-                       .x1 = pos.x + size.x, .y1 = pos.y + size.y };
+        const ImVec2 window_size = ImGui::GetWindowSize();
+        // `clipped`: the content needs more room than the window got, so the
+        // bottom line is behind a scrollbar instead of visible. The layout
+        // assertions read this, so a size that does not fit the display at
+        // 125% fails a test instead of being found on a real run.
+        g_geometry = { .valid = true, .clipped = ImGui::GetScrollMaxY() > 0.0f,
+                       .x0 = pos.x, .y0 = pos.y,
+                       .x1 = pos.x + window_size.x, .y1 = pos.y + window_size.y };
+        // The window that would show every line: what it got plus what still
+        // scrolls. Next frame's request uses it, so the last line is visible
+        // without a manual scroll on any font scale.
+        g_needed_height = window_size.y + std::max( 0.0f, ImGui::GetScrollMaxY() );
     }
     ImGui::End();
 
@@ -294,6 +309,7 @@ void reset_session()
 {
     g_open = false;
     g_geometry = {};
+    g_needed_height = 0.0f;
 }
 
 auto overlay_geometry() -> overlay_rect

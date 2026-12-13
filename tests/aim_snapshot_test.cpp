@@ -20,6 +20,7 @@
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_gear.h"
+#include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
@@ -7134,13 +7135,21 @@ TEST_CASE( "ui2 settings overlay stays inside both reference displays",
     ImGuiIO &io = ImGui::GetIO();
     ui2::style::apply_font_scale( 125 );
 
-    const ImVec2 displays[] = { ImVec2( 1366.0f, 768.0f ), ImVec2( 1920.0f, 1080.0f ) };
+    // 1366 -> 1920 -> 1366: the overlay stays open across the change, so this is
+    // the runtime resize case, not two first launches. A size latched on open
+    // would keep the 1920 geometry and hang off the smaller screen.
+    const ImVec2 displays[] = { ImVec2( 1366.0f, 768.0f ), ImVec2( 1920.0f, 1080.0f ),
+                                ImVec2( 1366.0f, 768.0f ) };
+    ui2::settings::set_open( true );
     for( const ImVec2 &display : displays ) {
         io.DisplaySize = display;
-        ui2::settings::set_open( true );
-        ImGui::NewFrame();
-        ui2::settings::draw();
-        ImGui::EndFrame();
+        // Two frames: the first measures the content, the second applies the
+        // height it needs. That is the real draw order, not a test-only resize.
+        for( int i = 0; i < 2; ++i ) {
+            ImGui::NewFrame();
+            ui2::settings::draw();
+            ImGui::EndFrame();
+        }
         const ui2::settings::overlay_rect rect = ui2::settings::overlay_geometry();
         REQUIRE( rect.valid );
         INFO( "display " << display.x << "x" << display.y );
@@ -7149,10 +7158,171 @@ TEST_CASE( "ui2 settings overlay stays inside both reference displays",
         CHECK( rect.y0 >= 0.0f );
         CHECK( rect.x1 <= display.x );
         CHECK( rect.y1 <= display.y );
+        // Every line is drawn, not left behind a scrollbar.
+        CHECK_FALSE( rect.clipped );
         // And the item list keeps a usable share of the screen.
         CHECK( rect.x0 > display.x * 0.50f );
         CHECK( rect.y0 > display.y * 0.25f );
-        ui2::settings::set_open( false );
+    }
+    ui2::settings::reset_session();
+}
+
+TEST_CASE( "ui2 overlay requests never exceed the 1366x768 draw space",
+           "[ui][layout]" )
+{
+    const auto margin = ui2::layout::panel_margin;
+    const ImVec2 displays[] = { ImVec2( 1366.0f, 768.0f ), ImVec2( 1920.0f, 1080.0f ) };
+    const float scales[] = { 1.0f, 1.25f };
+    for( const ImVec2 &display : displays ) {
+        for( const float scale : scales ) {
+            INFO( "display " << display.x << "x" << display.y << " scale " << scale );
+            const ImVec2 overlay =
+                ui2::layout::settings_overlay_size( display, scale );
+            CHECK( overlay.x <= display.x - 2.0f * margin );
+            CHECK( overlay.y <= display.y - 2.0f * margin );
+            CHECK( overlay.x > 0.0f );
+            CHECK( overlay.y > 0.0f );
+
+            const ImVec2 table = ui2::layout::key_table_size( display, scale );
+            CHECK( table.x <= display.x - 2.0f * margin );
+            CHECK( table.y <= display.y - 2.0f * margin );
+            CHECK( table.x > 0.0f );
+            CHECK( table.y > 0.0f );
+
+            // A taller content request is clamped by the display, not by the
+            // design constant: 1366x768 with a two-line hint cannot ask for more
+            // than the screen it is pinned into.
+            const ImVec2 grown = ui2::layout::settings_overlay_size( display, scale, 5000.0f );
+            CHECK( grown.y <= display.y - 2.0f * margin );
+        }
+    }
+    // 1920x1080 keeps the design sizes: the fix for 1366 must not shrink the
+    // screen the panels were designed on.
+    const ImVec2 large = ImVec2( 1920.0f, 1080.0f );
+    CHECK( ui2::layout::key_table_size( large, 1.0f ).x == 600.0f );
+    CHECK( ui2::layout::key_table_size( large, 1.0f ).y == 620.0f );
+    CHECK( ui2::layout::settings_overlay_size( large, 1.0f ).x == 520.0f );
+    CHECK( ui2::layout::settings_overlay_size( large, 1.0f ).y == 340.0f );
+    // 125% text on the same screen grows the request instead of keeping 600 px.
+    CHECK( ui2::layout::key_table_size( large, 1.25f ).x == 750.0f );
+    CHECK( ui2::layout::key_table_size( large, 1.25f ).y == 775.0f );
+}
+
+TEST_CASE( "F1 key table fits 1366x768 and re-centres after a runtime resize",
+           "[aim][ui][layout]" )
+{
+    ui2::reset_session();
+    const settings_no_persist_guard no_persist;
+    override_option scale( "UI2_FONT_SCALE", "125" );
+    override_option keybar( "UI2_KEYBAR", "true" );
+    clear_avatar();
+    avatar &you = get_avatar();
+    const char *types[] = { "lighter", "flashlight", "rag", "2x4", "hammer", "pockknife",
+                            "wristwatch", "bottle_plastic", "water_clean", "bread" };
+    for( const char *type : types ) {
+        REQUIRE( add_tagged_item( you, type, "ui2layout" ) != nullptr );
+    }
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    const auto check_table = []( const ImVec2 &display ) {
+        const ui2::aim::aim_key_table_geometry table = ui2::aim::key_table_geometry();
+        REQUIRE( table.valid );
+        INFO( "display " << display.x << "x" << display.y
+              << " table " << table.window.x0 << "," << table.window.y0 << "-"
+              << table.window.x1 << "," << table.window.y1
+              << " widest row " << table.widest_row << " of " << table.row_width );
+        // The whole table is on screen: the settings button and the close hint
+        // at the bottom are reachable, not cut by the bottom edge.
+        CHECK( table.window.x0 >= 0.0f );
+        CHECK( table.window.y0 >= 0.0f );
+        CHECK( table.window.x1 <= display.x );
+        CHECK( table.window.y1 <= display.y );
+        // The scrolling body stays inside the table.
+        CHECK( table.body.x0 >= table.window.x0 );
+        CHECK( table.body.y0 >= table.window.y0 );
+        CHECK( table.body.x1 <= table.window.x1 );
+        CHECK( table.body.y1 <= table.window.y1 );
+        // Taller rows scroll (by design); a row wider than the body is clipped
+        // text the player cannot scroll to, so that must never happen.
+        CHECK( table.widest_row <= table.row_width );
+    };
+
+    // Case (a): a pure 1366x768 start, 125% then 100% text.
+    {
+        aim_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        ImGuiIO &io = ImGui::GetIO();
+        ui2::style::apply_font_scale( 125 );
+        ui2::aim::reset_session();
+        ui2::aim::set_open( true );
+        io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+        frame();
+        frame();
+        io.AddKeyEvent( ImGuiKey_F1, true );
+        frame();
+        io.AddKeyEvent( ImGuiKey_F1, false );
+        frame();
+        REQUIRE( ui2::aim::aim_keys_help_open() );
+        check_table( io.DisplaySize );
+
+        // 100% text on 1366x768 keeps the design 600x620 and still fits.
+        ui2::style::apply_font_scale( 100 );
+        frame();
+        check_table( io.DisplaySize );
+        const ui2::aim::aim_key_table_geometry at_100 = ui2::aim::key_table_geometry();
+        CHECK( at_100.window.x1 - at_100.window.x0 == 600.0f );
+        CHECK( at_100.window.y1 - at_100.window.y0 == 620.0f );
+
+        // Closing the table drops its rectangles instead of leaving stale ones.
+        io.AddKeyEvent( ImGuiKey_Escape, true );
+        frame();
+        io.AddKeyEvent( ImGuiKey_Escape, false );
+        frame();
+        CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+        CHECK_FALSE( ui2::aim::key_table_geometry().valid );
+        ui2::aim::set_open( false );
+        ui2::aim::reset_session();
+    }
+
+    // Case (b): a session that starts at 1920x1080, opens the table there, and
+    // is then shrunk to 1366x768 with the table still open. ImGui only positions
+    // a popup on the frame it appears and clamps position, not size, so the
+    // remembered 1920 anchor put the bottom edge (and the settings button) past
+    // the 768 px screen. A fresh context makes this the real first appearance.
+    {
+        aim_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        ImGuiIO &io = ImGui::GetIO();
+        ui2::style::apply_font_scale( 125 );
+        ui2::aim::reset_session();
+        ui2::aim::set_open( true );
+        io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+        frame();
+        frame();
+        io.AddKeyEvent( ImGuiKey_F1, true );
+        frame();
+        io.AddKeyEvent( ImGuiKey_F1, false );
+        frame();
+        REQUIRE( ui2::aim::aim_keys_help_open() );
+        check_table( io.DisplaySize );
+
+        // Shrink while the table is open, then grow and shrink again: its size
+        // and centre follow the draw space every frame.
+        io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+        frame();
+        check_table( io.DisplaySize );
+        io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+        frame();
+        check_table( io.DisplaySize );
+        io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+        frame();
+        check_table( io.DisplaySize );
+
+        ui2::aim::set_open( false );
+        ui2::aim::reset_session();
     }
 }
 
