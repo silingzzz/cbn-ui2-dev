@@ -59,6 +59,9 @@ void set_persist_for_test( bool persist );
 /// it is fully on screen at 1366x768 and 1920x1080 without a renderer.
 struct overlay_rect {
     bool valid = false;
+    /// The content is taller than the window, so the last line needs a scroll
+    /// instead of being visible at once.
+    bool clipped = false;
     float x0 = 0.0f;
     float y0 = 0.0f;
     float x1 = 0.0f;
