@@ -1,3 +1,6 @@
+#include <imgui.h>
+#include <SDL3/SDL.h>
+
 #include "../src/map/map.h"
 #include "avatar.h"
 #include "cata_imgui.h"
@@ -16,6 +19,7 @@
 #include "pickup_token.h"
 #include "state_helpers.h"
 
+#include <algorithm>
 #include <climits>
 #include <limits>
 #include <list>
@@ -24,7 +28,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
 namespace
 {
 
@@ -63,6 +66,18 @@ class pickup_panel_testing_stack: public item_stack
         auto max_volume() const -> units::volume override
         {
             return units::from_milliliter( std::numeric_limits<units::volume::value_type>::max() );
+        }
+};
+
+/// The draw path reads the selected item's temperature, and a fake location
+/// debugmsgs on `where()`; a temp location reports `character` and stays
+/// deterministic without a map tile.
+class pickup_panel_draw_stack: public pickup_panel_testing_stack
+{
+    public:
+        pickup_panel_draw_stack() {
+            delete items;
+            items = new location_vector<item>( new temp_item_location() );
         }
 };
 
@@ -138,6 +153,54 @@ struct imgui_overlay_scope {
     bool was_open;
     bool was_shell_bar_visible;
 };
+
+/// Throwaway ImGui context for tests that must run the real panel. There is no
+/// renderer backend here, so the font atlas is built by hand: NewFrame would
+/// otherwise dereference a null font. The context is destroyed and the caller's
+/// context restored in the destructor, so a failing REQUIRE cannot leak it.
+struct pickup_imgui_test_context {
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *context = ImGui::CreateContext();
+    unsigned char *font_pixels = nullptr;
+
+    pickup_imgui_test_context() {
+        if( context == nullptr ) {
+            return;
+        }
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2( 1280.0f, 800.0f );
+        io.DeltaTime = 1.0f / 60.0f;
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        int atlas_width = 0;
+        int atlas_height = 0;
+        io.Fonts->GetTexDataAsRGBA32( &font_pixels, &atlas_width, &atlas_height );
+        io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    }
+
+    ~pickup_imgui_test_context() {
+        if( context != nullptr ) {
+            ImGui::DestroyContext( context );
+        }
+        if( previous != nullptr ) {
+            ImGui::SetCurrentContext( previous );
+        }
+    }
+
+    pickup_imgui_test_context( const pickup_imgui_test_context & ) = delete;
+    auto operator=( const pickup_imgui_test_context & ) -> pickup_imgui_test_context & = delete;
+
+    auto valid() const -> bool {
+        return context != nullptr && font_pixels != nullptr;
+    }
+};
+
+auto picked_row_count( const ui2::pickup_panel::panel_state &state ) -> int
+{
+    return static_cast<int>( std::ranges::count_if(
+                                 state.model.rows(),
+                                 []( const pickup::pickup_row &row ) { return row.pick; } ) );
+}
 
 } // namespace
 
@@ -537,4 +600,195 @@ TEST_CASE( "pickup hands the screen to the panel when the gate reports available
     CHECK( ui2::pickup_panel::active_state() != nullptr );
     CHECK( cata_imgui::is_open() );
     CHECK_FALSE( ui2::shell::is_shell_bar_visible() );
+}
+
+TEST_CASE( "pickup key bar follows the row, checked count and table state",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    clear_all_state();
+    pickup_panel_testing_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    auto state = make_state( one_row_per_item( iterators_of( stack ) ) );
+
+    const pp::keybar_context idle = pp::keybar_context_of( state );
+    REQUIRE( idle.has_rows );
+    REQUIRE_FALSE( idle.selected_picked );
+    REQUIRE( idle.checked == 0 );
+    // An unpicked row offers Right/Mark; Left/Unmark is not "available".
+    CHECK( pp::key_handles( pp::key_id::mark, idle ) );
+    CHECK_FALSE( pp::key_handles( pp::key_id::unmark, idle ) );
+    CHECK( pp::key_handles( pp::key_id::confirm_none, idle ) );
+    CHECK_FALSE( pp::key_handles( pp::key_id::confirm_pick, idle ) );
+    const std::string idle_text = pp::keybar_text( idle );
+    CHECK( idle_text.find( "取消标记" ) == std::string::npos );
+    CHECK( idle_text.find( "结束" ) != std::string::npos );
+
+    // Fixed group order: navigation, row actions, batch, panel. A context
+    // change may only add or remove inside a group.
+    auto last_group = -1;
+    for( const pp::key_entry &entry : pp::keybar_entries( idle ) ) {
+        const auto group = static_cast<int>( entry.group );
+        CHECK( group >= last_group );
+        last_group = group;
+    }
+
+    // Mark the selected row through the real dispatch, then the same context
+    // the bar reads flips to Unmark and the checked count in the bar text.
+    REQUIRE( pp::apply_action( state, "RIGHT", 0 ) == pp::effect::changed );
+    const pp::keybar_context picked = pp::keybar_context_of( state );
+    REQUIRE( picked.checked == 1 );
+    REQUIRE( picked.selected_picked );
+    CHECK_FALSE( pp::key_handles( pp::key_id::mark, picked ) );
+    CHECK( pp::key_handles( pp::key_id::unmark, picked ) );
+    CHECK_FALSE( pp::key_handles( pp::key_id::confirm_none, picked ) );
+    CHECK( pp::key_handles( pp::key_id::confirm_pick, picked ) );
+    const std::string picked_text = pp::keybar_text( picked );
+    CHECK( picked_text.find( "取消标记" ) != std::string::npos );
+    CHECK( picked_text.find( "拿取 1 件" ) != std::string::npos );
+    CHECK( picked_text.find( "结束" ) == std::string::npos );
+
+    // With the F1 table up only the panel keys remain, in the same groups.
+    pp::keybar_context help = picked;
+    help.help_open = true;
+    const std::string help_text = pp::keybar_text( help );
+    CHECK( help_text.find( "键位表" ) != std::string::npos );
+    CHECK( help_text.find( "关闭键位表" ) != std::string::npos );
+    CHECK( help_text.find( "取消标记" ) == std::string::npos );
+    for( const pp::key_entry &entry : pp::keybar_entries( help ) ) {
+        CHECK( ( entry.id == pp::key_id::help_keys ||
+                 entry.id == pp::key_id::dismiss ||
+                 entry.id == pp::key_id::hide_overlay ) );
+    }
+
+    // No rows means no key to advertise except the overlay's own F10.
+    const pp::keybar_context empty;
+    CHECK_FALSE( pp::key_handles( pp::key_id::nav_up, empty ) );
+    CHECK_FALSE( pp::key_handles( pp::key_id::help_keys, empty ) );
+    CHECK( pp::keybar_entries( empty ).size() == 1 );
+    CHECK( pp::keybar_entries( empty ).front().id == pp::key_id::hide_overlay );
+}
+
+TEST_CASE( "pickup F1 key table closes without moving selection checks or scroll",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    pickup_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_all_state();
+    pp::reset_session();
+
+    pickup_panel_draw_stack stack;
+    for( int i = 0; i < 25; i++ ) {
+        stack.insert_with_return( item::spawn( "jeans" ) );
+    }
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::pickup_panel::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+
+    // Move the selection, check one row and scroll the description away from
+    // zero so "unchanged" is a real assertion.
+    const std::string first_letter = pp::active_state()->model.hotkeys().label( 0 );
+    REQUIRE_FALSE( first_letter.empty() );
+    REQUIRE( pp::handle_text( first_letter.c_str() ) );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( pp::handle_key( SDLK_PAGEDOWN, false, false ) );
+    frame();
+
+    const pp::panel_state *before = pp::active_state();
+    REQUIRE( before != nullptr );
+    const int selected_before = before->viewport.selected;
+    const int start_before = before->viewport.start;
+    const int scroll_before = before->scroll;
+    const int picked_before = picked_row_count( *before );
+    REQUIRE( selected_before == 2 );
+    REQUIRE( picked_before == 1 );
+    REQUIRE( scroll_before > 0 );
+
+    // F1 opens the table; the bar behind it lists only the panel keys.
+    REQUIRE( pp::handle_key( SDLK_F1, false, false ) );
+    frame();
+    frame();
+    CHECK( pp::keys_help_open() );
+    CHECK( pp::keybar_shown_text().find( "F1" ) != std::string::npos );
+    CHECK( pp::keybar_shown_text().find( "关闭键位表" ) != std::string::npos );
+    CHECK( pp::keybar_shown_text().find( "取消标记" ) == std::string::npos );
+    REQUIRE( pp::active_state() != nullptr );
+    CHECK( pp::active_state()->viewport.selected == selected_before );
+    CHECK( pp::active_state()->viewport.start == start_before );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+
+    // Esc closes only the table: the panel stays, and the three states survive.
+    REQUIRE( pp::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( pp::keys_help_open() );
+    REQUIRE( pp::active_state() != nullptr );
+    CHECK( pp::active_state()->viewport.selected == selected_before );
+    CHECK( pp::active_state()->viewport.start == start_before );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+    CHECK( pp::is_open() );
+    pp::reset_session();
+}
+
+TEST_CASE( "pickup key bar and dispatch share one key predicate", "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    clear_all_state();
+    pickup_panel_testing_stack stack;
+    for( int i = 0; i < 25; i++ ) {
+        stack.insert_with_return( item::spawn( "jeans" ) );
+    }
+    auto state = make_state( one_row_per_item( iterators_of( stack ) ), 10 );
+
+    const pp::keybar_context contexts[] = {
+        pp::keybar_context_of( state ),
+        { .has_rows = true, .selected_picked = false, .checked = 1 },
+        { .has_rows = true, .selected_picked = true, .checked = 1 },
+        { .has_rows = false },
+        { .has_rows = true, .selected_picked = true, .checked = 2, .help_open = true },
+    };
+    for( const pp::keybar_context &context : contexts ) {
+        const std::vector<pp::key_entry> shown = pp::keybar_entries( context );
+        const std::string text = pp::keybar_text( context );
+        for( const pp::key_entry &entry : shown ) {
+            // Every advertised key is handled by the shared predicate...
+            CHECK( pp::key_handles( entry.id, context ) );
+            // ...and its dispatch action maps back to that same entry.
+            if( !entry.input_action.empty() ) {
+                CHECK( pp::key_for_action( entry.input_action, entry.raw_char, context ) ==
+                       entry.id );
+                CHECK( pp::key_handles_action( entry.input_action, entry.raw_char, context ) );
+            }
+            if( entry.bar_action.find( "%d" ) == std::string::npos ) {
+                CHECK( text.find( entry.bar_action ) != std::string::npos );
+            }
+        }
+        // Nothing the bar omits is accepted by the same predicate.
+        for( const pp::key_entry &entry : pp::key_catalog() ) {
+            if( std::ranges::find( shown, entry.id, &pp::key_entry::id ) == shown.end() ) {
+                CHECK_FALSE( pp::key_handles( entry.id, context ) );
+            }
+        }
+    }
+
+    // The gate really decides dispatch: after the selected row is picked the
+    // bar swaps Mark for Unmark, and Right is refused while Left runs.
+    REQUIRE( pp::apply_action( state, "RIGHT", 0 ) == pp::effect::changed );
+    const pp::keybar_context picked = pp::keybar_context_of( state );
+    CHECK_FALSE( pp::key_handles_action( "RIGHT", 0, picked ) );
+    CHECK( pp::apply_action( state, "RIGHT", 0 ) == pp::effect::none );
+    CHECK( pp::key_handles_action( "LEFT", 0, picked ) );
+    CHECK( pp::apply_action( state, "LEFT", 0 ) == pp::effect::changed );
+    CHECK_FALSE( picked_row_count( state ) > 0 );
 }

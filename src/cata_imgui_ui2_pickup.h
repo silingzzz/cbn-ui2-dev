@@ -5,6 +5,7 @@
 #if defined( TILES )
 
 #include <cstddef>
+#include <cstdint>
 #include <list>
 #include <optional>
 #include <string>
@@ -25,6 +26,8 @@ namespace pickup_panel
 
 /// What one key, click or button asks the panel to do. `changed` means the
 /// model or viewport moved; the other kinds need work outside the ImGui frame.
+/// `help` toggles the panel's own F1 key table (it replaced the legacy
+/// keybindings menu for this screen).
 enum class effect : int {
     none = 0,
     changed,
@@ -103,6 +106,103 @@ auto apply_mouse_row( panel_state &state, int visible_row, bool clicked ) -> eff
 auto apply_two_chars( panel_state &state, char first, char second ) -> effect;
 /// Rebuild `matches` from a filter. Returns false when nothing matched.
 auto apply_filter( panel_state &state, const std::string &text ) -> bool;
+
+/// Groups keep the key bar's order fixed (navigation, row actions, batch,
+/// panel). A context change only adds or removes entries inside a group, so the
+/// line never re-shuffles under the player's eyes.
+enum class key_group : std::uint8_t {
+    nav,
+    row_action,
+    batch,
+    panel,
+};
+
+/// One key this panel really handles. The catalog is the single record the key
+/// bar, the F1 table and the dispatch all read, so a displayed key cannot drift
+/// from a handled one.
+enum class key_id : std::uint8_t {
+    nav_up,
+    nav_down,
+    page_prev,
+    page_next,
+    scroll_up,
+    scroll_down,
+    mark,
+    unmark,
+    wear,
+    wield,
+    letter_select,
+    amount,
+    two_char,
+    select_all,
+    confirm_pick,
+    confirm_none,
+    filter,
+    help_keys,
+    cancel,
+    dismiss,
+    hide_overlay,
+};
+
+/// One catalog entry. `input_action` is the PICKUP input_context action the
+/// dispatch resolves this key to, `ANY_INPUT` for typed characters. `raw_char`
+/// is the character that addresses a typed key (digits, the two-letter code,
+/// a row letter) and 0 for every named action.
+struct key_entry {
+    key_id id = key_id::cancel;
+    key_group group = key_group::panel;
+    std::string label;
+    std::string action;
+    std::string bar_action;
+    std::string input_action;
+    char raw_char = '\0';
+};
+
+/// What the key bar shows this frame. The flags are the dispatch's own: the
+/// selected row's pick state, the number of picked rows, and whether the F1
+/// table owns the keyboard. A swapped bool would silently advertise a key the
+/// dispatch refuses.
+struct keybar_context {
+    bool has_rows = false;
+    bool selected_picked = false;
+    int checked = 0;
+    bool help_open = false;
+};
+
+/// The panel's complete key catalog, in bar order.
+auto key_catalog() -> std::vector<key_entry>;
+
+/// Whether the panel dispatches `id` in `context`. This is the single
+/// predicate: the bar filter, the F1 table's dispatch notes and
+/// apply_action() all call it, so a displayed key and a handled key cannot
+/// diverge.
+auto key_handles( key_id id, const keybar_context &context ) -> bool;
+
+/// The keys the bar lists for `context`, in fixed group order.
+auto keybar_entries( const keybar_context &context ) -> std::vector<key_entry>;
+
+/// Rendered bar text for `context`, e.g. "k 上移 · j 下移 · l 标记 · Enter 结束".
+auto keybar_text( const keybar_context &context ) -> std::string;
+
+/// The live context of `state` plus the panel's F1-table state.
+auto keybar_context_of( const panel_state &state ) -> keybar_context;
+
+/// The catalog entry a resolved PICKUP action means in `context`. Returns
+/// nothing for actions the catalog does not own (mouse movement, selection).
+auto key_for_action( const std::string &action, char raw_char,
+                     const keybar_context &context ) -> std::optional<key_id>;
+
+/// Whether `action` is both catalogued and handled in `context`. apply_action()
+/// gates every dispatch through this, so the test can compare the bar and the
+/// dispatch against the same function.
+auto key_handles_action( const std::string &action, char raw_char,
+                         const keybar_context &context ) -> bool;
+
+/// The bar text exactly as the last drawn frame rendered it.
+auto keybar_shown_text() -> std::string;
+
+/// Whether the F1 key table was open in the last drawn frame.
+auto keys_help_open() -> bool;
 
 /// Resolve one input event to the legacy action id (`"ANY_INPUT"` when it is
 /// not bound to any of the 18 actions).

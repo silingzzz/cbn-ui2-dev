@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,6 +15,7 @@
 
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_list.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
@@ -53,12 +55,19 @@ bool g_open = false;
 // Enter also produces a text event on some platforms; swallow that duplicate so
 // one press confirms once, exactly like the legacy input loop.
 bool g_swallow_enter_text = false;
+// The F1 key table is an ImGui modal owned by this panel. The event layer only
+// records the open/close request; draw() raises or dismisses the popup, and
+// g_help_shown mirrors the popup so the dispatch gate sees the same state the
+// player sees.
+bool g_help_requested = false;
+bool g_help_close_requested = false;
+bool g_help_shown = false;
+std::string g_keybar_shown;
 
 enum class request_kind : int {
     none = 0,
     confirm,
     cancel,
-    help,
     filter,
     two_char,
     direct_wear,
@@ -84,6 +93,16 @@ auto make_context() -> input_context
     input_context ctxt( "PICKUP" );
     pickup::register_actions( ctxt );
     return ctxt;
+}
+
+/// The player's own binding for `action`, exactly like the legacy button labels
+/// (`[%s] Mark`), so a rebind reaches the bar and the table too. `fallback`
+/// covers an action this context cannot describe.
+auto key_label( const input_context &ctxt, const std::string &action,
+                const std::string &fallback ) -> std::string
+{
+    const auto desc = ctxt.get_desc( action, 1 );
+    return desc.empty() ? fallback : desc;
 }
 
 auto handle_effect( effect result ) -> void;
@@ -140,8 +159,14 @@ auto handle_effect( effect result ) -> void
             request_cancel();
             break;
         case effect::help:
-            g_request = pending_request{};
-            g_request.kind = request_kind::help;
+            // F1 opens the panel's own table, or closes it when it is up. The
+            // legacy keybindings menu is gone from this screen: the table lists
+            // the keys this panel really dispatches.
+            if( g_help_shown ) {
+                g_help_close_requested = true;
+            } else {
+                g_help_requested = true;
+            }
             break;
         case effect::filter:
             g_request = pending_request{};
@@ -357,6 +382,10 @@ void set_open( bool open )
     if( !open ) {
         g_state.reset();
         g_swallow_enter_text = false;
+        g_help_requested = false;
+        g_help_close_requested = false;
+        g_help_shown = false;
+        g_keybar_shown.clear();
     }
 }
 
@@ -398,6 +427,10 @@ void reset_session()
     g_state.reset();
     g_request = pending_request{};
     g_swallow_enter_text = false;
+    g_help_requested = false;
+    g_help_close_requested = false;
+    g_help_shown = false;
+    g_keybar_shown.clear();
 }
 
 auto selected_true_index( const panel_state &state ) -> int
@@ -407,6 +440,19 @@ auto selected_true_index( const panel_state &state ) -> int
 
 auto apply_action( panel_state &state, const std::string &action, char raw_char ) -> effect
 {
+    const keybar_context context = keybar_context_of( state );
+    // The one gate: the key bar, the F1 table and this dispatch all read
+    // key_handles(), so a key the bar hides is not dispatched either.
+    if( !key_handles_action( action, raw_char, context ) ) {
+        return effect::none;
+    }
+    if( action == "HELP_KEYBINDINGS" ) {
+        return effect::help;
+    }
+    if( action == "QUIT" && context.help_open ) {
+        // Esc belongs to the open F1 table: close only the table, stay here.
+        return effect::help;
+    }
     if( state.matches.empty() ) {
         return effect::none;
     }
@@ -447,8 +493,6 @@ auto apply_action( panel_state &state, const std::string &action, char raw_char 
         return effect::confirm;
     } else if( action == "QUIT" ) {
         return effect::cancel;
-    } else if( action == "HELP_KEYBINDINGS" ) {
-        return effect::help;
     } else if( selected >= 0 && selected < match_count &&
                ( ( action == "RIGHT" &&
                    !model.row( static_cast<size_t>( state.matches[selected] ) ).pick ) ||
@@ -527,6 +571,238 @@ auto apply_filter( panel_state &state, const std::string &text ) -> bool
     return true;
 }
 
+auto key_catalog() -> std::vector<key_entry>
+{
+    // Row letters, pages and the row actions resolve through the player's own
+    // PICKUP bindings, exactly like the legacy button labels and resolve_action,
+    // so a rebind reaches the bar and the table too.
+    const input_context ctxt = make_context();
+    std::vector<key_entry> keys;
+    keys.reserve( 21 );
+
+    keys.push_back( { .id = key_id::nav_up, .group = key_group::nav,
+                      .label = key_label( ctxt, "UP", "↑" ),
+                      .action = _( "上一行" ), .bar_action = _( "上移" ),
+                      .input_action = "UP" } );
+    keys.push_back( { .id = key_id::nav_down, .group = key_group::nav,
+                      .label = key_label( ctxt, "DOWN", "↓" ),
+                      .action = _( "下一行" ), .bar_action = _( "下移" ),
+                      .input_action = "DOWN" } );
+    keys.push_back( { .id = key_id::page_prev, .group = key_group::nav,
+                      .label = key_label( ctxt, "PREV_TAB", "Shift+Tab" ),
+                      .action = _( "上一页（翻到末页）" ), .bar_action = _( "上页" ),
+                      .input_action = "PREV_TAB" } );
+    keys.push_back( { .id = key_id::page_next, .group = key_group::nav,
+                      .label = key_label( ctxt, "NEXT_TAB", "Tab" ),
+                      .action = _( "下一页（翻回首行）" ), .bar_action = _( "下页" ),
+                      .input_action = "NEXT_TAB" } );
+    keys.push_back( { .id = key_id::scroll_up, .group = key_group::nav,
+                      .label = key_label( ctxt, "SCROLL_UP", "PgUp" ),
+                      .action = _( "物品说明向上滚动" ), .bar_action = _( "说明上滚" ),
+                      .input_action = "SCROLL_UP" } );
+    keys.push_back( { .id = key_id::scroll_down, .group = key_group::nav,
+                      .label = key_label( ctxt, "SCROLL_DOWN", "PgDn" ),
+                      .action = _( "物品说明向下滚动" ), .bar_action = _( "说明下滚" ),
+                      .input_action = "SCROLL_DOWN" } );
+
+    keys.push_back( { .id = key_id::mark, .group = key_group::row_action,
+                      .label = key_label( ctxt, "RIGHT", "→" ),
+                      .action = _( "标记选中行" ), .bar_action = _( "标记" ),
+                      .input_action = "RIGHT" } );
+    keys.push_back( { .id = key_id::unmark, .group = key_group::row_action,
+                      .label = key_label( ctxt, "LEFT", "←" ),
+                      .action = _( "取消标记选中行" ), .bar_action = _( "取消标记" ),
+                      .input_action = "LEFT" } );
+    keys.push_back( { .id = key_id::wear, .group = key_group::row_action,
+                      .label = key_label( ctxt, "WEAR", "W" ),
+                      .action = _( "立即穿上选中行" ), .bar_action = _( "穿" ),
+                      .input_action = "WEAR" } );
+    keys.push_back( { .id = key_id::wield, .group = key_group::row_action,
+                      .label = key_label( ctxt, "WIELD", "w" ),
+                      .action = _( "立即持握选中行" ), .bar_action = _( "持握" ),
+                      .input_action = "WIELD" } );
+    keys.push_back( { .id = key_id::letter_select, .group = key_group::row_action,
+                      .label = "A-Z", .action = _( "切换该行勾选（行首字母）" ),
+                      .bar_action = _( "勾选" ), .input_action = "ANY_INPUT",
+                      .raw_char = 'a' } );
+    keys.push_back( { .id = key_id::amount, .group = key_group::row_action,
+                      .label = "0-9", .action = _( "先输入拿取数量再按行字母" ),
+                      .bar_action = _( "数量" ), .input_action = "ANY_INPUT",
+                      .raw_char = '1' } );
+    keys.push_back( { .id = key_id::two_char, .group = key_group::row_action,
+                      .label = "`", .action = _( "用两个字母定位行" ),
+                      .bar_action = _( "两字母" ), .input_action = "ANY_INPUT",
+                      .raw_char = '`' } );
+
+    keys.push_back( { .id = key_id::select_all, .group = key_group::batch,
+                      .label = key_label( ctxt, "SELECT_ALL", "," ),
+                      .action = _( "全选 / 全不选当前筛选" ), .bar_action = _( "全选" ),
+                      .input_action = "SELECT_ALL" } );
+    keys.push_back( { .id = key_id::confirm_pick, .group = key_group::batch,
+                      .label = key_label( ctxt, "CONFIRM", "Enter" ),
+                      .action = _( "拿取勾选物品并离开" ), .bar_action = _( "拿取 %d 件" ),
+                      .input_action = "CONFIRM" } );
+    keys.push_back( { .id = key_id::confirm_none, .group = key_group::batch,
+                      .label = key_label( ctxt, "CONFIRM", "Enter" ),
+                      .action = _( "未勾选物品时结束拾取" ), .bar_action = _( "结束" ),
+                      .input_action = "CONFIRM" } );
+
+    keys.push_back( { .id = key_id::filter, .group = key_group::panel,
+                      .label = key_label( ctxt, "FILTER", "/" ),
+                      .action = _( "设置物品筛选" ), .bar_action = _( "筛选" ),
+                      .input_action = "FILTER" } );
+    // F1 is panel-local, like the backpack's table: it is not the
+    // HELP_KEYBINDINGS action (that binding is "?"), so the event layer maps
+    // SDLK_F1 to this entry directly.
+    keys.push_back( { .id = key_id::help_keys, .group = key_group::panel,
+                      .label = "F1", .action = _( "打开 / 关闭键位表" ),
+                      .bar_action = _( "键位表" ), .input_action = "HELP_KEYBINDINGS" } );
+    keys.push_back( { .id = key_id::cancel, .group = key_group::panel,
+                      .label = key_label( ctxt, "QUIT", "Esc" ),
+                      .action = _( "结束拾取并返回游戏" ), .bar_action = _( "返回" ),
+                      .input_action = "QUIT" } );
+    keys.push_back( { .id = key_id::dismiss, .group = key_group::panel,
+                      .label = key_label( ctxt, "QUIT", "Esc" ),
+                      .action = _( "关闭键位表（留在面板）" ),
+                      .bar_action = _( "关闭键位表" ), .input_action = "QUIT" } );
+    // F10 is consumed by the overlay layer (cata_imgui.cpp) before the panel
+    // sees a key, so it has no PICKUP action; it is listed here so the table
+    // documents the screen the player is looking at.
+    keys.push_back( { .id = key_id::hide_overlay, .group = key_group::panel,
+                      .label = "F10", .action = _( "隐藏界面回到地图（下次 g 重新抓取）" ),
+                      .bar_action = _( "隐藏界面" ) } );
+    return keys;
+}
+
+auto key_handles( key_id id, const keybar_context &context ) -> bool
+{
+    if( id == key_id::help_keys ) {
+        // F1 opens the table or closes it while the modal is up; with no rows
+        // there is nothing to describe, and draw() returns before the bar.
+        return context.has_rows;
+    }
+    if( id == key_id::hide_overlay ) {
+        // F10 is handled by the overlay layer, never by this dispatch.
+        return true;
+    }
+    if( id == key_id::dismiss ) {
+        // Esc closes only an open table; otherwise it is `cancel`.
+        return context.help_open;
+    }
+    // Every other key needs a row and a keyboard the table does not own.
+    if( !context.has_rows || context.help_open ) {
+        return false;
+    }
+    switch( id ) {
+        case key_id::mark:
+            return !context.selected_picked;
+        case key_id::unmark:
+            return context.selected_picked;
+        case key_id::confirm_pick:
+            return context.checked > 0;
+        case key_id::confirm_none:
+            return context.checked == 0;
+        default:
+            return true;
+    }
+}
+
+auto keybar_entries( const keybar_context &context ) -> std::vector<key_entry>
+{
+    // Group order is fixed (navigation, row actions, batch, search/panel). A
+    // context change only adds or removes entries inside its group.
+    std::vector<key_entry> shown;
+    const key_group order[] = { key_group::nav, key_group::row_action,
+                                key_group::batch, key_group::panel };
+    for( const key_group group : order ) {
+        for( const key_entry &entry : key_catalog() ) {
+            if( entry.group == group && key_handles( entry.id, context ) ) {
+                shown.push_back( entry );
+            }
+        }
+    }
+    return shown;
+}
+
+auto keybar_text( const keybar_context &context ) -> std::string
+{
+    std::string text;
+    for( const key_entry &entry : keybar_entries( context ) ) {
+        std::string action = entry.bar_action;
+        if( action.find( "%d" ) != std::string::npos ) {
+            action = string_format( action, context.checked );
+        }
+        if( !text.empty() ) {
+            text += " · ";
+        }
+        text += entry.label + " " + action;
+    }
+    return text;
+}
+
+auto keybar_context_of( const panel_state &state ) -> keybar_context
+{
+    const auto selected = ui2::list::true_index( state.matches, state.viewport.selected );
+    const auto picked = selected >= 0 &&
+                        state.model.row( static_cast<size_t>( selected ) ).pick;
+    const auto checked = static_cast<int>( std::ranges::count_if(
+                             state.model.rows(),
+                             []( const pickup::pickup_row &row ) { return row.pick; } ) );
+    return {
+        .has_rows = !state.matches.empty(),
+        .selected_picked = picked,
+        .checked = checked,
+        .help_open = g_help_shown,
+    };
+}
+
+auto key_for_action( const std::string &action, char raw_char,
+                     const keybar_context &context ) -> std::optional<key_id>
+{
+    if( action == "ANY_INPUT" ) {
+        if( raw_char >= '0' && raw_char <= '9' ) {
+            return key_id::amount;
+        }
+        if( raw_char == '`' ) {
+            return key_id::two_char;
+        }
+        // Any other typed character addresses a row letter; characters the
+        // model cannot map still pass the gate and fall out in the dispatch.
+        return key_id::letter_select;
+    }
+    if( action == "QUIT" ) {
+        return context.help_open ? key_id::dismiss : key_id::cancel;
+    }
+    if( action == "CONFIRM" ) {
+        return context.checked > 0 ? key_id::confirm_pick : key_id::confirm_none;
+    }
+    const std::vector<key_entry> catalog = key_catalog();
+    const auto found = std::ranges::find_if( catalog, [&]( const key_entry &entry ) {
+        return !entry.input_action.empty() && entry.input_action == action;
+    } );
+    if( found == catalog.end() ) {
+        return std::nullopt;
+    }
+    return found->id;
+}
+
+auto key_handles_action( const std::string &action, char raw_char,
+                         const keybar_context &context ) -> bool
+{
+    const std::optional<key_id> key = key_for_action( action, raw_char, context );
+    return key.has_value() && key_handles( *key, context );
+}
+
+auto keybar_shown_text() -> std::string
+{
+    return g_keybar_shown;
+}
+
+auto keys_help_open() -> bool
+{
+    return g_help_shown;
+}
+
 auto resolve_action( const input_event &event ) -> std::string
 {
     const input_context ctxt = make_context();
@@ -541,6 +817,16 @@ auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool
 {
     if( !g_open || !g_state ) {
         return false;
+    }
+    if( sdl_key == SDLK_F1 ) {
+        // F1 is panel-local, like the backpack's table, and not the "?"
+        // HELP_KEYBINDINGS binding. It is the same toggle the bar advertises,
+        // gated by the same predicate as every other key.
+        const keybar_context context = keybar_context_of( *g_state );
+        if( key_handles( key_id::help_keys, context ) ) {
+            handle_effect( effect::help );
+        }
+        return true;
     }
     const auto game_key = sdl_named_key( sdl_key, shift, num_lock );
     if( game_key != 0 ) {
@@ -602,6 +888,7 @@ void draw()
     }
     panel_state &state = *g_state;
     if( state.matches.empty() ) {
+        g_keybar_shown.clear();
         return;
     }
     apply_terminal_height( state, TERMY );
@@ -788,6 +1075,67 @@ void draw()
     }
     ImGui::EndChild();
 
+    // F1 key table. It renders the same catalog the dispatch gate reads, so a
+    // listed key cannot be a key the panel stopped handling. Escape or F1
+    // closes it and neither touches the selected row, the checks nor the
+    // description scroll.
+    const std::string help_title = std::string( _( "键位表" ) ) + "##pickup";
+    if( g_help_requested ) {
+        ImGui::OpenPopup( help_title.c_str() );
+        g_help_requested = false;
+    }
+    // Sized and centred from the live draw space every frame, like the
+    // backpack's table, so a resize cannot leave it pinned off-screen.
+    const ImVec2 help_display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
+                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+    ImGui::SetNextWindowSize(
+        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        ImGuiCond_Always );
+    if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
+                                ImGuiWindowFlags_NoSavedSettings ) ) {
+        ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开拾取面板" ) );
+        const std::pair<key_group, const char *> groups[] = {
+            { key_group::nav, _( "导航" ) },
+            { key_group::row_action, _( "行选择与动作" ) },
+            { key_group::batch, _( "批量与确认" ) },
+            { key_group::panel, _( "搜索与面板" ) },
+        };
+        if( ImGui::BeginChild( "##pickup_keytable",
+                               ImVec2( 0.0f, -ImGui::GetTextLineHeightWithSpacing() * 2.0f ),
+                               false ) ) {
+            for( const auto &[group, title] : groups ) {
+                ImGui::Spacing();
+                ImGui::SeparatorText( title );
+                for( const key_entry &entry : key_catalog() ) {
+                    if( entry.group == group ) {
+                        ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+                    }
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::Separator();
+        ImGui::TextDisabled( "%s", _( "关闭后选中行、勾选与滚动位置保持不变。" ) );
+        if( g_help_close_requested ) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    g_help_close_requested = false;
+    g_help_shown = ImGui::IsPopupOpen( help_title.c_str() );
+
+    // The persistent key bar: the keys this panel really dispatches in the
+    // current context. It reads the same predicate as apply_action(), so the
+    // line only advertises keys the same frame would handle.
+    const keybar_context key_context = keybar_context_of( state );
+    g_keybar_shown.clear();
+    if( get_option<bool>( "UI2_KEYBAR" ) ) {
+        g_keybar_shown = keybar_text( key_context );
+        ImGui::Separator();
+        ImGui::TextWrapped( "%s", g_keybar_shown.c_str() );
+    }
+
     ImGui::PopItemFlag();
     ImGui::End();
 }
@@ -823,12 +1171,6 @@ auto take_deferred_action() -> bool
             if( handled ) {
                 ui2::shell::return_to_game();
             }
-            return true;
-        }
-        case request_kind::help: {
-            cata_imgui::legacy_popup_scope imgui_gate;
-            input_context ctxt = make_context();
-            ctxt.display_menu();
             return true;
         }
         case request_kind::filter: {
