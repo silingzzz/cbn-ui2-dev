@@ -319,6 +319,9 @@ enum class aim_key_id : std::uint8_t {
     batch_move,
     help_keys,
     dismiss,
+    /// The F1 table's last row. It is not a key: it opens the legacy global
+    /// keybindings screen, so the bar and the dispatch never own it.
+    all_bindings,
 };
 
 /// One catalog entry. `imgui_key` is set for draw-level keys, `sdl_key` for the
@@ -336,6 +339,9 @@ struct aim_key_entry {
     row_hotkey hotkey = row_hotkey::none;
     aim_nav_action nav = aim_nav_action::none;
     bool ctrl = false;
+    /// Extra table-only explanation drawn next to the row. Empty for keys; the
+    /// `all_bindings` row is the only entry that uses it.
+    std::string hint;
 };
 
 /// The panel's complete key catalog. Row letters resolve through the player's
@@ -447,6 +453,27 @@ auto key_table_geometry() -> aim_key_table_geometry;
 /// the settings window is not buried behind a modal popup; both entries (this
 /// one and the F10 shell) call the same ui2::settings state.
 void open_settings_from_key_table();
+
+/// The F1 table's last row: a table-only entry (no key of its own) that opens
+/// the legacy global keybindings screen. It is the last entry of
+/// aim_key_catalog() and aim_key_handles() is false for it, so the bar and the
+/// dispatch never list it.
+auto aim_key_table_all_bindings() -> aim_key_entry;
+
+/// Activate that row: queue the legacy global keybindings screen and close the
+/// table. The drawn button calls it; the tests use it to assert the state
+/// switch without running the legacy UI loop.
+auto activate_key_table_all_bindings() -> void;
+
+/// True while the legacy global keybindings screen is waiting to be opened by
+/// take_deferred_action(), i.e. the footer row was activated.
+auto all_bindings_pending() -> bool;
+
+/// Put the player back on this panel's F1 table once the legacy global
+/// keybindings screen returns, so Escape unwinds one layer at a time
+/// (global table -> panel table -> panel). take_deferred_action() calls it; the
+/// tests use it to drive the layering without the legacy UI loop.
+auto reopen_key_table_after_all_bindings() -> void;
 
 /// Last key the panel actually dispatched, for the "bar text vs handled keys"
 /// regression. `dismiss` is a real key, so an explicit has_last_handled_key()

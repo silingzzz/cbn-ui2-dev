@@ -1,7 +1,9 @@
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <SDL3/SDL.h>
 
 #include "../src/map/map.h"
+#include "action.h"
 #include "avatar.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_pickup.h"
@@ -738,6 +740,172 @@ TEST_CASE( "pickup F1 key table closes without moving selection checks or scroll
     CHECK( pp::active_state()->scroll == scroll_before );
     CHECK( picked_row_count( *pp::active_state() ) == picked_before );
     CHECK( pp::is_open() );
+    pp::reset_session();
+}
+
+TEST_CASE( "pickup F1 table ends with all bindings and unwinds one layer",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    pickup_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    // Production sets this in cata_imgui::init; a bare test context does not, so
+    // Tab/Enter keyboard navigation is exercised here deliberately.
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    clear_all_state();
+    pp::reset_session();
+
+    pickup_panel_draw_stack stack;
+    for( int i = 0; i < 25; i++ ) {
+        stack.insert_with_return( item::spawn( "jeans" ) );
+    }
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::pickup_panel::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+
+    // Real panel state to protect: a moved selection, a check and a scrolled
+    // description, so "unchanged" is an assertion and not a default.
+    const std::string first_letter = pp::active_state()->model.hotkeys().label( 0 );
+    REQUIRE_FALSE( first_letter.empty() );
+    REQUIRE( pp::handle_text( first_letter.c_str() ) );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( pp::handle_key( SDLK_PAGEDOWN, false, false ) );
+    frame();
+
+    const pp::panel_state *before = pp::active_state();
+    REQUIRE( before != nullptr );
+    const int selected_before = before->viewport.selected;
+    const int start_before = before->viewport.start;
+    const int scroll_before = before->scroll;
+    const int picked_before = picked_row_count( *before );
+    REQUIRE( picked_before == 1 );
+    REQUIRE( scroll_before > 0 );
+
+    // The table ends with the all-bindings row, and that row is not a key: the
+    // bar and the dispatch never see it.
+    const pp::key_entry footer = pp::key_table_all_bindings();
+    CHECK( footer.id == pp::key_id::all_bindings );
+    CHECK( footer.action == "全部键位…" );
+    CHECK( pp::key_catalog().back().id == pp::key_id::all_bindings );
+    CHECK_FALSE( pp::key_handles( pp::key_id::all_bindings,
+                                  pp::keybar_context_of( *pp::active_state() ) ) );
+
+    REQUIRE( pp::handle_key( SDLK_F1, false, false ) );
+    frame();
+    frame();
+    REQUIRE( pp::keys_help_open() );
+
+    // Tab reaches the last row and highlights it, Enter activates it. The row is
+    // drawn in the popup window itself, so that window owns its ImGui id.
+    ImGuiWindow *table = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( std::string( window->Name ).find( "键位表" ) != std::string::npos ) {
+            table = window;
+            break;
+        }
+    }
+    REQUIRE( table != nullptr );
+    const std::string footer_label =
+        std::string( footer.action ) + "##pickup_all_bindings";
+    const ImGuiID footer_id = table->GetID( footer_label.c_str() );
+    REQUIRE( footer_id != 0 );
+    const auto nav_on_footer = [&]() {
+        return ImGui::GetCurrentContext()->NavId == footer_id;
+    };
+    // The popup puts the ring on its first item with the highlight hidden. One
+    // Tab is what a player presses to see and confirm that focus.
+    CHECK( nav_on_footer() );
+    io.AddKeyEvent( ImGuiKey_Tab, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Tab, false );
+    frame();
+    CHECK( nav_on_footer() );
+    CHECK( ImGui::GetCurrentContext()->NavCursorVisible );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    frame();
+    CHECK( pp::all_bindings_pending() );
+    CHECK_FALSE( pp::keys_help_open() );
+
+    // The legacy screen returned: the table comes back and the panel never
+    // moved, so Escape can unwind one layer at a time.
+    pp::reopen_key_table_after_all_bindings();
+    frame();
+    frame();
+    CHECK( pp::keys_help_open() );
+    CHECK_FALSE( pp::all_bindings_pending() );
+    REQUIRE( pp::active_state() != nullptr );
+    CHECK( pp::active_state()->viewport.selected == selected_before );
+    CHECK( pp::active_state()->viewport.start == start_before );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+
+    // Esc closes only the table: the panel stays with all three states intact.
+    REQUIRE( pp::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( pp::keys_help_open() );
+    CHECK( pp::is_open() );
+    REQUIRE( pp::active_state() != nullptr );
+    CHECK( pp::active_state()->viewport.selected == selected_before );
+    CHECK( pp::active_state()->viewport.start == start_before );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+
+    pp::reset_session();
+}
+
+TEST_CASE( "pickup all bindings row adds no keybinding", "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    const pp::key_entry footer = pp::key_table_all_bindings();
+    CHECK( footer.action == "全部键位…" );
+    CHECK( footer.input_action.empty() );
+    CHECK( footer.raw_char == '\0' );
+
+    const pp::keybar_context contexts[] = {
+        {},
+        { .has_rows = true },
+        { .has_rows = true, .selected_picked = true, .checked = 2 },
+        { .has_rows = true, .help_open = true },
+    };
+    for( const pp::keybar_context &context : contexts ) {
+        CHECK_FALSE( pp::key_handles( pp::key_id::all_bindings, context ) );
+        const std::vector<pp::key_entry> bar = pp::keybar_entries( context );
+        CHECK( std::ranges::find( bar, pp::key_id::all_bindings, &pp::key_entry::id ) ==
+               bar.end() );
+    }
+
+    // Activating the row queues only the legacy screen; it must not bind a new
+    // key. The help action still belongs to the F1 row, and the global "?"
+    // binding is exactly what it was before the row existed.
+    const input_context pickup_before( "PICKUP" );
+    const std::string pickup_desc_before = pickup_before.get_desc( "HELP_KEYBINDINGS", 1 );
+    REQUIRE_FALSE( pickup_desc_before.empty() );
+    pp::activate_key_table_all_bindings();
+    CHECK( pp::all_bindings_pending() );
+    pp::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( pp::all_bindings_pending() );
+    const input_context pickup_after( "PICKUP" );
+    CHECK( pickup_after.get_desc( "HELP_KEYBINDINGS", 1 ) == pickup_desc_before );
+
+    const std::optional<pp::key_id> help_key =
+        pp::key_for_action( "HELP_KEYBINDINGS", 0, { .has_rows = true } );
+    REQUIRE( help_key.has_value() );
+    CHECK( *help_key == pp::key_id::help_keys );
+
+    CHECK( action_ident( ACTION_KEYBINDINGS ) == "HELP_KEYBINDINGS" );
+    const input_context default_mode( "DEFAULTMODE" );
+    CHECK( default_mode.get_desc( "HELP_KEYBINDINGS", 1 ) == "?" );
     pp::reset_session();
 }
 
