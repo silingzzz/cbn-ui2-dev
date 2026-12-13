@@ -96,6 +96,16 @@ struct aim_status_hold {
     std::size_t dropped_notices = 0;
 };
 aim_status_hold g_status_hold;
+// The footer holds one line, so a run of identical refusals (five `E` presses on
+// a non-food row, say) would otherwise replace itself with no trace of the
+// copies. Remember the run's raw text and the exact line it produced: one more
+// identical notice only updates the count in place. `g_status_repeat_line` is
+// also the chain check: any other writer that replaces the footer makes it stale,
+// so the next identical notice starts a fresh run instead of inheriting a count
+// from text that is no longer on screen.
+std::string g_status_repeat_base;
+std::string g_status_repeat_line;
+int g_status_repeat_extra = 0;
 
 // Last direct hotkey a frame applied, refusal included. Test telemetry: a
 // regression can assert which action a key resolved to without running it.
@@ -503,6 +513,37 @@ void clear_selection()
 void restore_selection_status()
 {
     g_status = g_selected >= 0 ? "已选中" : "";
+}
+
+/// Publish a footer notice that may repeat. Consecutive identical notices fold
+/// into the same line and spell out how many copies were omitted, e.g.
+/// `不可食用或现在不能吃（另有 4 条已省略）`; a single notice carries no suffix.
+/// The run is broken by any other write to the footer (the remembered line no
+/// longer matches), and replacing the line clears the count with it, so the
+/// suffix can never outlive the text it belongs to.
+void publish_repeated_status( const std::string &msg )
+{
+    if( msg.empty() ) {
+        g_status_repeat_base.clear();
+        g_status_repeat_line.clear();
+        g_status_repeat_extra = 0;
+        g_status.clear();
+        return;
+    }
+    if( msg == g_status_repeat_base && g_status == g_status_repeat_line ) {
+        ++g_status_repeat_extra;
+    } else {
+        g_status_repeat_base = msg;
+        g_status_repeat_extra = 0;
+    }
+    std::string line = msg;
+    if( g_status_repeat_extra > 0 ) {
+        line += omitted_count_prefix;
+        line += std::to_string( g_status_repeat_extra );
+        line += omitted_count_tail;
+    }
+    g_status = line;
+    g_status_repeat_line = std::move( line );
 }
 
 /// Remember an action's success line and protect it from derived notices for a
@@ -1797,6 +1838,9 @@ void reset_session()
     clear_selection();
     g_checked_anchors.clear();
     g_status_hold = {};
+    g_status_repeat_base.clear();
+    g_status_repeat_line.clear();
+    g_status_repeat_extra = 0;
     g_status_shown.clear();
     g_move_pending = false;
     g_pickup_pending = false;
@@ -2569,7 +2613,7 @@ auto apply_row_hotkey_at( const aim_snapshot &snap, int index, row_hotkey hotkey
     const aim_row_actions actions = aim_row_action_offers(
     { .you = you, .row = row, .it = *resolution.live, .busy = busy } );
     if( !row_hotkey_enabled( actions, hotkey ) ) {
-        g_status = row_hotkey_reason( actions, hotkey );
+        publish_repeated_status( row_hotkey_reason( actions, hotkey ) );
         return false;
     }
     if( hotkey == row_hotkey::container ) {
