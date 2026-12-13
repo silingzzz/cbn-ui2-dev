@@ -24,6 +24,44 @@ endforeach ()
 file(GLOB_RECURSE CATACLYSM_BN_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.h)
 list(FILTER CATACLYSM_BN_HEADERS EXCLUDE REGEX "/src/(lua|sol|third-party)/")
 
+# A single OBJECT library of all sources exceeds the 4 GiB COFF archive limit
+# with the Visual Studio generator (lib.exe reports LNK1248), because Debug
+# object code alone is larger than 4 GiB.  Partition the sources into four
+# OBJECT libraries instead; no source file moves on disk and every source is
+# assigned to exactly one part, with the trailing branch acting as the
+# catch-all.  See docs/en/dev/guides/building/vs_cmake.md.
+set(CATA_LUA_SOURCES)
+set(CATA_WORLD_SOURCES)
+set(CATA_CREATURE_ITEM_SOURCES)
+set(CATA_CORE_SOURCES)
+foreach(cata_src IN LISTS CATACLYSM_BN_SOURCES)
+    get_filename_component(cata_src_name ${cata_src} NAME_WE)
+    if (cata_src_name MATCHES "^catalua_bindings")
+        list(APPEND CATA_LUA_SOURCES ${cata_src})
+    elseif (cata_src_name MATCHES "^(map|overmap|submap|lightmap|editmap|savegame|vehicle|veh_|travel|weather|monstergenerator)"
+            OR cata_src MATCHES "/src/(map|mapgen|overmap|vehicle|travel|weather)/")
+        list(APPEND CATA_WORLD_SOURCES ${cata_src})
+    elseif (cata_src_name MATCHES "^(character|avatar|npc|mon|creature|item|iuse|iexamine|bionics|mutation|martialarts|melee|ranged|bodypart|crafting|construction|recipe|requirement|material|activity|magic|effect|explosion|damage|projectile)")
+        list(APPEND CATA_CREATURE_ITEM_SOURCES ${cata_src})
+    else ()
+        list(APPEND CATA_CORE_SOURCES ${cata_src})
+    endif ()
+endforeach()
+
+list(LENGTH CATA_LUA_SOURCES cata_lua_count)
+list(LENGTH CATA_WORLD_SOURCES cata_world_count)
+list(LENGTH CATA_CREATURE_ITEM_SOURCES cata_creature_item_count)
+list(LENGTH CATA_CORE_SOURCES cata_core_count)
+math(EXPR cata_partition_total
+    "${cata_lua_count} + ${cata_world_count} + ${cata_creature_item_count} + ${cata_core_count}")
+list(LENGTH CATACLYSM_BN_SOURCES cata_source_count)
+if (NOT cata_partition_total EQUAL cata_source_count)
+    message(FATAL_ERROR
+        "Source partition lost files: ${cata_partition_total} of ${cata_source_count} assigned.")
+endif ()
+message(STATUS "Source partition: lua=${cata_lua_count} world=${cata_world_count} "
+    "creature-item=${cata_creature_item_count} core=${cata_core_count} total=${cata_partition_total}")
+
 add_subdirectory(lua)
 if (UNIX)
     target_compile_definitions(liblua PUBLIC LUA_USE_LINUX)
@@ -126,13 +164,74 @@ function(link_sdl_mixer target_name)
     target_compile_definitions(${target_name} PUBLIC SDL_SOUND)
 endfunction()
 
+# Create one part of the split common OBJECT library.  Every part must get the
+# exact same usage requirements, otherwise translation units of the same build
+# would be compiled with different macros or include paths and drift apart in
+# ABI/ODR.  Keep all per-part configuration inside these helpers.
+function(cata_define_part target_name)
+    add_library(${target_name} OBJECT ${ARGN})
+    target_include_directories(${target_name} INTERFACE ${CMAKE_SOURCE_DIR}/src)
+    setup_common_target_properties(${target_name})
+endfunction()
+
+function(cata_setup_tiles_part target_name)
+    target_compile_definitions(${target_name} PUBLIC TILES)
+    target_link_libraries(${target_name} PUBLIC imgui::imgui)
+    link_sdl_core(${target_name})
+    if (DYNAMIC_ATLAS)
+        target_compile_definitions(${target_name} PUBLIC DYNAMIC_ATLAS)
+    endif()
+
+    # Windows specific tiles libraries
+    if (WIN32)
+        target_link_libraries(${target_name} PUBLIC setupapi.lib)
+        if (SOUND)
+            target_link_libraries(${target_name} PUBLIC shlwapi.lib)
+        endif()
+    endif()
+
+    if (NOT DYNAMIC_LINKING)
+        target_link_libraries(${target_name} PUBLIC
+            SDL3_image::SDL3_image-static
+            SDL3_ttf::SDL3_ttf-static
+        )
+    else()
+        target_link_libraries(${target_name} PUBLIC
+            SDL3_image::SDL3_image
+            SDL3_ttf::SDL3_ttf
+        )
+    endif ()
+
+    if (SOUND)
+        link_sdl_mixer(${target_name})
+    endif ()
+endfunction()
+
+function(cata_setup_curses_part target_name)
+    target_include_directories(${target_name} PUBLIC ${CURSES_INCLUDE_DIR})
+    target_link_libraries(${target_name} PUBLIC ${CURSES_LIBRARIES})
+    if (CATA_SDL)
+        link_sdl_core(${target_name})
+    endif()
+    if (SOUND)
+        link_sdl_mixer(${target_name})
+    endif()
+endfunction()
+
 # Build tiles version if requested
 if (TILES)
-    add_library(
-            cataclysm-bn-tiles-common OBJECT
-            ${CATACLYSM_BN_SOURCES}
-            ${CATACLYSM_BN_HEADERS})
-    target_include_directories(cataclysm-bn-tiles-common INTERFACE ${CMAKE_SOURCE_DIR}/src)
+    set(CATA_TILES_PARTS
+        cataclysm-bn-tiles-common-lua
+        cataclysm-bn-tiles-common-world
+        cataclysm-bn-tiles-common-creature-item
+        cataclysm-bn-tiles-common-core)
+    cata_define_part(cataclysm-bn-tiles-common-lua ${CATA_LUA_SOURCES})
+    cata_define_part(cataclysm-bn-tiles-common-world ${CATA_WORLD_SOURCES})
+    cata_define_part(cataclysm-bn-tiles-common-creature-item ${CATA_CREATURE_ITEM_SOURCES})
+    # Headers only go to one part so the IDE does not list them four times.
+    cata_define_part(cataclysm-bn-tiles-common-core ${CATA_CORE_SOURCES} ${CATACLYSM_BN_HEADERS})
+    # Consumed by tests/CMakeLists.txt.
+    set(CATA_TILES_PARTS ${CATA_TILES_PARTS} PARENT_SCOPE)
 
     if (WIN32)
         add_definitions(-DUSE_WINMAIN)
@@ -149,42 +248,14 @@ if (TILES)
 
     target_sources(cataclysm-bn-tiles PRIVATE ${CMAKE_SOURCE_DIR}/src/input_event_dispatch.cpp)
 
-    setup_common_target_properties(cataclysm-bn-tiles-common)
-
-    # Tiles-specific setup
-    target_compile_definitions(cataclysm-bn-tiles-common PUBLIC TILES)
+    # Tiles-specific setup, applied identically to every part.
     find_package(imgui CONFIG REQUIRED)
-    target_sources(cataclysm-bn-tiles-common PRIVATE cata_imgui.cpp cata_imgui.h cata_imgui_ui2.cpp cata_imgui_ui2.h cata_imgui_ui2_shell.cpp cata_imgui_ui2_shell.h slash_inventory.cpp slash_inventory.h aim_snapshot.cpp aim_snapshot.h aim_action.cpp aim_action.h cata_imgui_ui2_slash.cpp cata_imgui_ui2_slash.h cata_imgui_ui2_aim.cpp cata_imgui_ui2_aim.h cata_imgui_ui2_gear.cpp cata_imgui_ui2_gear.h cata_imgui_ui2_craft.cpp cata_imgui_ui2_craft.h cata_imgui_ui2_messages.cpp cata_imgui_ui2_messages.h cata_imgui_ui2_zone.cpp cata_imgui_ui2_zone.h cata_imgui_ui2_map.cpp cata_imgui_ui2_map.h cata_imgui_ui2_interaction.cpp cata_imgui_ui2_interaction.h cata_imgui_ui2_style.cpp cata_imgui_ui2_style.h cata_imgui_ui2_world.cpp cata_imgui_ui2_world.h cata_imgui_ui2_missions.cpp cata_imgui_ui2_missions.h cata_imgui_ui2_trade.cpp cata_imgui_ui2_trade.h cata_imgui_ui2_vehicle.cpp cata_imgui_ui2_vehicle.h cata_imgui_ui2_character.cpp cata_imgui_ui2_character.h cata_imgui_ui2_pickup.cpp cata_imgui_ui2_pickup.h cata_imgui_ui2_list.cpp cata_imgui_ui2_list.h)
-    target_link_libraries(cataclysm-bn-tiles-common PUBLIC imgui::imgui)
-    link_sdl_core(cataclysm-bn-tiles-common)
-    if (DYNAMIC_ATLAS)
-        target_compile_definitions(cataclysm-bn-tiles-common PUBLIC DYNAMIC_ATLAS)
-    endif()
-    target_link_libraries(cataclysm-bn-tiles PRIVATE cataclysm-bn-tiles-common)
+    foreach(cata_part IN LISTS CATA_TILES_PARTS)
+        cata_setup_tiles_part(${cata_part})
+    endforeach()
 
-    # Windows specific tiles libraries
-    if (WIN32)
-        target_link_libraries(cataclysm-bn-tiles-common PUBLIC setupapi.lib)
-        if (SOUND)
-            target_link_libraries(cataclysm-bn-tiles-common PUBLIC shlwapi.lib)
-        endif()
-    endif()
-
-    if (NOT DYNAMIC_LINKING)
-        target_link_libraries(cataclysm-bn-tiles-common PUBLIC
-            SDL3_image::SDL3_image-static
-            SDL3_ttf::SDL3_ttf-static
-        )
-    else()
-        target_link_libraries(cataclysm-bn-tiles-common PUBLIC
-            SDL3_image::SDL3_image
-            SDL3_ttf::SDL3_ttf
-        )
-    endif ()
-
-    if (SOUND)
-        link_sdl_mixer(cataclysm-bn-tiles-common)
-    endif ()
+    target_sources(cataclysm-bn-tiles-common-core PRIVATE cata_imgui.cpp cata_imgui.h cata_imgui_ui2.cpp cata_imgui_ui2.h cata_imgui_ui2_shell.cpp cata_imgui_ui2_shell.h slash_inventory.cpp slash_inventory.h aim_snapshot.cpp aim_snapshot.h aim_action.cpp aim_action.h cata_imgui_ui2_slash.cpp cata_imgui_ui2_slash.h cata_imgui_ui2_aim.cpp cata_imgui_ui2_aim.h cata_imgui_ui2_gear.cpp cata_imgui_ui2_gear.h cata_imgui_ui2_craft.cpp cata_imgui_ui2_craft.h cata_imgui_ui2_messages.cpp cata_imgui_ui2_messages.h cata_imgui_ui2_zone.cpp cata_imgui_ui2_zone.h cata_imgui_ui2_map.cpp cata_imgui_ui2_map.h cata_imgui_ui2_interaction.cpp cata_imgui_ui2_interaction.h cata_imgui_ui2_style.cpp cata_imgui_ui2_style.h cata_imgui_ui2_world.cpp cata_imgui_ui2_world.h cata_imgui_ui2_missions.cpp cata_imgui_ui2_missions.h cata_imgui_ui2_trade.cpp cata_imgui_ui2_trade.h cata_imgui_ui2_vehicle.cpp cata_imgui_ui2_vehicle.h cata_imgui_ui2_character.cpp cata_imgui_ui2_character.h cata_imgui_ui2_pickup.cpp cata_imgui_ui2_pickup.h cata_imgui_ui2_list.cpp cata_imgui_ui2_list.h)
+    target_link_libraries(cataclysm-bn-tiles PRIVATE ${CATA_TILES_PARTS})
 
     if (RELEASE)
         install(TARGETS cataclysm-bn-tiles RUNTIME)
@@ -206,16 +277,23 @@ if (TILES)
     endif()
 
     if (CATA_SHADERS)
-        add_dependencies(cataclysm-bn-tiles-common cata_shaders)
+        add_dependencies(cataclysm-bn-tiles cata_shaders)
     endif ()
 endif ()
 
 # Build curses version if requested
 if (CURSES)
-    add_library(cataclysm-bn-common OBJECT
-            ${CATACLYSM_BN_SOURCES}
-            ${CATACLYSM_BN_HEADERS})
-    target_include_directories(cataclysm-bn-common INTERFACE ${CMAKE_SOURCE_DIR}/src)
+    set(CATA_CURSES_PARTS
+        cataclysm-bn-common-lua
+        cataclysm-bn-common-world
+        cataclysm-bn-common-creature-item
+        cataclysm-bn-common-core)
+    cata_define_part(cataclysm-bn-common-lua ${CATA_LUA_SOURCES})
+    cata_define_part(cataclysm-bn-common-world ${CATA_WORLD_SOURCES})
+    cata_define_part(cataclysm-bn-common-creature-item ${CATA_CREATURE_ITEM_SOURCES})
+    cata_define_part(cataclysm-bn-common-core ${CATA_CORE_SOURCES} ${CATACLYSM_BN_HEADERS})
+    # Consumed by tests/CMakeLists.txt.
+    set(CATA_CURSES_PARTS ${CATA_CURSES_PARTS} PARENT_SCOPE)
 
     if (WIN32)
         add_executable(cataclysm-bn
@@ -230,21 +308,13 @@ if (CURSES)
 
     target_sources(cataclysm-bn PRIVATE ${CMAKE_SOURCE_DIR}/src/input_event_dispatch.cpp)
 
-    setup_common_target_properties(cataclysm-bn-common)
-
-    # Curses-specific setup
-    target_include_directories(cataclysm-bn-common PUBLIC ${CURSES_INCLUDE_DIR})
-    target_link_libraries(cataclysm-bn-common PUBLIC ${CURSES_LIBRARIES})
-    if (CATA_SDL)
-        link_sdl_core(cataclysm-bn-common)
-    endif()
-    if (SOUND)
-        link_sdl_mixer(cataclysm-bn-common)
-    endif()
-    target_link_libraries(cataclysm-bn PRIVATE cataclysm-bn-common)
+    foreach(cata_part IN LISTS CATA_CURSES_PARTS)
+        cata_setup_curses_part(${cata_part})
+    endforeach()
+    target_link_libraries(cataclysm-bn PRIVATE ${CATA_CURSES_PARTS})
 
     if (CATA_SHADERS)
-        add_dependencies(cataclysm-bn-common cata_shaders)
+        add_dependencies(cataclysm-bn cata_shaders)
     endif ()
 
     if (RELEASE)

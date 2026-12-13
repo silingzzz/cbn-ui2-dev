@@ -148,9 +148,68 @@ Debugging is unaffected for optimized configurations: Visual Studio loads the
 `.pdb` automatically. The `.exe` is no longer self-contained, so ship the
 matching `.pdb` when you need symbols on another machine.
 
-Clean Debug builds are a separate, known problem: the unoptimized object code
-alone is 4.22 GB and hits the same `LNK1248` with or without `/Z7`, so this
-setting cannot fix them — the common library needs to be split first.
+Clean Debug builds are larger still: the unoptimized object code alone is
+4.22 GB, so `/Z7` cannot be blamed and no debug information setting fixes it.
+Both problems are solved by splitting the common library, see below.
+
+### Split object libraries
+
+The game sources used to be compiled into one object library,
+`cataclysm-bn-tiles-common`. The Visual Studio generator turns an object
+library into a COFF archive with `lib.exe`, and that archive is limited to
+4 GiB, which a clean Debug build exceeds. `src/CMakeLists.txt` now partitions
+the same sources into four object libraries instead:
+
+| Library                          | Contents                                                             |
+| -------------------------------- | -------------------------------------------------------------------- |
+| `cataclysm-bn-tiles-common-lua`  | `catalua_bindings*`                                                  |
+| `...-world`                      | map, overmap, vehicle, weather sources (including those subdirectories) |
+| `...-creature-item`              | character, monster, item and their subsystems                        |
+| `...-core`                       | everything else, as the catch-all                                    |
+
+The executables and the test binary list the four parts directly; the old
+single target name is gone. The `CURSES` build uses the same partition
+(`cataclysm-bn-common-*`), and CI (Ninja) is unaffected because Ninja does not
+archive object libraries.
+
+Keep all four parts on the shared helpers (`cata_define_part`,
+`cata_setup_tiles_part`, `cata_setup_curses_part`): the Visual Studio
+generator links an object library's objects into the consumer, so a part that
+is missing from a consumer's link line shows up as missing symbols, and a part
+with different compile definitions would see the same headers with a different
+ABI.
+
+The split is by translation unit only: no source file moved, no interface was
+introduced, and no dependency cycle had to be untangled. New sources fall into
+the `-core` catch-all automatically, so adding a file never needs a CMake
+change.
+
+Measured archive size of each part after this change: see
+[object library sizes](#object-library-sizes).
+
+### Object library sizes
+
+Sizes of the `<part>.lib` archives after a clean full build of the
+`windows-tiles-sounds-x64-msvc` preset, all well below the 4 GiB limit:
+
+| Configuration | `-lua`  | `-world` | `-creature-item` | `-core` |
+| ------------- | ------: | -------: | ---------------: | ------: |
+| Debug         | 2,200.5 | 1,005.6  | 1,509.9          | 2,599.6 |
+| Release       | 1,582.5 | 231.7    | 378.0            | 585.0   |
+
+The largest archive is the Debug `-core` at 2.54 GiB, which leaves about
+1.4 GiB of headroom before the 4 GiB limit. The four Release archives add up to
+2.77 GiB, the same total as the single archive before the split, because the
+object code is unchanged.
+
+VS builds the four projects in parallel and each one also passes `/MP`, so the
+number of concurrent `cl.exe` processes multiplies quickly. On a 24 GB machine,
+`/m:3 /p:CL_MPCount=4` (12 compilers) ran out of compiler heap (`C1060`) during
+a clean Debug build; `/m:2 /p:CL_MPCount=2` completed it:
+
+```powershell
+cmake --build out\build\debug-split-check --config Debug --target cataclysm-bn-tiles cata_test-tiles -- /m:2 /p:CL_MPCount=2
+```
 
 ---
 
@@ -321,9 +380,8 @@ survive an update. Two variants are handled automatically:
   the file to `CMakeUserPresets.json.stale-<timestamp>.bak` and regenerates it
   on the next configure.
 - **Missing build configuration.** A build preset without `configuration` makes
-  `cmake --build --preset` fall back to Debug, and Debug full builds currently
-  fail on Windows (`LNK1248`). The next configure moves such a file aside and
-  regenerates it with `"configuration": "Release"`.
+  `cmake --build --preset` fall back to Debug. The next configure moves such a
+  file aside and regenerates it with `"configuration": "Release"`.
 
 Either way the `.bak` copy is yours to keep or delete. To fix it by hand:
 
