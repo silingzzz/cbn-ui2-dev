@@ -5,6 +5,7 @@
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_pickup.h"
+#include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
@@ -34,6 +35,7 @@ void reset_session()
     ui2::character::reset_session();
     ui2::world::reset_session();
     ui2::pickup_panel::reset_session();
+    ui2::settings::reset_session();
 }
 
 auto has_pending_deferred_action() -> bool
@@ -83,6 +85,9 @@ void draw()
     ui2::mapview::draw();
     // Stage 1b pickup reskin: same model and actions, drawn as an ImGui panel.
     ui2::pickup_panel::draw();
+    // Settings overlay last: it floats above whichever panel is open and is the
+    // one window both the shell bar and the item panel's F1 table open.
+    ui2::settings::draw();
 }
 
 } // namespace ui2

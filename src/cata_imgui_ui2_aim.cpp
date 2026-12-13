@@ -25,6 +25,7 @@
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
+#include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_zone.h"
 #include "character.h"
@@ -2500,6 +2501,15 @@ auto aim_keys_help_open() -> bool
     return g_help_shown;
 }
 
+void open_settings_from_key_table()
+{
+    // The table is a modal popup, so the settings window must not open behind
+    // it: drop the table first, then hand the request to the shared overlay.
+    g_help_requested = false;
+    g_help_shown = false;
+    ui2::settings::open( ui2::settings::entry::aim_key_table );
+}
+
 auto last_handled_key() -> aim_key_id
 {
     return g_last_handled_key;
@@ -4212,6 +4222,15 @@ void draw()
         ImGui::EndChild();
         ImGui::Separator();
         ImGui::TextDisabled( "%s", _( "关闭后选中行、勾选与滚动位置保持不变。" ) );
+        // The table's last entry opens the one settings overlay the F10 shell
+        // also opens; the button text and the hint are the only copy.
+        const std::string settings_button = std::string( _( "设置" ) ) + "##aimhelp_settings";
+        if( ImGui::Button( settings_button.c_str(), ImVec2( 120.0f, 0.0f ) ) ) {
+            open_settings_from_key_table();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled( "%s", _( "与 F10 壳层的设置是同一份。" ) );
         bool close_help = false;
         if( !help_opened_now && dismiss_key.imgui_key != 0 &&
             aim_key_handles( aim_key_id::dismiss, { .help_open = true } ) &&

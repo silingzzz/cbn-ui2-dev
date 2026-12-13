@@ -16,8 +16,10 @@
 #include "calendar.h"
 #include "catch/catch.hpp"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_gear.h"
+#include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "game.h"
@@ -6598,6 +6600,219 @@ TEST_CASE( "ui2 key bar option hides the footer bar", "[aim][ui]" )
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
+}
+
+namespace
+{
+
+/// The settings setters persist on purpose (a player change must reach
+/// options.json), so a regression turns the write off while it runs.
+struct settings_no_persist_guard {
+    settings_no_persist_guard() {
+        ui2::settings::set_persist_for_test( false );
+    }
+    ~settings_no_persist_guard() {
+        ui2::settings::set_persist_for_test( true );
+    }
+    settings_no_persist_guard( const settings_no_persist_guard & ) = delete;
+    auto operator=( const settings_no_persist_guard & ) -> settings_no_persist_guard & = delete;
+};
+
+} // namespace
+
+TEST_CASE( "ui2 settings shell and key table entries share one state",
+           "[aim][ui][settings]" )
+{
+    ui2::reset_session();
+    const settings_no_persist_guard no_persist;
+    override_option ui2( "IMGUI_PROTOTYPE", "true" );
+    override_option keybar( "UI2_KEYBAR", "true" );
+
+    REQUIRE_FALSE( ui2::settings::is_open() );
+    // Entry A: the F10 shell bar.
+    ui2::settings::open( ui2::settings::entry::shell );
+    REQUIRE( ui2::settings::is_open() );
+    ui2::settings::set_keybar_visible( false );
+    CHECK_FALSE( ui2::settings::keybar_visible() );
+
+    // Re-open through the item panel's F1 table: it shows the value entry A
+    // wrote, because both read UI2_KEYBAR and nothing else.
+    ui2::settings::close();
+    CHECK_FALSE( ui2::settings::is_open() );
+    ui2::aim::open_settings_from_key_table();
+    REQUIRE( ui2::settings::is_open() );
+    CHECK_FALSE( ui2::settings::keybar_visible() );
+    CHECK_FALSE( get_option<bool>( "UI2_KEYBAR" ) );
+
+    // And the reverse: a value written through the key-table entry is what the
+    // shell entry reads after the overlay is closed and opened again.
+    ui2::settings::set_ui2_enabled( false );
+    ui2::settings::close();
+    ui2::settings::open( ui2::settings::entry::shell );
+    CHECK_FALSE( ui2::settings::ui2_enabled() );
+    CHECK_FALSE( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    // The disabled hint names the native re-entry path and the restart.
+    const std::string hint = ui2::settings::ui2_disabled_hint();
+    CHECK( hint.find( "IMGUI_PROTOTYPE" ) != std::string::npos );
+    CHECK( hint.find( "graphics" ) != std::string::npos );
+    CHECK( hint.find( "重启后生效" ) != std::string::npos );
+
+    ui2::settings::close();
+    ui2::reset_session();
+}
+
+TEST_CASE( "ui2 settings font scale reaches FontScaleMain immediately",
+           "[aim][ui][settings]" )
+{
+    ui2::reset_session();
+    const settings_no_persist_guard no_persist;
+    override_option scale( "UI2_FONT_SCALE", "100" );
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    CHECK( ui2::settings::font_scale_percent() == 100 );
+    ui2::settings::set_font_scale_percent( 110 );
+    CHECK( ui2::settings::font_scale_percent() == 110 );
+    CHECK( get_option<std::string>( "UI2_FONT_SCALE" ) == "110" );
+    CHECK( ImGui::GetStyle().FontScaleMain == Approx( 1.10f ) );
+    ui2::settings::set_font_scale_percent( 125 );
+    CHECK( ui2::settings::font_scale_percent() == 125 );
+    CHECK( ImGui::GetStyle().FontScaleMain == Approx( 1.25f ) );
+    // A value outside the option's own three steps is rejected by the option,
+    // not clamped by a second table in the overlay.
+    ui2::settings::set_font_scale_percent( 140 );
+    CHECK( ui2::settings::font_scale_percent() == 125 );
+    ui2::settings::set_font_scale_percent( 100 );
+    CHECK( ImGui::GetStyle().FontScaleMain == Approx( 1.0f ) );
+}
+
+TEST_CASE( "ui2 settings key bar switch hides the drawn footer bar",
+           "[aim][ui][settings]" )
+{
+    ui2::reset_session();
+    const settings_no_persist_guard no_persist;
+    override_option keybar( "UI2_KEYBAR", "true" );
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    REQUIRE_FALSE( ui2::aim::aim_keybar_shown_text().empty() );
+    REQUIRE( ui2::aim::keybar_geometry().valid );
+
+    ui2::settings::set_keybar_visible( false );
+    frame();
+    CHECK( ui2::aim::aim_keybar_shown_text().empty() );
+    CHECK_FALSE( ui2::aim::keybar_geometry().valid );
+
+    ui2::settings::set_keybar_visible( true );
+    frame();
+    CHECK_FALSE( ui2::aim::aim_keybar_shown_text().empty() );
+    CHECK( ui2::aim::keybar_geometry().valid );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "ui2 settings escape closes only the overlay and keeps panel state",
+           "[aim][ui][settings]" )
+{
+    ui2::reset_session();
+    const settings_no_persist_guard no_persist;
+    override_option keybar( "UI2_KEYBAR", "true" );
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_avatar();
+    avatar &you = get_avatar();
+    const char *types[] = { "lighter", "flashlight", "rag", "2x4", "hammer", "pockknife",
+                            "wristwatch", "bottle_plastic", "water_clean", "bread",
+                            "bologna", "glock_17", "hand_crank_charger", "backpack_hiking" };
+    for( const char *type : types ) {
+        REQUIRE( add_tagged_item( you, type, "ui2set" ) != nullptr );
+    }
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ui2::settings::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() >= 10 );
+    ui2::aim::select_row( snap, 2 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, 4 ) );
+    // Scroll away from the top so "unchanged" is a real assertion.
+    REQUIRE( ui2::aim::handle_key( SDLK_PAGEDOWN, false ) );
+    frame();
+    frame();
+    const float scroll_before = ui2::aim::aim_list_scroll_y();
+    const std::string selected_before = ui2::aim::selected_key();
+    const int checked_before = ui2::aim::checked_count();
+    REQUIRE( checked_before == 1 );
+    REQUIRE_FALSE( selected_before.empty() );
+    REQUIRE( scroll_before > 0.0f );
+
+    // The F1 table entry and the F10 shell entry open the same overlay.
+    ui2::aim::open_settings_from_key_table();
+    REQUIRE( ui2::settings::is_open() );
+    frame();
+    REQUIRE( ui2::settings::overlay_geometry().valid );
+
+    // Esc closes the settings layer only: no panel switch, no selection, check
+    // or scroll move.
+    CHECK( ui2::settings::handle_escape( false ) );
+    CHECK_FALSE( ui2::settings::is_open() );
+    frame();
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::checked_count() == checked_before );
+    CHECK( ui2::aim::aim_list_scroll_y() == scroll_before );
+    CHECK( ui2::shell::active() == ui2::shell::panel::aim );
+    CHECK( ui2::aim::is_open() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "ui2 settings overlay stays inside both reference displays",
+           "[aim][ui][settings]" )
+{
+    ui2::reset_session();
+    const settings_no_persist_guard no_persist;
+    override_option scale( "UI2_FONT_SCALE", "125" );
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    ui2::style::apply_font_scale( 125 );
+
+    const ImVec2 displays[] = { ImVec2( 1366.0f, 768.0f ), ImVec2( 1920.0f, 1080.0f ) };
+    for( const ImVec2 &display : displays ) {
+        io.DisplaySize = display;
+        ui2::settings::set_open( true );
+        ImGui::NewFrame();
+        ui2::settings::draw();
+        ImGui::EndFrame();
+        const ui2::settings::overlay_rect rect = ui2::settings::overlay_geometry();
+        REQUIRE( rect.valid );
+        INFO( "display " << display.x << "x" << display.y );
+        // Fully on screen on both sides: no clipped title, no cut-off radio row.
+        CHECK( rect.x0 >= 0.0f );
+        CHECK( rect.y0 >= 0.0f );
+        CHECK( rect.x1 <= display.x );
+        CHECK( rect.y1 <= display.y );
+        // And the item list keeps a usable share of the screen.
+        CHECK( rect.x0 > display.x * 0.50f );
+        CHECK( rect.y0 > display.y * 0.25f );
+        ui2::settings::set_open( false );
+    }
 }
 
 TEST_CASE( "aim key bar and key table show only handled keys", "[aim][ui]" )

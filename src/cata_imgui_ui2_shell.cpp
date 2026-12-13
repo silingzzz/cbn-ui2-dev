@@ -5,6 +5,8 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <string>
+
 #include "avatar.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_aim.h"
@@ -13,6 +15,7 @@
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_pickup.h"
+#include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_vehicle.h"
@@ -20,6 +23,7 @@
 #include "cata_imgui_ui2_zone.h"
 #include "cata_imgui_ui2_world.h"
 #include "game.h"
+#include "translations.h"
 
 namespace ui2
 {
@@ -414,6 +418,15 @@ void draw()
         draw_panel_button( "人物", panel::character );
         ImGui::SameLine();
         ImGui::TextDisabled( "│ 当前：%s", panel_name( active() ) );
+
+        // The shell bar is reachable from every panel, so this one entry must
+        // keep working while any panel is open. It opens the same overlay the
+        // item panel's F1 key table opens.
+        ImGui::SameLine();
+        const std::string settings_label = std::string( _( "设置" ) ) + "##shell_settings";
+        if( ImGui::Button( settings_label.c_str(), ImVec2( 64.0f, 28.0f ) ) ) {
+            ui2::settings::open( ui2::settings::entry::shell );
+        }
 
         ImGui::SameLine();
         ImGui::BeginDisabled( !any_open() );

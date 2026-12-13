@@ -421,6 +421,11 @@ auto aim_list_scroll_y() -> float;
 /// Whether the F1 key table was open in the last drawn frame.
 auto aim_keys_help_open() -> bool;
 
+/// Open the shared settings overlay from the F1 key table. The table closes so
+/// the settings window is not buried behind a modal popup; both entries (this
+/// one and the F10 shell) call the same ui2::settings state.
+void open_settings_from_key_table();
+
 /// Last key the panel actually dispatched, for the "bar text vs handled keys"
 /// regression. `dismiss` is a real key, so an explicit has_last_handled_key()
 /// tells "nothing dispatched yet" apart from "Esc was dispatched".
