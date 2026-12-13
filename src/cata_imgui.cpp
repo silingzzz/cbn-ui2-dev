@@ -28,7 +28,9 @@
 #include "calendar.h"
 #include "debug.h"
 #include "filesystem.h"
+#include "fstream_utils.h"
 #include "game.h"
+#include "json.h"
 #include "options.h"
 #include "output.h"
 #include "path_info.h"
@@ -476,6 +478,67 @@ auto pointer_over_interactive_window( const ImVec2 &mouse ) -> bool
 namespace cata_imgui
 {
 
+namespace
+{
+
+// "The player changed IMGUI_PROTOTYPE" is a separate fact from the stored
+// value: catacurses::init_interface() saves options.json with every default on
+// each start, so a stored `false` cannot be told apart from the default it was
+// written with. The marker below is the only place a player's choice survives,
+// and it is never shown as an option of its own (the UI stays binary).
+constexpr const char *explicit_marker_key = "imgui_prototype_explicit";
+bool g_explicit_loaded = false;
+bool g_explicit = false;
+
+auto load_explicit_marker() -> void
+{
+    if( g_explicit_loaded ) {
+        return;
+    }
+    g_explicit_loaded = true;
+    read_from_file_json( PATH_INFO::ui2_prefs(), []( JsonIn & jsin ) {
+        const auto jsobj = jsin.get_object();
+        g_explicit = jsobj.get_bool( explicit_marker_key, false );
+    }, true );
+}
+
+} // namespace
+
+auto prototype_enabled( bool env_hook, bool option_value, bool option_explicit ) -> bool
+{
+    // An explicit choice outranks the environment hook; otherwise the hook is
+    // the developer/CI override it always was, and the shipped default applies
+    // when the variable is absent.
+    return option_explicit ? option_value : env_hook || option_value;
+}
+
+auto prototype_explicitly_set() -> bool
+{
+    load_explicit_marker();
+    return g_explicit;
+}
+
+void mark_prototype_explicit( bool persist )
+{
+    load_explicit_marker();
+    g_explicit = true;
+    if( !persist ) {
+        return;
+    }
+    write_to_file( PATH_INFO::ui2_prefs(), []( std::ostream & fout ) {
+        JsonOut jout( fout, true );
+        jout.start_object();
+        jout.member( explicit_marker_key, true );
+        jout.end_object();
+    }, "UI 2.0 settings" );
+}
+
+void reset_prototype_explicit_for_test()
+{
+    g_explicit_loaded = false;
+    g_explicit = false;
+}
+
 auto pointer_to_draw_space( float window_x, float window_y, float window_w, float window_h,
                             float draw_w, float draw_h ) -> pointer_pos
 {
@@ -546,12 +609,20 @@ void init( SDL_Window *window, SDL_Renderer *renderer )
     if( g_initialized || window == nullptr || renderer == nullptr ) {
         return;
     }
-    // Feature flag lives in the options menu; the environment variable is a
-    // developer hook so the prototype can be exercised without a saved world.
+    // CBN_IMGUI is the developer/CI hook: it forces the overlay on machines
+    // that never made a choice, which is what tools/run-world-trace.ps1 relies
+    // on. A player who changed IMGUI_PROTOTYPE (settings overlay or native
+    // Options -> graphics) owns the decision from then on, so the hook no
+    // longer overrides the stored value.
     const bool enabled_by_env = SDL_getenv( "CBN_IMGUI" ) != nullptr;
-    if( !enabled_by_env && !get_option<bool>( "IMGUI_PROTOTYPE" ) ) {
+    if( !prototype_enabled( enabled_by_env, get_option<bool>( "IMGUI_PROTOTYPE" ),
+                            prototype_explicitly_set() ) ) {
         return;
     }
+    // Turning the option off mid-session never reaches this function: init() is
+    // only called from sdl_setup(), before the game loop. The settings overlay
+    // therefore promises "next start" rather than pretending to switch the live
+    // context off (see ui2::settings::set_ui2_enabled).
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();

@@ -141,6 +141,17 @@ auto ui2_enabled() -> bool
 void set_ui2_enabled( bool enabled )
 {
     set_option( OPT_UI2, enabled ? "true" : "false" );
+    // Only a player edit earns "the stored value wins over CBN_IMGUI"; a
+    // still-default options.json keeps letting the environment force the
+    // overlay on. `g_persist` is off in regression runs, so they cannot touch
+    // the marker either.
+    cata_imgui::mark_prototype_explicit( g_persist );
+    // Off lands on the next start, not on this frame. The ImGui context is
+    // created once by sdl_setup(); cata_imgui::shutdown() destroys it together
+    // with the SDL text-input owner and every open panel's session state, and
+    // nothing re-creates it in a running session. Hiding the live overlay
+    // instead would leave a switch with no tested way back, so the hint below
+    // says "next start" and means it.
     persist_if_changed();
 }
 

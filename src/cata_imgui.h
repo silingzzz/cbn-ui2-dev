@@ -50,6 +50,27 @@ void init( SDL_Window *window, SDL_Renderer *renderer );
 /// init() has created the context, so the option load/save paths can call it.
 void refresh_ui2_font_scale();
 
+/// Whether init() may create the overlay.  `env_hook` is whether CBN_IMGUI is
+/// present, `option_value` the stored IMGUI_PROTOTYPE and `option_explicit`
+/// whether the player has ever changed that option.  The environment variable
+/// is only a default for machines that never made a choice: once the player
+/// changed the option, the stored value alone decides.
+auto prototype_enabled( bool env_hook, bool option_value, bool option_explicit ) -> bool;
+
+/// True when the player changed IMGUI_PROTOTYPE through the settings overlay or
+/// the native options page.  Recorded in config/ui2_prefs.json because
+/// options.json is rewritten with every default on each start, so a stored
+/// default cannot be told apart from a player choice.
+auto prototype_explicitly_set() -> bool;
+
+/// Record that the player changed IMGUI_PROTOTYPE.  `persist` writes the marker
+/// to disk; tests pass false so a regression cannot rewrite the marker.
+void mark_prototype_explicit( bool persist );
+
+/// Test hook: forget the cached marker so the next prototype_explicitly_set()
+/// reads the file again.  The file itself is left alone.
+void reset_prototype_explicit_for_test();
+
 void shutdown();
 
 auto is_open() -> bool;

@@ -285,6 +285,10 @@ std::string PATH_INFO::distraction()
 {
     return config_dir_value + "distraction.json";
 }
+std::string PATH_INFO::ui2_prefs()
+{
+    return config_dir_value + "ui2_prefs.json";
+}
 std::string PATH_INFO::savedir()
 {
 #if defined(__ANDROID__)
