@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "aim_snapshot.h"
@@ -441,6 +442,34 @@ auto handle_key( int sdl_key, bool text_input ) -> bool;
 /// Consume the accumulated navigation request. draw() calls this once per
 /// frame; tests use it to assert what the event layer captured.
 auto take_nav_request() -> aim_nav_request;
+
+/// Seconds the pointer must rest on a truncated row name before the full-name
+/// tooltip appears. Production and tests share this one value so the acceptance
+/// criterion (>= 0.3 s) cannot drift from the drawn behaviour.
+inline constexpr double row_tooltip_delay_seconds = 0.3;
+
+/// Hover state for the truncated-row tooltip. `key` is the stable row key the
+/// pointer rested on last frame; `since` is the time that rest started.
+struct aim_row_hover_timer {
+    std::string key;
+    double since = 0.0;
+};
+
+/// Advance the truncated-row tooltip timer. Returns true once the same row has
+/// been hovered for at least `row_tooltip_delay_seconds`. An empty key, a row
+/// whose name is not truncated, or a key change restarts the wait, so sweeping
+/// the pointer across the list never flashes a tooltip and leaving clears it.
+auto aim_row_tooltip_ready( aim_row_hover_timer &timer, std::string_view hovered_key,
+                            bool truncated, double now ) -> bool;
+
+/// Test hook: the fitter the row name column uses, exposed so a regression can
+/// assert the result ends in an ellipsis and stays within the column width
+/// under a real ImGui font context.
+auto fit_row_name_for_width( std::string_view text, float max_width ) -> std::string;
+
+/// Test hook: item rows the last drawn frame laid out. Category headers are not
+/// rows, so two separate long-name items must report 2.
+auto drawn_row_count_for_test() -> int;
 
 /// Queue one left-button event captured at the SDL event layer, already in the
 /// draw space the list is laid out in. Exactly one frame consumes the buffer:

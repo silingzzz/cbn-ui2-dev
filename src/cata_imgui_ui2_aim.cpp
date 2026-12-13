@@ -172,6 +172,10 @@ int g_armed_button = -1;
 // row (checkbox included) and keep the strip separate, so the trace can name the
 // zone instead of only saying "no row here".
 std::vector<aim_row_band> g_row_bands;
+// Rest time of the pointer on a truncated row name. The full-name tooltip only
+// appears after row_tooltip_delay_seconds, so sweeping the list does not flash
+// popups; the timer is keyed by the row's stable key and cleared on leave.
+ui2::aim::aim_row_hover_timer g_row_tooltip_timer;
 
 /// One clickable action-strip button as it was drawn this frame. The trace prints
 /// every rect so a click coordinate can be checked against the band it really
@@ -1406,6 +1410,26 @@ namespace ui2
 namespace aim
 {
 
+auto fit_row_name_for_width( std::string_view text, float max_width ) -> std::string
+{
+    return ellipsize_to_width( text, max_width );
+}
+
+auto aim_row_tooltip_ready( aim_row_hover_timer &timer, std::string_view hovered_key,
+                            bool truncated, double now ) -> bool
+{
+    if( hovered_key.empty() || !truncated ) {
+        timer = {};
+        return false;
+    }
+    if( timer.key != hovered_key ) {
+        timer.key.assign( hovered_key );
+        timer.since = now;
+        return false;
+    }
+    return now - timer.since >= row_tooltip_delay_seconds;
+}
+
 namespace
 {
 
@@ -1591,6 +1615,7 @@ void toggle()
         // survive into the next session and pair with an unrelated click.
         g_hit_press = aim_hit_press{};
         g_mouse_clicks.clear();
+        g_row_tooltip_timer = {};
     }
     cata_imgui::trace_note( g_open ? "aim_toggle open=1" : "aim_toggle open=0" );
 }
@@ -1621,6 +1646,7 @@ void set_open( bool open )
         g_help_shown = false;
         g_hit_press = aim_hit_press{};
         g_mouse_clicks.clear();
+        g_row_tooltip_timer = {};
     }
 }
 
@@ -1873,6 +1899,7 @@ void reset_session()
     g_armed_rect_valid = false;
     g_row_bands.clear();
     g_strip_rects.clear();
+    g_row_tooltip_timer = {};
     g_hit_table = aim_hit_table{};
     g_action_bindings.clear();
     g_hit_press = aim_hit_press{};
@@ -1937,6 +1964,11 @@ void revalidate_selection( const aim_snapshot &snap )
 auto selected_index() -> int
 {
     return g_selected;
+}
+
+auto drawn_row_count_for_test() -> int
+{
+    return static_cast<int>( g_row_bands.size() );
 }
 
 void revalidate_checks( const aim_snapshot &snap )
@@ -3417,8 +3449,14 @@ void draw()
                 const ImVec2 text_start = ImGui::GetCursorScreenPos();
 
                 const std::string display_name = plain_name_by_row( row );
+                const std::string badge = row_source_badge( row.source );
+                // The source badge is painted before the name, so it takes part
+                // of the 310 px name column. Reserve its width too; otherwise a
+                // long worn-item name plus "［穿戴］" would run into the count
+                // and weight columns even though the name alone was fitted.
                 const float name_width =
-                    std::max( 40.0f, 310.0f - ImGui::GetCursorPosX() - 8.0f );
+                    std::max( 40.0f, 310.0f - ImGui::GetCursorPosX() - 8.0f -
+                              ImGui::CalcTextSize( badge.c_str() ).x );
                 const std::string shown_name = ellipsize_to_width( display_name, name_width );
 
                 // Own the whole row band. The checkbox left the line's text
@@ -3503,10 +3541,17 @@ void draw()
                 // column without growing it, so the pitch stays uniform.
                 ImGui::SameLine( 0.0f, 0.0f );
                 ImGui::SetCursorScreenPos( text_start );
-                if( shown_name != display_name && row_hovered ) {
-                    ImGui::SetTooltip( "%s", display_name.c_str() );
+                const bool name_truncated = shown_name != display_name;
+                if( row_hovered ) {
+                    const bool tooltip_ready = ui2::aim::aim_row_tooltip_ready(
+                        g_row_tooltip_timer,
+                        name_truncated ? row_key( row ) : std::string_view{},
+                        name_truncated, ImGui::GetTime() );
+                    if( tooltip_ready ) {
+                        ImGui::SetTooltip( "%s", display_name.c_str() );
+                    }
                 }
-                const std::string row_text = row_source_badge( row.source ) + shown_name;
+                const std::string row_text = badge + shown_name;
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted( row_text.c_str() );
 
@@ -3744,6 +3789,12 @@ void draw()
                 }
                 g_hit_press = aim_hit_press{};
             }
+        }
+        // Nothing under the pointer this frame: leaving the truncated row must
+        // drop the timer, otherwise re-entering it would show the tooltip at
+        // once instead of after a fresh rest.
+        if( hovered_row < 0 ) {
+            ui2::aim::aim_row_tooltip_ready( g_row_tooltip_timer, {}, false, ImGui::GetTime() );
         }
         // The ruler. Every visible row and every strip button prints its drawn
         // band (`y0`..`y1`) so a click coordinate can be checked against the band

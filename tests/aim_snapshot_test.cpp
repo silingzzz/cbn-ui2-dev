@@ -7291,4 +7291,98 @@ TEST_CASE( "aim key bar hides keys the dispatch cannot run", "[aim][ui]" )
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim different long names keep separate rows", "[aim][snapshot][ui]" )
+{
+    // Two different long-named items must stay two rows. Row identity is the
+    // item stack, never the display name, so a name that both truncate to the
+    // same prefix can never merge them into one line.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    add_items( you, "AID_bio_climate", 1 );
+    add_items( you, "AID_bio_geiger", 1 );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() == 2 );
+    CHECK( snap.rows[0].type_id.str() != snap.rows[1].type_id.str() );
+    CHECK( snap.rows[0].name != snap.rows[1].name );
+    CHECK( snap.rows[0].stack_index != snap.rows[1].stack_index );
+
+    ui2::aim::set_open( true );
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    const int drawn_rows = ui2::aim::drawn_row_count_for_test();
+    ImGui::EndFrame();
+    CHECK( drawn_rows == 2 );
+
+    // The keyboard path must show the full, untruncated name. The drawn move
+    // block is the selected row's own panel, so selecting through the list's
+    // path is enough; no pointer is involved.
+    const int climate_idx = aim_row_index_of( snap, "AID_bio_climate" );
+    REQUIRE( climate_idx >= 0 );
+    ImGui::NewFrame();
+    ui2::aim::select_row( snap, climate_idx );
+    ui2::aim::draw();
+    ImGui::EndFrame();
+    const ui2::aim::aim_move_panel_state moved = ui2::aim::move_panel_state();
+    CHECK( moved.valid );
+    CHECK( moved.visible );
+    CHECK( moved.row_name.find( "Internal Climate Control CBM installation data" ) !=
+           std::string::npos );
+    CHECK( moved.row_name.find( "…" ) == std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim row name fitter truncates inside the column width", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGui::NewFrame();
+
+    const std::string long_name =
+        "Internal Climate Control CBM installation data with a deliberately long tail";
+    const float column_width = 310.0f;
+    const std::string shown =
+        ui2::aim::fit_row_name_for_width( long_name, column_width );
+    REQUIRE( shown.size() < long_name.size() );
+    REQUIRE( shown.ends_with( "…" ) );
+    CHECK( ImGui::CalcTextSize( shown.c_str() ).x <= column_width );
+
+    // A name that already fits is returned untouched: the ellipsis is only for
+    // the rows the column would clip.
+    CHECK( ui2::aim::fit_row_name_for_width( "rag", column_width ) == "rag" );
+    ImGui::EndFrame();
+}
+
+TEST_CASE( "aim truncated-name tooltip waits for the 0.3 s rest", "[aim][ui]" )
+{
+    ui2::aim::aim_row_hover_timer timer;
+    const std::string climate_key = "B|AID_bio_climate|0|";
+    const std::string geiger_key = "B|AID_bio_geiger|1|";
+
+    // The first frame only starts the clock.
+    CHECK_FALSE( ui2::aim::aim_row_tooltip_ready( timer, climate_key, true, 10.0 ) );
+    // Just short of the threshold stays silent.
+    CHECK_FALSE( ui2::aim::aim_row_tooltip_ready( timer, climate_key, true, 10.29 ) );
+    // Reaching 0.3 s is enough (the criterion is ">=").
+    CHECK( ui2::aim::aim_row_tooltip_ready( timer, climate_key, true, 10.30 ) );
+    CHECK( ui2::aim::aim_row_tooltip_ready( timer, climate_key, true, 10.31 ) );
+
+    // Moving to another truncated row restarts the wait.
+    CHECK_FALSE( ui2::aim::aim_row_tooltip_ready( timer, geiger_key, true, 10.5 ) );
+    CHECK_FALSE( ui2::aim::aim_row_tooltip_ready( timer, geiger_key, true, 10.75 ) );
+    CHECK( ui2::aim::aim_row_tooltip_ready( timer, geiger_key, true, 10.80 ) );
+
+    // Leaving clears the timer, and an untruncated row never arms it.
+    CHECK_FALSE( ui2::aim::aim_row_tooltip_ready( timer, {}, true, 11.0 ) );
+    CHECK( timer.key.empty() );
+    CHECK_FALSE( ui2::aim::aim_row_tooltip_ready( timer, climate_key, false, 11.0 ) );
+    CHECK( timer.key.empty() );
+}
+
 #endif // TILES
