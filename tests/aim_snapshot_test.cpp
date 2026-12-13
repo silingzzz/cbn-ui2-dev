@@ -5558,6 +5558,182 @@ auto aim_test_nav_id() -> ImGuiID
 
 } // namespace
 
+TEST_CASE( "aim focus matrix: Tab order visits both rows in drawn order", "[aim][ui]" )
+{
+    // Product card 2: a keyboard-only player must reach the checkbox. The row
+    // submits the checkbox before its Selectable and inline strip, so the
+    // natural Tab order is checkbox -> row text -> strip -> next row. Pin that
+    // order for two rows instead of only proving one checkbox is reachable: a
+    // regression that drops a checkbox from the chain leaves a -1 below, and one
+    // that skips a row breaks a `<` assertion instead of silently passing.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "tab_first" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "lighter", "tab_second" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const aim_filter_view view = aim_filter_rows( snap, "", "" );
+    REQUIRE( view.rows.size() >= 2 );
+    const auto first_idx = static_cast<int>( view.rows[0] );
+    const auto second_idx = static_cast<int>( view.rows[1] );
+    REQUIRE( snap.rows[static_cast<std::size_t>( first_idx )].source ==
+             aim_row_source::backpack );
+    REQUIRE( snap.rows[static_cast<std::size_t>( second_idx )].source ==
+             aim_row_source::backpack );
+    ui2::aim::set_open( true );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    char chk_first_label[32];
+    std::snprintf( chk_first_label, sizeof( chk_first_label ), "##aim_chk%d", first_idx );
+    char chk_second_label[32];
+    std::snprintf( chk_second_label, sizeof( chk_second_label ), "##aim_chk%d", second_idx );
+    char row_first_label[32];
+    std::snprintf( row_first_label, sizeof( row_first_label ), "##aim_row%d", first_idx );
+    char row_second_label[32];
+    std::snprintf( row_second_label, sizeof( row_second_label ), "##aim_row%d", second_idx );
+    const ImGuiID chk_first = aim_test_item_id( chk_first_label );
+    const ImGuiID chk_second = aim_test_item_id( chk_second_label );
+    const ImGuiID row_first = aim_test_item_id( row_first_label );
+    const ImGuiID row_second = aim_test_item_id( row_second_label );
+    REQUIRE( chk_first != 0 );
+    REQUIRE( chk_second != 0 );
+    REQUIRE( row_first != 0 );
+    REQUIRE( row_second != 0 );
+
+    std::vector<ImGuiID> focus_order;
+    const auto position_of = [&focus_order]( ImGuiID id ) -> int {
+        const auto found = std::ranges::find( focus_order, id );
+        return found == focus_order.end() ? -1
+               : static_cast<int>( found - focus_order.begin() );
+    };
+    // Walk forward until all four targets have been seen. One pass covers the
+    // list, so a target that never appears would run past the bound.
+    for( int step = 0; step < 128; ++step ) {
+        io.AddKeyEvent( ImGuiKey_Tab, true );
+        draw_frame();
+        io.AddKeyEvent( ImGuiKey_Tab, false );
+        draw_frame();
+        focus_order.push_back( aim_test_nav_id() );
+        if( position_of( chk_first ) >= 0 && position_of( row_first ) >= 0 &&
+            position_of( chk_second ) >= 0 && position_of( row_second ) >= 0 ) {
+            break;
+        }
+    }
+
+    REQUIRE( position_of( chk_first ) >= 0 );
+    REQUIRE( position_of( row_first ) >= 0 );
+    REQUIRE( position_of( chk_second ) >= 0 );
+    REQUIRE( position_of( row_second ) >= 0 );
+    // Each row's checkbox is submitted before its own Selectable, and the whole
+    // first row comes before the second row: no row and no checkbox is skipped.
+    CHECK( position_of( chk_first ) < position_of( row_first ) );
+    CHECK( position_of( row_first ) < position_of( chk_second ) );
+    CHECK( position_of( chk_second ) < position_of( row_second ) );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim focus matrix: Space checks two Tab-focused rows and the summary counts two",
+           "[aim][ui]" )
+{
+    // Space on a focused checkbox toggles the check. The batch summary is drawn
+    // from the same count (the line reads checked_count(), the key bar formats
+    // the same value), so checking two rows by keyboard alone must leave both
+    // the state and the visible "移动 N 件" count at two.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "space_first" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "lighter", "space_second" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const aim_filter_view view = aim_filter_rows( snap, "", "" );
+    REQUIRE( view.rows.size() >= 2 );
+    const auto first_idx = static_cast<int>( view.rows[0] );
+    const auto second_idx = static_cast<int>( view.rows[1] );
+    ui2::aim::set_open( true );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+    REQUIRE_FALSE( ui2::aim::aim_keybar_shown_text().empty() );
+
+    char chk_first_label[32];
+    std::snprintf( chk_first_label, sizeof( chk_first_label ), "##aim_chk%d", first_idx );
+    char chk_second_label[32];
+    std::snprintf( chk_second_label, sizeof( chk_second_label ), "##aim_chk%d", second_idx );
+    const ImGuiID chk_first = aim_test_item_id( chk_first_label );
+    const ImGuiID chk_second = aim_test_item_id( chk_second_label );
+    REQUIRE( chk_first != 0 );
+    REQUIRE( chk_second != 0 );
+
+    const auto tab_to = [&io, &draw_frame]( ImGuiID target ) {
+        for( int step = 0; step < 48; ++step ) {
+            if( aim_test_nav_id() == target ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            draw_frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            draw_frame();
+        }
+        return aim_test_nav_id() == target;
+    };
+    const auto press = [&io, &draw_frame]( ImGuiKey key ) {
+        io.AddKeyEvent( key, true );
+        draw_frame();
+        io.AddKeyEvent( key, false );
+        draw_frame();
+    };
+
+    REQUIRE( tab_to( chk_first ) );
+    press( ImGuiKey_Space );
+    CHECK( ui2::aim::checked_count() == 1 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( ui2::aim::aim_keybar_shown_text().find( "移动 1 件" ) != std::string::npos );
+
+    REQUIRE( tab_to( chk_second ) );
+    press( ImGuiKey_Space );
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::checked_keys().size() == 2 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( ui2::aim::aim_keybar_shown_text().find( "移动 2 件" ) != std::string::npos );
+
+    // Enter keeps the pre-change checkbox semantics: it toggles this check and
+    // never falls through to the row's default use.
+    press( ImGuiKey_Enter );
+    CHECK( ui2::aim::checked_count() == 1 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( ui2::aim::aim_keybar_shown_text().find( "移动 1 件" ) != std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim focus matrix: Ctrl+Enter on a focused row never uses it", "[aim][ui]" )
 {
     // Ctrl+Enter is the move shortcut. The row's manual Enter/Space polling used
