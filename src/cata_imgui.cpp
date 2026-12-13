@@ -20,6 +20,7 @@
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_interaction.h"
 #include "cata_imgui_ui2_pickup.h"
+#include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_world.h"
@@ -772,6 +773,17 @@ auto process_event( const SDL_Event &event ) -> bool
             // inside one 30 Hz frame a race: `i` opened the panel immediately
             // and the queued Escape then closed it (or closed the overlay when
             // no panel had existed). A popup or text field still keeps the key.
+            // The settings overlay sits above every panel, so it takes the first
+            // Escape and closes only itself; the panel below is untouched.
+            if( g_open && event.key.key == SDLK_ESCAPE &&
+                ui2::settings::handle_escape( io.WantTextInput ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, "settings_escape" );
+                return true;
+            }
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::shell::handle_escape( io.WantTextInput ) ) {
                 key_owner_table[slot] = KEY_OWNER_IMGUI;
@@ -1159,8 +1171,10 @@ auto want_capture_keyboard() -> bool
     // overlay_capture after Esc closed the last panel: the map was visible but
     // arrow keys could not move. With every panel closed the shell bar is a
     // passive HUD, so the keyboard goes back to the world. Legacy popup scopes
-    // hide the overlay first, so they never reach this predicate.
-    return g_open && ui2::shell::any_open();
+    // hide the overlay first, so they never reach this predicate. The settings
+    // overlay is modal too: walking the map behind it would hide the very
+    // setting the player is changing.
+    return g_open && ( ui2::shell::any_open() || ui2::settings::is_open() );
 }
 
 auto want_text_input() -> bool
