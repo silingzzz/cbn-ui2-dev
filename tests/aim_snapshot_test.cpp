@@ -4905,6 +4905,80 @@ TEST_CASE( "aim hotkey refusal reports the button reason and keeps the item",
     ui2::aim::reset_session();
 }
 
+TEST_CASE( "aim five identical refusals fold into one line with an omitted count",
+           "[aim][ui]" )
+{
+    // n15: five row-level E refusals on a non-food row collapsed into one line
+    // with no trace of the other four. The footer has room for one notice, so
+    // the copies must be named in an omitted count instead of silently lost.
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "bottle_plastic", "empty_bottle" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "bottle_plastic" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::select_row( snap, idx );
+
+    for( int press = 0; press < 5; ++press ) {
+        CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    }
+    CHECK( ui2::aim::status_text() == "不可食用或现在不能吃（另有 4 条已省略）" );
+    CHECK( count_avatar_items( you, "bottle_plastic" ) == 1 );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim a different refusal ends the omitted-count run", "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "bottle_plastic", "empty_bottle" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "bottle_plastic" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::select_row( snap, idx );
+
+    for( int press = 0; press < 5; ++press ) {
+        REQUIRE_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    }
+    REQUIRE( ui2::aim::status_text().find( "另有 4 条已省略" ) != std::string::npos );
+
+    // A different refusal replaces the line, and the count goes with the text it
+    // counted instead of riding on the new notice.
+    CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::takeoff ) );
+    CHECK( ui2::aim::status_text() == "未穿戴" );
+    CHECK( ui2::aim::status_text().find( "已省略" ) == std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim one refusal carries no omitted-count suffix", "[aim][ui]" )
+{
+    // "另有 0 条" is noise: the first notice of a run is shown bare.
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "bottle_plastic", "empty_bottle" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "bottle_plastic" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::select_row( snap, idx );
+
+    CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    CHECK( ui2::aim::status_text() == "不可食用或现在不能吃" );
+    CHECK( ui2::aim::status_text().find( "另有" ) == std::string::npos );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 TEST_CASE( "aim drop confirmation cancel restores the selected row status", "[aim][ui]" )
 {
     // r15: select a row, press D, then Escape. The modal closed but the footer
