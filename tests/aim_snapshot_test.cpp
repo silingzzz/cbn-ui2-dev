@@ -11,6 +11,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include "action.h"
 #include "aim_action.h"
 #include "aim_snapshot.h"
 #include "avatar.h"
@@ -6795,6 +6796,156 @@ TEST_CASE( "aim F1 key table keeps selection checks and scroll", "[aim][ui]" )
     CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::batch_move );
 
     ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim F1 table ends with all bindings and unwinds one layer", "[aim][ui]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    // Production sets this in cata_imgui::init; a bare test context does not, so
+    // Tab/Enter keyboard navigation is exercised here deliberately.
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    const char *types[] = { "lighter", "flashlight", "rag", "2x4", "hammer", "pockknife",
+                            "wristwatch", "bottle_plastic", "water_clean", "bread",
+                            "bologna", "glock_17", "hand_crank_charger", "backpack_hiking" };
+    for( const char *type : types ) {
+        REQUIRE( add_tagged_item( you, type, "kbd" ) != nullptr );
+    }
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() >= 10 );
+    ui2::aim::select_row( snap, 2 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, 4 ) );
+    REQUIRE( ui2::aim::handle_key( SDLK_PAGEDOWN, false ) );
+    frame();
+    frame();
+    const float scroll_before = ui2::aim::aim_list_scroll_y();
+    const std::string selected_before = ui2::aim::selected_key();
+    const int checked_before = ui2::aim::checked_count();
+    REQUIRE( checked_before == 1 );
+    REQUIRE( scroll_before > 0.0f );
+
+    // The table ends with the all-bindings row, and that row is not a key.
+    const ui2::aim::aim_key_entry footer = ui2::aim::aim_key_table_all_bindings();
+    CHECK( footer.id == ui2::aim::aim_key_id::all_bindings );
+    CHECK( footer.action == "全部键位…" );
+    CHECK( ui2::aim::aim_key_catalog().back().id == ui2::aim::aim_key_id::all_bindings );
+    CHECK_FALSE( ui2::aim::aim_key_handles( ui2::aim::aim_key_id::all_bindings, {} ) );
+    CHECK( ui2::aim::aim_keybar_text( {} ).find( "全部键位" ) == std::string::npos );
+
+    io.AddKeyEvent( ImGuiKey_F1, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_F1, false );
+    frame();
+    REQUIRE( ui2::aim::aim_keys_help_open() );
+
+    ImGuiWindow *table = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( std::string( window->Name ).find( "键位表" ) != std::string::npos ) {
+            table = window;
+            break;
+        }
+    }
+    REQUIRE( table != nullptr );
+    const std::string footer_label =
+        std::string( footer.action ) + "##aimhelp_all_bindings";
+    const ImGuiID footer_id = table->GetID( footer_label.c_str() );
+    REQUIRE( footer_id != 0 );
+    const auto nav_on_footer = [&]() {
+        return ImGui::GetCurrentContext()->NavId == footer_id;
+    };
+    for( int press = 0; press < 4 && !nav_on_footer(); press++ ) {
+        io.AddKeyEvent( ImGuiKey_Tab, true );
+        frame();
+        io.AddKeyEvent( ImGuiKey_Tab, false );
+        frame();
+    }
+    CHECK( nav_on_footer() );
+    // Tab also shows the highlight the player follows.
+    CHECK( ImGui::GetCurrentContext()->NavCursorVisible );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    frame();
+    CHECK( ui2::aim::all_bindings_pending() );
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+
+    // The legacy screen returned: the table comes back and the panel never
+    // moved, so Escape can unwind one layer at a time.
+    ui2::aim::reopen_key_table_after_all_bindings();
+    frame();
+    frame();
+    CHECK( ui2::aim::aim_keys_help_open() );
+    CHECK_FALSE( ui2::aim::all_bindings_pending() );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::checked_count() == checked_before );
+    CHECK( ui2::aim::aim_list_scroll_y() == scroll_before );
+
+    // Esc closes only the table; the panel stays with all three states intact.
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+    frame();
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+    CHECK( ui2::aim::last_handled_key() == ui2::aim::aim_key_id::dismiss );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::checked_count() == checked_before );
+    CHECK( ui2::aim::aim_list_scroll_y() == scroll_before );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim all bindings row adds no global keybinding", "[aim][ui]" )
+{
+    const ui2::aim::aim_key_entry footer = ui2::aim::aim_key_table_all_bindings();
+    CHECK( footer.action == "全部键位…" );
+    CHECK( footer.imgui_key == 0 );
+    CHECK( footer.sdl_key == 0 );
+    CHECK( ui2::aim::aim_key_catalog().back().id == ui2::aim::aim_key_id::all_bindings );
+
+    const ui2::aim::aim_keybar_context contexts[] = {
+        {},
+        { .row_selected = true, .focused_row = true, .row_activation = true },
+        { .row_selected = true, .checked = 2, .focused_row = true, .row_activation = true },
+        { .row_selected = true, .checked = 2, .search_focused = true },
+        { .popup_open = true, .help_open = true },
+    };
+    for( const ui2::aim::aim_keybar_context &context : contexts ) {
+        CHECK_FALSE( ui2::aim::aim_key_handles( ui2::aim::aim_key_id::all_bindings, context ) );
+        const std::vector<ui2::aim::aim_key_entry> bar =
+            ui2::aim::aim_keybar_entries( context );
+        CHECK( std::ranges::find( bar, ui2::aim::aim_key_id::all_bindings,
+                                  &ui2::aim::aim_key_entry::id ) == bar.end() );
+    }
+
+    // F1 still toggles this panel's table; the global "?" binding is unchanged
+    // and activating the footer row only queues the legacy screen.
+    const ui2::aim::aim_key_entry help = ui2::aim::aim_key_by_id( ui2::aim::aim_key_id::help_keys );
+    CHECK( help.imgui_key == ImGuiKey_F1 );
+    CHECK( action_ident( ACTION_KEYBINDINGS ) == "HELP_KEYBINDINGS" );
+    const input_context default_mode( "DEFAULTMODE" );
+    const std::string help_desc_before = default_mode.get_desc( "HELP_KEYBINDINGS", 1 );
+    CHECK( help_desc_before == "?" );
+    ui2::aim::activate_key_table_all_bindings();
+    CHECK( ui2::aim::all_bindings_pending() );
+    ui2::aim::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( ui2::aim::all_bindings_pending() );
+    CHECK( input_context( "DEFAULTMODE" ).get_desc( "HELP_KEYBINDINGS", 1 ) ==
+           help_desc_before );
     ui2::aim::reset_session();
 }
 

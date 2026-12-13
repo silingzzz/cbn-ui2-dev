@@ -142,6 +142,9 @@ enum class key_id : std::uint8_t {
     cancel,
     dismiss,
     hide_overlay,
+    /// The F1 table's last row. It is not a key: it opens the legacy global
+    /// keybindings screen, so the bar and the dispatch never own it.
+    all_bindings,
 };
 
 /// One catalog entry. `input_action` is the PICKUP input_context action the
@@ -156,6 +159,9 @@ struct key_entry {
     std::string bar_action;
     std::string input_action;
     char raw_char = '\0';
+    /// Extra table-only explanation drawn next to the row. Empty for keys; the
+    /// `all_bindings` row is the only entry that uses it.
+    std::string hint;
 };
 
 /// What the key bar shows this frame. The flags are the dispatch's own: the
@@ -203,6 +209,26 @@ auto keybar_shown_text() -> std::string;
 
 /// Whether the F1 key table was open in the last drawn frame.
 auto keys_help_open() -> bool;
+
+/// The F1 table's last row: a table-only entry (no key of its own) that opens
+/// the legacy global keybindings screen. It is the last entry of key_catalog()
+/// and key_handles() is false for it, so the bar and the dispatch never list it.
+auto key_table_all_bindings() -> key_entry;
+
+/// Activate that row: queue the legacy global keybindings screen and close the
+/// table. The drawn button calls it; the tests use it to assert the state
+/// switch without running the legacy UI loop.
+auto activate_key_table_all_bindings() -> void;
+
+/// True while the legacy global keybindings screen is waiting to be opened by
+/// take_deferred_action(), i.e. the footer row was activated.
+auto all_bindings_pending() -> bool;
+
+/// Put the player back on this panel's F1 table once the legacy global
+/// keybindings screen returns, so Escape unwinds one layer at a time
+/// (global table -> panel table -> panel). take_deferred_action() calls it; the
+/// tests use it to drive the layering without the legacy UI loop.
+auto reopen_key_table_after_all_bindings() -> void;
 
 /// Resolve one input event to the legacy action id (`"ANY_INPUT"` when it is
 /// not bound to any of the 18 actions).

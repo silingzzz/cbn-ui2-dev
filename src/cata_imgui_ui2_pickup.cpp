@@ -72,6 +72,8 @@ enum class request_kind : int {
     two_char,
     direct_wear,
     direct_wield,
+    /// Open the legacy global keybindings screen, then reopen the F1 table.
+    all_bindings,
 };
 
 struct pending_request {
@@ -578,7 +580,7 @@ auto key_catalog() -> std::vector<key_entry>
     // so a rebind reaches the bar and the table too.
     const input_context ctxt = make_context();
     std::vector<key_entry> keys;
-    keys.reserve( 21 );
+    keys.reserve( 22 );
 
     keys.push_back( { .id = key_id::nav_up, .group = key_group::nav,
                       .label = key_label( ctxt, "UP", "↑" ),
@@ -671,11 +673,22 @@ auto key_catalog() -> std::vector<key_entry>
     keys.push_back( { .id = key_id::hide_overlay, .group = key_group::panel,
                       .label = "F10", .action = _( "隐藏界面回到地图（下次 g 重新抓取）" ),
                       .bar_action = _( "隐藏界面" ) } );
+    // The table's last row is not a key. It has no input_action and
+    // key_handles() is false for it, so the bar and the dispatch ignore it; only
+    // the F1 table draws it, as a button that opens the legacy global
+    // keybindings screen.
+    keys.push_back( { .id = key_id::all_bindings, .group = key_group::panel,
+                      .action = _( "全部键位…" ),
+                      .hint = _( "打开全局键位表（Esc 逐层返回）" ) } );
     return keys;
 }
 
 auto key_handles( key_id id, const keybar_context &context ) -> bool
 {
+    if( id == key_id::all_bindings ) {
+        // Table-only row: no key dispatches it, so it never reaches the bar.
+        return false;
+    }
     if( id == key_id::help_keys ) {
         // F1 opens the table or closes it while the modal is up; with no rows
         // there is nothing to describe, and draw() returns before the bar.
@@ -801,6 +814,38 @@ auto keybar_shown_text() -> std::string
 auto keys_help_open() -> bool
 {
     return g_help_shown;
+}
+
+auto key_table_all_bindings() -> key_entry
+{
+    const std::vector<key_entry> catalog = key_catalog();
+    const auto found = std::ranges::find( catalog, key_id::all_bindings, &key_entry::id );
+    return found == catalog.end() ? key_entry{} : *found;
+}
+
+auto activate_key_table_all_bindings() -> void
+{
+    // Close only the table now; the legacy screen replaces the overlay and the
+    // deferred path brings the table back when that screen returns.
+    g_request = pending_request{};
+    g_request.kind = request_kind::all_bindings;
+    g_help_close_requested = true;
+}
+
+auto all_bindings_pending() -> bool
+{
+    return g_request.kind == request_kind::all_bindings;
+}
+
+auto reopen_key_table_after_all_bindings() -> void
+{
+    // Coming back from the legacy screen consumes the request; in tests this
+    // seam plays the same role, so the pending state ends here.
+    if( g_request.kind == request_kind::all_bindings ) {
+        g_request = pending_request{};
+    }
+    // Escape in the legacy screen lands here: one layer back is this table.
+    g_help_requested = true;
 }
 
 auto resolve_action( const input_event &event ) -> std::string
@@ -1078,7 +1123,10 @@ void draw()
     // F1 key table. It renders the same catalog the dispatch gate reads, so a
     // listed key cannot be a key the panel stopped handling. Escape or F1
     // closes it and neither touches the selected row, the checks nor the
-    // description scroll.
+    // description scroll. The popup is the one place with real widgets, so the
+    // panel-wide NoNav flag above ends here: Tab reaches the footer row and
+    // Enter/Space activates it.
+    ImGui::PopItemFlag();
     const std::string help_title = std::string( _( "键位表" ) ) + "##pickup";
     if( g_help_requested ) {
         ImGui::OpenPopup( help_title.c_str() );
@@ -1108,13 +1156,24 @@ void draw()
                 ImGui::Spacing();
                 ImGui::SeparatorText( title );
                 for( const key_entry &entry : key_catalog() ) {
-                    if( entry.group == group ) {
+                    if( entry.id != key_id::all_bindings && entry.group == group ) {
                         ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
                     }
                 }
             }
         }
         ImGui::EndChild();
+        // The table's last row: not a key, a button that opens the legacy global
+        // keybindings screen. Tab reaches it and Enter/Space or a click
+        // activates it, like any other ImGui button.
+        const key_entry footer = key_table_all_bindings();
+        const std::string footer_button =
+            std::string( footer.action ) + "##pickup_all_bindings";
+        if( ImGui::Button( footer_button.c_str() ) ) {
+            activate_key_table_all_bindings();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled( "%s", footer.hint.c_str() );
         ImGui::Separator();
         ImGui::TextDisabled( "%s", _( "关闭后选中行、勾选与滚动位置保持不变。" ) );
         if( g_help_close_requested ) {
@@ -1136,7 +1195,6 @@ void draw()
         ImGui::TextWrapped( "%s", g_keybar_shown.c_str() );
     }
 
-    ImGui::PopItemFlag();
     ImGui::End();
 }
 
@@ -1181,6 +1239,17 @@ auto take_deferred_action() -> bool
         case request_kind::two_char: {
             cata_imgui::legacy_popup_scope imgui_gate;
             run_two_char_popup();
+            return true;
+        }
+        case request_kind::all_bindings: {
+            // The one legacy global keybindings screen this panel ever had, kept
+            // as-is: the PICKUP context's own display_menu(). It is blocking, so
+            // it runs outside the frame like every legacy handoff here.
+            cata_imgui::legacy_popup_scope imgui_gate;
+            input_context ctxt = make_context();
+            ctxt.display_menu();
+            // Escape in the legacy screen unwinds to this table, not the panel.
+            reopen_key_table_after_all_bindings();
             return true;
         }
         case request_kind::none:
