@@ -4,6 +4,8 @@
 
 #if defined( TILES )
 
+#include <string>
+
 #include <imgui.h>
 
 namespace ui2
@@ -14,6 +16,20 @@ namespace style
 /// Apply the UI 2.0 visual language to the global ImGui style.
 /// Call once after ImGui::CreateContext().
 void apply();
+
+/// The percentage named by a UI2_FONT_SCALE option value. Unknown values fall
+/// back to 100 so a hand-edited options.json cannot scale the overlay wildly.
+auto font_scale_percent( const std::string &value ) -> int;
+
+/// Set ImGuiStyle::FontScaleMain from a percentage. Only 100, 110 and 125 are
+/// accepted; anything else is treated as 100. The factor is recomputed from the
+/// argument every call, never multiplied onto the current style, so repeated
+/// changes cannot accumulate. Returns the factor actually applied.
+auto apply_font_scale( int pct ) -> float;
+
+/// Read UI2_FONT_SCALE and apply it. No-op without a live ImGui context, so it
+/// is safe from option load/save paths that run before init().
+void apply_font_scale_from_options();
 
 // Palette (kept in one place so every window looks the same).
 inline constexpr ImVec4 panel_bg{ 0.0706f, 0.0863f, 0.1020f, 0.94f };

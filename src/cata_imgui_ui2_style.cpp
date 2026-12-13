@@ -3,11 +3,39 @@
 #if defined( TILES )
 
 #include "cata_imgui_ui2_interaction.h"
+#include "options.h"
 
 namespace ui2
 {
 namespace style
 {
+
+auto font_scale_percent( const std::string &value ) -> int
+{
+    if( value == "110" ) {
+        return 110;
+    }
+    if( value == "125" ) {
+        return 125;
+    }
+    return 100;
+}
+
+auto apply_font_scale( int pct ) -> float
+{
+    const int percent = pct == 110 || pct == 125 ? pct : 100;
+    const float factor = static_cast<float>( percent ) / 100.0f;
+    ImGui::GetStyle().FontScaleMain = factor;
+    return factor;
+}
+
+void apply_font_scale_from_options()
+{
+    if( ImGui::GetCurrentContext() == nullptr ) {
+        return;
+    }
+    apply_font_scale( font_scale_percent( get_option<std::string>( "UI2_FONT_SCALE" ) ) );
+}
 
 void apply()
 {
