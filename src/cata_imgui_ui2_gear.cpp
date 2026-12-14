@@ -5,20 +5,26 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <optional>
+#include <ranges>
 #include <string>
 #include <vector>
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
 
 #include "avatar.h"
 #include "avatar_action.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_all_bindings.h"
+#include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_text.h"
 #include "character.h"
 #include "inventory.h"
 #include "item.h"
 #include "item_contents.h"
 #include "options.h"
+#include "translations.h"
 #include "units.h"
 
 namespace
@@ -54,6 +60,22 @@ pending_action g_pending;
 std::string g_notice;
 bool g_notice_error = false;
 item *g_confirm_drop = nullptr;
+
+// The F1 key table is an ImGui modal owned by this panel. The event layer only
+// records the open/close request; draw() raises or dismisses the popup, and
+// g_help_shown mirrors the popup so the dispatch gate sees the same state the
+// player sees.
+bool g_help_requested = false;
+bool g_help_close_requested = false;
+bool g_help_shown = false;
+std::string g_keybar_shown;
+// Set when a navigation key moves the selection: the list scrolls the new row
+// into view on the next frame without scrolling on any other frame (so F1 and
+// Escape leave the scroll exactly where the player left it).
+bool g_scroll_to_selection = false;
+// Recorded inside the gear list child for the F1 regression: opening and
+// closing the table must not move it.
+float g_list_scroll_y = 0.0f;
 
 struct gear_drag_payload {
     item *subject = nullptr;
@@ -103,6 +125,107 @@ auto row_of( const std::vector<gear_row> &rows, item *ptr ) -> int
         }
     }
     return -1;
+}
+
+/// The one description of the current selection. Both the bar and the
+/// event-layer dispatch build their context from it, so a displayed key and a
+/// handled key see the same slot/child flags.
+auto keybar_context_from_rows( const std::vector<gear_row> &rows,
+                               bool help_open ) -> ui2::gear::keybar_context
+{
+    ui2::gear::keybar_context context;
+    context.has_rows = !rows.empty();
+    context.help_open = help_open;
+    context.has_selection = g_selected != nullptr;
+    context.selected_parented = g_selected_parent != nullptr;
+    // Enter belongs to a focused widget first: that is how a Tab-focused button
+    // or row activates, and the bar hides "Enter 使用" while it does.
+    context.use_key_owned = ImGui::GetCurrentContext() != nullptr &&
+                            ImGui::IsAnyItemFocused();
+    if( g_selected == nullptr ) {
+        return context;
+    }
+    context.selected_liquid = g_selected->made_of( LIQUID );
+    if( context.selected_parented ) {
+        // A nested child only has the take-out action; its slot is its parent's.
+        return context;
+    }
+    const int index = row_of( rows, g_selected );
+    if( index < 0 ) {
+        return context;
+    }
+    context.selected_wielded = rows[index].source == aim_row_source::wielded;
+    context.selected_worn = rows[index].source == aim_row_source::worn;
+    context.selected_backpack = rows[index].source == aim_row_source::backpack;
+    context.selected_armor = g_selected->is_armor();
+    return context;
+}
+
+/// Move the selection by `delta` top-level rows, starting at the first/last row
+/// when nothing is selected (or when a nested child is selected). The next draw
+/// scrolls the new row into view; nothing else touches the scroll.
+void move_selection( int delta )
+{
+    const std::vector<gear_row> rows = build_rows();
+    if( rows.empty() ) {
+        return;
+    }
+    int index = row_of( rows, g_selected );
+    if( index < 0 && g_selected_parent != nullptr ) {
+        index = row_of( rows, g_selected_parent );
+    }
+    const int last = static_cast<int>( rows.size() ) - 1;
+    const int next = index < 0 ? ( delta >= 0 ? 0 : last )
+                      : std::clamp( index + delta, 0, last );
+    if( rows[next].ptr != g_selected ) {
+        g_selected = rows[next].ptr;
+        g_selected_parent = nullptr;
+        g_confirm_drop = nullptr;
+        g_scroll_to_selection = true;
+    }
+}
+
+/// Queue the pending action the same way the detail pane's buttons do. The
+/// caller has already passed the shared dispatch gate.
+void apply_selected_key( ui2::gear::key_id id )
+{
+    item *it = g_selected;
+    if( it == nullptr ) {
+        return;
+    }
+    switch( id ) {
+        case ui2::gear::key_id::wield:
+            g_pending = { pending_kind::wield, it, nullptr, nullptr };
+            break;
+        case ui2::gear::key_id::unwield:
+            g_pending = { pending_kind::unwield, it, nullptr, nullptr };
+            break;
+        case ui2::gear::key_id::takeoff:
+            g_pending = { pending_kind::takeoff, it, nullptr, nullptr };
+            break;
+        case ui2::gear::key_id::wear:
+            g_pending = { pending_kind::wear, it, nullptr, nullptr };
+            break;
+        case ui2::gear::key_id::use:
+            g_pending = { pending_kind::use, it, nullptr, nullptr };
+            break;
+        case ui2::gear::key_id::drop:
+            if( g_confirm_drop == it ) {
+                g_pending = { pending_kind::drop, it, nullptr, nullptr };
+                g_confirm_drop = nullptr;
+            } else if( it->is_favorite || it->is_active() ) {
+                // The same confirmation the button raises: a second D confirms.
+                g_confirm_drop = it;
+            } else {
+                g_pending = { pending_kind::drop, it, nullptr, nullptr };
+            }
+            break;
+        case ui2::gear::key_id::take_child:
+            g_pending = { pending_kind::take_child, it, g_selected_parent, nullptr };
+            break;
+        default:
+            break;
+    }
 }
 
 auto contents_of( item &it ) -> std::vector<item *>
@@ -543,6 +666,272 @@ auto wear_from_backpack( Character &you, item &it ) -> bool
     return true;
 }
 
+auto key_catalog() -> std::vector<key_entry>
+{
+    std::vector<key_entry> keys;
+    keys.reserve( 13 );
+
+    keys.push_back( { .id = key_id::nav_up, .group = key_group::nav,
+                      .label = "↑", .action = _( "上一行" ), .bar_action = _( "上移" ),
+                      .sdl_key = SDLK_UP } );
+    keys.push_back( { .id = key_id::nav_down, .group = key_group::nav,
+                      .label = "↓", .action = _( "下一行" ), .bar_action = _( "下移" ),
+                      .sdl_key = SDLK_DOWN } );
+
+    keys.push_back( { .id = key_id::wield, .group = key_group::row_action,
+                      .label = "W", .action = _( "持握选中物品" ),
+                      .bar_action = _( "持握" ), .sdl_key = SDLK_W } );
+    keys.push_back( { .id = key_id::unwield, .group = key_group::row_action,
+                      .label = "U", .action = _( "收起持握物品放回背包" ),
+                      .bar_action = _( "收起" ), .sdl_key = SDLK_U } );
+    keys.push_back( { .id = key_id::takeoff, .group = key_group::row_action,
+                      .label = "T", .action = _( "卸下选中穿戴放回背包" ),
+                      .bar_action = _( "卸下" ), .sdl_key = SDLK_T } );
+    keys.push_back( { .id = key_id::wear, .group = key_group::row_action,
+                      .label = "E", .action = _( "穿上选中防具" ),
+                      .bar_action = _( "穿上" ), .sdl_key = SDLK_E } );
+    keys.push_back( { .id = key_id::use, .group = key_group::row_action,
+                      .label = "Enter", .action = _( "使用选中物品" ),
+                      .bar_action = _( "使用" ), .sdl_key = SDLK_RETURN } );
+    keys.push_back( { .id = key_id::drop, .group = key_group::row_action,
+                      .label = "D", .action = _( "丢下选中物品到地面" ),
+                      .bar_action = _( "丢下" ), .sdl_key = SDLK_D } );
+    keys.push_back( { .id = key_id::take_child, .group = key_group::row_action,
+                      .label = "G", .action = _( "把容器内的选中物品取出到背包" ),
+                      .bar_action = _( "取出" ), .sdl_key = SDLK_G } );
+
+    // F1 is panel-local, like the item panel's and pickup table's: it is not
+    // the HELP_KEYBINDINGS binding, so the event layer maps SDLK_F1 here.
+    keys.push_back( { .id = key_id::help_keys, .group = key_group::panel,
+                      .label = "F1", .action = _( "打开 / 关闭键位表" ),
+                      .bar_action = _( "键位表" ), .sdl_key = SDLK_F1 } );
+    keys.push_back( { .id = key_id::dismiss, .group = key_group::panel,
+                      .label = "Esc", .action = _( "关闭键位表（留在面板）" ),
+                      .bar_action = _( "关闭键位表" ), .sdl_key = SDLK_ESCAPE } );
+    // F10 is consumed by the overlay layer (cata_imgui.cpp) before the panel
+    // sees a key, so it is listed here to document the screen the player sees.
+    keys.push_back( { .id = key_id::hide_overlay, .group = key_group::panel,
+                      .label = "F10", .action = _( "隐藏界面回到地图" ),
+                      .bar_action = _( "隐藏界面" ), .sdl_key = SDLK_F10 } );
+    // The table's last row is not a key. It has no input action and
+    // key_handles() is false for it, so the bar and the dispatch ignore it; only
+    // the F1 table draws it, as the shared legacy-keybindings button.
+    keys.push_back( { .id = key_id::all_bindings, .group = key_group::panel,
+                      .action = ui2::all_bindings::action_text(),
+                      .hint = ui2::all_bindings::hint_text() } );
+    return keys;
+}
+
+auto key_handles( key_id id, const keybar_context &context ) -> bool
+{
+    switch( id ) {
+        case key_id::all_bindings:
+            // Table-only row: no key dispatches it, so it never reaches the bar.
+            return false;
+        case key_id::hide_overlay:
+            // F10 belongs to the overlay layer, never to this dispatch.
+            return true;
+        case key_id::help_keys:
+            // F1 opens the table or closes it while the modal is up.
+            return true;
+        case key_id::dismiss:
+            // Escape closes only an open table; otherwise it belongs to the
+            // shell, which closes the panel.
+            return context.help_open;
+        case key_id::nav_up:
+        case key_id::nav_down:
+            return context.has_rows && !context.help_open;
+        default:
+            break;
+    }
+    // Every row action needs a selection and a keyboard the table does not own.
+    if( !context.has_selection || context.help_open ) {
+        return false;
+    }
+    switch( id ) {
+        case key_id::wield:
+            return !context.selected_parented && !context.selected_wielded;
+        case key_id::unwield:
+            return context.selected_wielded;
+        case key_id::takeoff:
+            return context.selected_worn;
+        case key_id::wear:
+            return context.selected_armor && !context.selected_worn &&
+                   !context.selected_parented;
+        case key_id::use:
+            return !context.selected_parented && !context.use_key_owned;
+        case key_id::drop:
+            return context.selected_backpack;
+        case key_id::take_child:
+            return context.selected_parented && !context.selected_liquid;
+        default:
+            return false;
+    }
+}
+
+auto key_dispatch_effect( key_id id, const keybar_context &context ) -> key_effect
+{
+    // The one gate: the bar, this function and handle_key() all start here, so
+    // a key the bar hides is never dispatched.
+    if( !key_handles( id, context ) ) {
+        return key_effect::none;
+    }
+    switch( id ) {
+        case key_id::nav_up:
+        case key_id::nav_down:
+            return key_effect::changed;
+        case key_id::help_keys:
+            return key_effect::help;
+        case key_id::dismiss:
+            return key_effect::dismiss;
+        case key_id::hide_overlay:
+            return key_effect::overlay;
+        case key_id::wield:
+        case key_id::unwield:
+        case key_id::takeoff:
+        case key_id::wear:
+        case key_id::use:
+        case key_id::drop:
+        case key_id::take_child:
+            return key_effect::deferred;
+        default:
+            return key_effect::none;
+    }
+}
+
+auto keybar_entries( const keybar_context &context ) -> std::vector<key_entry>
+{
+    // Group order is fixed (navigation, row actions, panel). A context change
+    // only adds or removes entries inside a group.
+    std::vector<key_entry> shown;
+    const key_group order[] = { key_group::nav, key_group::row_action, key_group::panel };
+    for( const key_group group : order ) {
+        for( const key_entry &entry : key_catalog() ) {
+            if( entry.group == group && key_handles( entry.id, context ) ) {
+                shown.push_back( entry );
+            }
+        }
+    }
+    return shown;
+}
+
+auto keybar_text( const keybar_context &context ) -> std::string
+{
+    std::string text;
+    for( const key_entry &entry : keybar_entries( context ) ) {
+        if( !text.empty() ) {
+            text += " · ";
+        }
+        text += entry.label + " " + entry.bar_action;
+    }
+    return text;
+}
+
+auto keybar_context_now() -> keybar_context
+{
+    return keybar_context_from_rows( build_rows(), g_help_shown );
+}
+
+auto keybar_shown_text() -> std::string
+{
+    return g_keybar_shown;
+}
+
+auto keys_help_open() -> bool
+{
+    return g_help_shown;
+}
+
+auto key_table_all_bindings() -> key_entry
+{
+    const std::vector<key_entry> catalog = key_catalog();
+    const auto found = std::ranges::find( catalog, key_id::all_bindings, &key_entry::id );
+    return found == catalog.end() ? key_entry{} : *found;
+}
+
+auto activate_key_table_all_bindings() -> void
+{
+    // Close only the table now; the shared request runs the legacy screen
+    // outside the frame and marks this table for reopening when it returns.
+    ui2::all_bindings::request_open();
+    g_help_close_requested = true;
+}
+
+auto all_bindings_pending() -> bool
+{
+    return ui2::all_bindings::is_pending();
+}
+
+auto reopen_key_table_after_all_bindings() -> void
+{
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
+    // Escape in the legacy screen lands here: one layer back is this table.
+    g_help_requested = true;
+}
+
+auto handle_key( int sdl_key, bool /*shift*/, bool /*num_lock*/ ) -> bool
+{
+    if( !g_open ) {
+        return false;
+    }
+    // The catalog is also the one key map: the bar's label and this lookup are
+    // the same entry, so a displayed key cannot be unmapped or vice versa.
+    std::optional<key_id> id;
+    for( const key_entry &entry : key_catalog() ) {
+        if( entry.sdl_key != 0 && entry.sdl_key == sdl_key ) {
+            id = entry.id;
+            break;
+        }
+    }
+    if( !id.has_value() && sdl_key == SDLK_KP_ENTER ) {
+        // Keypad Enter is the same "use" key as Return, without a second bar row.
+        id = key_id::use;
+    }
+    if( !id.has_value() ) {
+        return false;
+    }
+    const keybar_context context = keybar_context_now();
+    const key_effect effect = key_dispatch_effect( *id, context );
+    switch( effect ) {
+        case key_effect::none:
+            // Esc belongs to the shell while the table is closed, and Enter
+            // belongs to a focused widget. Let those keys through; any other
+            // recognized panel key stays with the panel (the bar hides it, so
+            // nothing runs).
+            return *id != key_id::dismiss && *id != key_id::use;
+        case key_effect::changed:
+            move_selection( *id == key_id::nav_up ? -1 : 1 );
+            return true;
+        case key_effect::deferred:
+            apply_selected_key( *id );
+            return true;
+        case key_effect::help:
+            if( context.help_open ) {
+                g_help_close_requested = true;
+            } else {
+                g_help_requested = true;
+            }
+            return true;
+        case key_effect::dismiss:
+            g_help_close_requested = true;
+            return true;
+        case key_effect::overlay:
+            return true;
+    }
+    return false;
+}
+
+auto selected_index() -> int
+{
+    return row_of( build_rows(), g_selected );
+}
+
+auto list_scroll_y() -> float
+{
+    return g_list_scroll_y;
+}
+
 bool is_open()
 {
     return g_open;
@@ -550,21 +939,36 @@ bool is_open()
 
 void toggle()
 {
-    g_open = !g_open;
+    set_open( !g_open );
 }
 
 void set_open( bool open )
 {
     g_open = open;
+    if( !open ) {
+        // The F1 table and the bar belong to the closed screen; no stale request
+        // may raise the table on the next open.
+        g_help_requested = false;
+        g_help_close_requested = false;
+        g_help_shown = false;
+        g_keybar_shown.clear();
+        g_scroll_to_selection = false;
+    }
 }
 
 bool has_deferred_action()
 {
-    return g_pending.kind != pending_kind::none;
+    return ui2::all_bindings::is_pending() || g_pending.kind != pending_kind::none;
 }
 
 bool take_deferred_action()
 {
+    if( ui2::all_bindings::is_pending() ) {
+        // The shared F1-table footer row: the same legacy screen whichever panel
+        // queued it, and the requesting table is marked for reopening.
+        ui2::all_bindings::take();
+        return true;
+    }
     if( g_pending.kind == pending_kind::none ) {
         return false;
     }
@@ -580,12 +984,23 @@ void reset_session()
     g_notice.clear();
     g_notice_error = false;
     g_confirm_drop = nullptr;
+    g_help_requested = false;
+    g_help_close_requested = false;
+    g_help_shown = false;
+    g_keybar_shown.clear();
+    g_scroll_to_selection = false;
+    g_list_scroll_y = 0.0f;
 }
 
 void draw()
 {
     if( !g_open ) {
         return;
+    }
+    // The legacy global keybindings screen returned: one layer back is this
+    // table, so raise it again instead of dropping the player on the panel.
+    if( ui2::all_bindings::take_reopen_request() ) {
+        g_help_requested = true;
     }
 
     const std::vector<gear_row> rows = build_rows();
@@ -600,6 +1015,11 @@ void draw()
     ImGui::SetNextWindowPos( ImVec2( 980.0f, 110.0f ), ImGuiCond_FirstUseEver );
     ImGui::SetNextWindowSize( ImVec2( 520.0f, 600.0f ), ImGuiCond_FirstUseEver );
     if( !ImGui::Begin( "装备与容器", &g_open ) ) {
+        // A collapsed or title-bar-closed window never draws the table or the
+        // bar; drop this frame's state so a later open starts clean.
+        g_help_requested = false;
+        g_help_shown = false;
+        g_keybar_shown.clear();
         ImGui::End();
         return;
     }
@@ -629,7 +1049,14 @@ void draw()
     }
     ImGui::Separator();
 
-    const float inner_height = ImGui::GetContentRegionAvail().y;
+    // Reserve the key bar before sizing the two children: they otherwise take
+    // the whole content region and the bar is clipped below the window.
+    const bool keybar_visible = get_option<bool>( "UI2_KEYBAR" );
+    const float keybar_height = keybar_visible ?
+                                ImGui::GetTextLineHeightWithSpacing() * 2.0f +
+                                ImGui::GetStyle().ItemSpacing.y * 4.0f : 0.0f;
+    const float inner_height = std::max( 1.0f,
+                                         ImGui::GetContentRegionAvail().y - keybar_height );
     if( ImGui::BeginChild( "gear_list", ImVec2( 220.0f, inner_height ), true ) ) {
         if( rows.empty() ) {
             ImGui::TextDisabled( "（没有持握或穿戴物品）" );
@@ -648,12 +1075,18 @@ void draw()
                 g_selected = row.ptr;
                 g_selected_parent = nullptr;
             }
+            if( g_scroll_to_selection && g_selected == row.ptr ) {
+                // Only a navigation key asks for this; F1/Escape never do.
+                ImGui::SetScrollHereY( 0.5f );
+                g_scroll_to_selection = false;
+            }
             draw_drag_source( *row.ptr, nullptr );
             accept_container_drop( *row.ptr );
             ImGui::SameLine();
             const std::size_t kids = contents_of( *row.ptr ).size();
             ImGui::TextDisabled( kids == 0 ? "空" : "%zu 件", kids );
         }
+        g_list_scroll_y = ImGui::GetScrollY();
     }
     ImGui::EndChild();
 
@@ -790,6 +1223,78 @@ void draw()
         }
     }
     ImGui::EndChild();
+
+    // F1 key table. It renders the same catalog the dispatch gate reads, so a
+    // listed key cannot be a key the panel stopped handling. Escape or F1
+    // closes it and neither touches the selected slot nor the list scroll.
+    const std::string help_title = std::string( _( "键位表" ) ) + "##gear";
+    if( g_help_requested ) {
+        ImGui::OpenPopup( help_title.c_str() );
+        g_help_requested = false;
+    }
+    // Sized and centred from the live draw space every frame, like the item and
+    // pickup tables, so a resize cannot leave it pinned off-screen.
+    const ImVec2 help_display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
+                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+    ImGui::SetNextWindowSize(
+        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        ImGuiCond_Always );
+    if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
+                                ImGuiWindowFlags_NoSavedSettings ) ) {
+        ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开装备面板" ) );
+        const std::pair<key_group, const char *> groups[] = {
+            { key_group::nav, _( "导航" ) },
+            { key_group::row_action, _( "行动作" ) },
+            { key_group::panel, _( "面板" ) },
+        };
+        if( ImGui::BeginChild( "##gear_keytable",
+                               ImVec2( 0.0f, -layout::key_table_footer_height( 1, 1 ) ),
+                               false ) ) {
+            for( const auto &[group, title] : groups ) {
+                ImGui::Spacing();
+                ImGui::SeparatorText( title );
+                for( const key_entry &entry : key_catalog() ) {
+                    if( entry.id != key_id::all_bindings && entry.group == group ) {
+                        ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+                    }
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::Separator();
+        ImGui::TextDisabled( "%s", _( "关闭后选中槽位与滚动位置保持不变。" ) );
+        // The table's last row: not a key, a button that opens the legacy global
+        // keybindings screen. Tab reaches it and Enter/Space or a click
+        // activates it like any other ImGui button.
+        const key_entry footer = key_table_all_bindings();
+        const std::string footer_button =
+            std::string( footer.action ) + "##gear_all_bindings";
+        if( ImGui::Button( footer_button.c_str() ) ) {
+            activate_key_table_all_bindings();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled( "%s", footer.hint.c_str() );
+        if( g_help_close_requested ) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    // Set every frame, open or closed: a quick F1 then Escape inside one frame
+    // still lands in the closed state, and the bar sees the same flag.
+    g_help_close_requested = false;
+    g_help_shown = ImGui::IsPopupOpen( help_title.c_str() );
+
+    // The persistent key bar: the keys this panel really dispatches in the
+    // current context. It reads the same predicate as handle_key(), so the line
+    // only advertises keys the same frame would handle.
+    const keybar_context key_context = keybar_context_from_rows( rows, g_help_shown );
+    g_keybar_shown.clear();
+    if( keybar_visible ) {
+        g_keybar_shown = keybar_text( key_context );
+        ImGui::Separator();
+        ImGui::TextWrapped( "%s", g_keybar_shown.c_str() );
+    }
 
     ImGui::End();
 }

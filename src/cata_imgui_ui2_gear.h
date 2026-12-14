@@ -3,6 +3,7 @@
 
 #if defined( TILES )
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -65,6 +66,141 @@ auto wear_from_backpack( Character &you, item &it ) -> bool;
 /// True when the character's inventory can accept the detached item without
 /// falling back to the map. Mirrors the checks used by i_add_or_drop().
 bool can_add_to_inventory( const Character &you, const item &it );
+
+/// Groups keep the key bar's order fixed (navigation, row actions, panel). A
+/// context change only adds or removes entries inside a group, so the line never
+/// re-shuffles under the player's eyes.
+enum class key_group : std::uint8_t {
+    nav,
+    row_action,
+    panel,
+};
+
+/// One key this panel really handles. The catalog is the single record the key
+/// bar, the F1 table and the dispatch all read, so a displayed key cannot drift
+/// from a handled one.
+enum class key_id : std::uint8_t {
+    nav_up,
+    nav_down,
+    wield,
+    unwield,
+    takeoff,
+    wear,
+    use,
+    drop,
+    take_child,
+    help_keys,
+    dismiss,
+    hide_overlay,
+    /// The F1 table's last row. It is not a key: it opens the legacy global
+    /// keybindings screen, so the bar and the dispatch never own it.
+    all_bindings,
+};
+
+/// One catalog entry. `label` is the key as the bar prints it, `bar_action` the
+/// short verb and `action` the longer F1-table description. `sdl_key` is the
+/// SDL key the event layer maps to this entry (0 for the table-only row), so the
+/// bar's label and the dispatch's key cannot be written twice.
+struct key_entry {
+    key_id id = key_id::dismiss;
+    key_group group = key_group::panel;
+    std::string label;
+    std::string action;
+    std::string bar_action;
+    int sdl_key = 0;
+    /// Extra table-only explanation drawn next to the row. Empty for keys; the
+    /// `all_bindings` row is the only entry that uses it.
+    std::string hint;
+};
+
+/// What the bar shows this frame. The flags describe the live selection (its
+/// slot and whether it is a nested child), the row count and whether the F1
+/// table owns the keyboard.
+struct keybar_context {
+    bool has_rows = false;
+    bool has_selection = false;
+    bool selected_wielded = false;
+    bool selected_worn = false;
+    /// The selection is a child inside a container, not a top-level gear row.
+    bool selected_parented = false;
+    bool selected_armor = false;
+    /// The selection is a top-level backpack row (the only slot the panel drops).
+    bool selected_backpack = false;
+    /// A liquid child cannot be taken into the backpack directly.
+    bool selected_liquid = false;
+    /// A focused ImGui widget owns Enter (buttons/rows activate with it); the
+    /// use key is hidden then so the panel never steals the activation.
+    bool use_key_owned = false;
+    bool help_open = false;
+};
+
+/// What one key asks the panel to do. `none` means the bar hides it too.
+/// `deferred` queues the same pending action the mouse buttons use.
+enum class key_effect : int {
+    none = 0,
+    changed,
+    deferred,
+    help,
+    dismiss,
+    /// Consumed by the overlay layer (F10) before the panel dispatch sees it.
+    overlay,
+};
+
+/// The panel's complete key catalog, in bar order.
+auto key_catalog() -> std::vector<key_entry>;
+
+/// Whether the panel dispatches `id` in `context`. This is the single predicate:
+/// the bar filter, the F1 table, the event-layer handler and the tests all call
+/// it, so a displayed key and a handled key cannot diverge.
+auto key_handles( key_id id, const keybar_context &context ) -> bool;
+
+/// The effect `id` has in `context`. It returns `none` exactly when
+/// key_handles() is false, so a test can compare the bar and the dispatch
+/// against the same predicate without touching the avatar.
+auto key_dispatch_effect( key_id id, const keybar_context &context ) -> key_effect;
+
+/// The keys the bar lists for `context`, in fixed group order.
+auto keybar_entries( const keybar_context &context ) -> std::vector<key_entry>;
+
+/// Rendered bar text for `context`, e.g. "↑ 上移 · ↓ 下移 · W 持握 · Enter 使用".
+auto keybar_text( const keybar_context &context ) -> std::string;
+
+/// The live context of the current panel state.
+auto keybar_context_now() -> keybar_context;
+
+/// The bar text exactly as the last drawn frame rendered it.
+auto keybar_shown_text() -> std::string;
+
+/// Whether the F1 key table was open in the last drawn frame.
+auto keys_help_open() -> bool;
+
+/// The F1 table's last row: a table-only entry (no key of its own) that opens
+/// the legacy global keybindings screen. It is the last entry of key_catalog()
+/// and key_handles() is false for it, so the bar and the dispatch never list it.
+auto key_table_all_bindings() -> key_entry;
+
+/// Activate that row: queue the shared legacy screen request and close the
+/// table. The drawn button calls it; the tests use it to assert the state switch
+/// without running the legacy UI loop.
+auto activate_key_table_all_bindings() -> void;
+
+/// True while the legacy global keybindings screen is waiting to be opened.
+auto all_bindings_pending() -> bool;
+
+/// Put the player back on this panel's F1 table once the legacy global
+/// keybindings screen returns, so Escape unwinds one layer at a time.
+auto reopen_key_table_after_all_bindings() -> void;
+
+/// Event-layer routing. Returns true when the panel owns the event.
+auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
+
+/// Index into the gear row list of the current selection, or -1. A nested child
+/// resolves to -1: navigation moves top-level rows only.
+auto selected_index() -> int;
+
+/// Y scroll of the gear list child in the last drawn frame. The F1 modal must
+/// not move it.
+auto list_scroll_y() -> float;
 
 /// Read-only worn/wielded equipment inspector, including nested containers.
 void draw();
