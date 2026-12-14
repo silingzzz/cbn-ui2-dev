@@ -294,6 +294,23 @@ TEST_CASE("ui2_vehicle_cargo_summary_and_reset", "[ui][vehicle]") {
     CHECK(cargos.front().item_count == count_before + 1);
     CHECK_FALSE(cargos.front().item_names.empty());
 
+    item tagged( "rock" );
+    tagged.set_var( "name", "<color_c_red>tagged cargo</color>" );
+    REQUIRE_FALSE(veh_ptr->add_item(target_part, item::spawn(tagged)));
+    cargos = ui2::veh::collect_cargo_summary(*veh_ptr);
+    bool saw_tagged = false;
+    for (const ui2::veh::cargo_entry& ce : cargos) {
+        for (const std::string& name : ce.item_names) {
+            // The cargo list stores the plain text entry's result, and the draw
+            // site runs it through the same entry again.
+            CHECK(name.find("<color_") == std::string::npos);
+            if (name.find("tagged cargo") != std::string::npos) {
+                saw_tagged = true;
+            }
+        }
+    }
+    CHECK(saw_tagged);
+
     ui2::reset_session();
     CHECK_FALSE(ui2::veh::is_open());
 }
