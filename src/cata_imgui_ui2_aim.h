@@ -525,6 +525,12 @@ auto drawn_row_count_for_test() -> int;
 /// returns a default band with `row == -1`.
 auto drawn_row_band_for_test( int row ) -> aim_row_band;
 
+/// Test hook: the row/button rectangles the panel recorded for the last drawn
+/// frame. A test uses it to prove which control owned a point (for example that
+/// the row's manual hit table does not cover the checkbox column), instead of
+/// assuming the layout.
+auto hit_table_for_test() -> const aim_hit_table &;
+
 /// Queue one left-button event captured at the SDL event layer, already in the
 /// draw space the list is laid out in. Exactly one frame consumes the buffer:
 /// the draw takes it when the list was laid out, and every non-drawing frame
