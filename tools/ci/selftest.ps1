@@ -18,7 +18,12 @@
        reproducible (missing seed and `--rng-seed 0` are rejected);
     6. build and test steps are bounded by a timeout: a process that never exits
        is killed as a tree, the output it already produced is still logged, and
-       `TIMEOUT>Ns` makes the pipeline STOP as a failure.
+       `TIMEOUT>Ns` makes the pipeline STOP as a failure;
+    7. a red proof may name the fix commit plus `preverify=reverted(<files>)`:
+       the list must equal that commit's changed-file set exactly (a missing or
+       extra file FAILs), the commit must still be a strict ancestor of Base, a
+       malformed `preverify=` never falls back to the old mode, and a header
+       without `preverify=` keeps the strict-ancestor rules.
 
   Runs without a build. Exit code 0 when all cases pass.
 #>
@@ -395,6 +400,194 @@ $run = Invoke-PsFile $selfCheck @("-Base", $head, "-ExpectCases", "143", "-Expec
     "-TestLog", $baselineLog, "-ProofLog", $summaryOnlyLog, "-LogDir", $tempRoot)
 Assert-Case "summary-only-red-proof-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof") `
     ("exit={0}; a failed summary with no 'failed:' assertion line must not prove red" -f $run.Code)
+
+# 5e. `commit=<fix sha> preverify=reverted(<files>)`: the red run happens in a
+#     working tree with the fix reverted, so the header names the fix commit and
+#     declares which files were reverted instead of inventing a throwaway commit.
+#     A dedicated fixture repo keeps the file sets stable.
+$pvRepo = Join-Path $tempRoot "preverify-repo"
+New-Item -ItemType Directory -Force -Path $pvRepo | Out-Null
+$null = & git -C $pvRepo init -q 2>&1
+$null = & git -C $pvRepo config user.email "selftest@example.invalid" 2>&1
+$null = & git -C $pvRepo config user.name "selftest" 2>&1
+Set-Content -LiteralPath (Join-Path $pvRepo "a.cpp") -Value "int a = 0;" -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $pvRepo "b.cpp") -Value "int b = 0;" -Encoding ASCII
+$null = & git -C $pvRepo add a.cpp b.cpp 2>&1
+$null = & git -C $pvRepo commit -q -m "base" 2>&1
+$pvRoot = (& git -C $pvRepo rev-parse HEAD).Trim()
+$pvBranch = (& git -C $pvRepo rev-parse --abbrev-ref HEAD).Trim()
+# the fix commit changes a.cpp and adds c.h
+Set-Content -LiteralPath (Join-Path $pvRepo "a.cpp") -Value "int a = 1;" -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $pvRepo "c.h") -Value "#pragma once" -Encoding ASCII
+$null = & git -C $pvRepo add a.cpp c.h 2>&1
+$null = & git -C $pvRepo commit -q -m "fix" 2>&1
+$pvFix = (& git -C $pvRepo rev-parse HEAD).Trim()
+Set-Content -LiteralPath (Join-Path $pvRepo "d.txt") -Value "d" -Encoding ASCII
+$null = & git -C $pvRepo add d.txt 2>&1
+$null = & git -C $pvRepo commit -q -m "after fix" 2>&1
+$pvBase = (& git -C $pvRepo rev-parse HEAD).Trim()
+# a commit that is not an ancestor of Base
+$null = & git -C $pvRepo checkout -q -b side $pvRoot 2>&1
+Set-Content -LiteralPath (Join-Path $pvRepo "e.txt") -Value "e" -Encoding ASCII
+$null = & git -C $pvRepo add e.txt 2>&1
+$null = & git -C $pvRepo commit -q -m "side" 2>&1
+$pvSide = (& git -C $pvRepo rev-parse HEAD).Trim()
+$null = & git -C $pvRepo checkout -q $pvBranch 2>&1
+# a fix commit that is a merge: its file set is the diff against the first parent
+$null = & git -C $pvRepo checkout -q -b fixmerge $pvBase 2>&1
+Set-Content -LiteralPath (Join-Path $pvRepo "f.txt") -Value "f" -Encoding ASCII
+$null = & git -C $pvRepo add f.txt 2>&1
+$null = & git -C $pvRepo commit -q -m "fix on branch" 2>&1
+$null = & git -C $pvRepo checkout -q $pvBranch 2>&1
+$null = & git -C $pvRepo merge -q --no-ff -m "merge fix" fixmerge 2>&1
+$pvMerge = (& git -C $pvRepo rev-parse HEAD).Trim()
+Set-Content -LiteralPath (Join-Path $pvRepo "g.txt") -Value "g" -Encoding ASCII
+$null = & git -C $pvRepo add g.txt 2>&1
+$null = & git -C $pvRepo commit -q -m "after merge" 2>&1
+$pvMergeBase = (& git -C $pvRepo rev-parse HEAD).Trim()
+
+$pvGreen = New-FixtureLog "preverify-green.log" @"
+commit=$pvBase built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+All tests passed (1957 assertions in 143 test cases)
+
+exit_code=0
+TEST_EXIT=0
+TEST_SUMMARY=pass
+"@
+
+$pvMergeGreen = New-FixtureLog "preverify-merge-green.log" @"
+commit=$pvMergeBase built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+All tests passed (1957 assertions in 143 test cases)
+
+exit_code=0
+TEST_EXIT=0
+TEST_SUMMARY=pass
+"@
+
+function New-PreverifyRedLog {
+    param([string]$Name, [string]$Header)
+    return New-FixtureLog $Name @"
+$Header
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+D:\fake\tests\ui_test.cpp(318): failed: panel fits for: false
+Failed 1 test case, failed 1 assertion.
+
+exit_code=1
+TEST_EXIT=1
+TEST_SUMMARY=fail
+"@
+}
+
+function Invoke-PreverifyCheck {
+    param([string]$Proof, [string]$Base, [string]$TestLog = $pvGreen)
+    return Invoke-PsFile $selfCheck @("-Base", $Base, "-ExpectCases", "143", "-ExpectAssertions", "1957",
+        "-RepoPath", $pvRepo, "-LogDir", $pvRepo, "-TestLog", $TestLog, "-ProofLog", $Proof)
+}
+
+# 5e-1. exact file set: the whole gate passes.
+$pvExact = New-PreverifyRedLog "preverify-exact.log" "commit=$pvFix preverify=reverted(a.cpp,c.h) built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvExact $pvBase
+Assert-Case "preverify-exact-match-accepted" ($run.Code -eq 0 -and $run.Output -match "PASS red-proof" -and $run.Output -match "preverify=reverted\(2 files\)") `
+    ("exit={0}; a fix commit plus its exact changed-file list must satisfy red-proof" -f $run.Code)
+
+# 5e-2. one file missing from the list: the commit changes c.h but it is unlisted.
+$pvMissing = New-PreverifyRedLog "preverify-missing.log" "commit=$pvFix preverify=reverted(a.cpp) built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvMissing $pvBase
+Assert-Case "preverify-missing-file-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "does not list it" -and $run.Output -match "c\.h") `
+    ("exit={0}; an unlisted changed file must FAIL and be named" -f $run.Code)
+
+# 5e-3. one extra file: b.cpp is listed but this commit does not touch it.
+$pvExtra = New-PreverifyRedLog "preverify-extra.log" "commit=$pvFix preverify=reverted(a.cpp,b.cpp,c.h) built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvExtra $pvBase
+Assert-Case "preverify-extra-file-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "does not change that file" -and $run.Output -match "b\.cpp") `
+    ("exit={0}; a listed file the commit does not change must FAIL and be named" -f $run.Code)
+
+# 5e-4. the declared commit must still be a strict ancestor of Base.
+$pvSideLog = New-PreverifyRedLog "preverify-not-ancestor.log" "commit=$pvSide preverify=reverted(e.txt) built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvSideLog $pvBase
+Assert-Case "preverify-not-ancestor-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "is not an ancestor of Base") `
+    ("exit={0}; preverify must not drop the ancestor check" -f $run.Code)
+
+# 5e-5. the fix commit itself is Base, not its strict ancestor.
+$pvEqualsBase = New-PreverifyRedLog "preverify-equals-base.log" "commit=$pvBase preverify=reverted(d.txt) built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvEqualsBase $pvBase
+Assert-Case "preverify-equals-base-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "equals Base") `
+    ("exit={0}; commit == Base must stay rejected in the preverify mode" -f $run.Code)
+
+# 5e-6. a malformed preverify must not silently fall back to the old mode (the
+#       same commit without preverify would pass).
+$pvMalformed = New-PreverifyRedLog "preverify-malformed.log" "commit=$pvFix preverify=reverted(a.cpp,c.h built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvMalformed $pvBase
+Assert-Case "preverify-malformed-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "is not the required 'preverify=reverted") `
+    ("exit={0}; an unparsable preverify must FAIL instead of falling back" -f $run.Code)
+
+# 5e-7. a merge commit as the fix commit uses the first-parent diff (plain
+#       `git show --name-only` prints nothing for a merge).
+$pvMergeLog = New-PreverifyRedLog "preverify-merge.log" "commit=$pvMerge preverify=reverted(f.txt) built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvMergeLog $pvMergeBase $pvMergeGreen
+Assert-Case "preverify-merge-commit-accepted" ($run.Code -eq 0 -and $run.Output -match "PASS red-proof") `
+    ("exit={0}; a merge fix commit must be checked against its first parent" -f $run.Code)
+
+# 5e-8. a non-ASCII path must match the log header; the console code page
+#       (GBK/936 here) must not turn the git output into different text.
+$pvUtf8 = New-Object System.Text.UTF8Encoding($false)
+$pvZhName = "说明-红证.md"
+Set-Content -LiteralPath (Join-Path $pvRepo $pvZhName) -Value "zh" -Encoding UTF8
+$null = & git -C $pvRepo add -- $pvZhName 2>&1
+$null = & git -C $pvRepo commit -q -m "fix with a non-ASCII path" 2>&1
+$pvZhFix = (& git -C $pvRepo rev-parse HEAD).Trim()
+Set-Content -LiteralPath (Join-Path $pvRepo "h.txt") -Value "h" -Encoding ASCII
+$null = & git -C $pvRepo add h.txt 2>&1
+$null = & git -C $pvRepo commit -q -m "after zh fix" 2>&1
+$pvZhBase = (& git -C $pvRepo rev-parse HEAD).Trim()
+$pvZhGreen = New-FixtureLog "preverify-zh-green.log" @"
+commit=$pvZhBase built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+All tests passed (1957 assertions in 143 test cases)
+
+exit_code=0
+TEST_EXIT=0
+TEST_SUMMARY=pass
+"@
+$pvZhLog = Join-Path $tempRoot "preverify-zh-red.log"
+[System.IO.File]::WriteAllText($pvZhLog, (@"
+commit=$pvZhFix preverify=reverted($pvZhName) built=2026-12-12T00:00:00Z
+> D:\fake\out\build\windows-tiles-sounds-x64-msvc\tests\Release\cata_test-tiles.exe --rng-seed 1234567 [aim]
+
+D:\fake\tests\ui_test.cpp(318): failed: panel fits for: false
+Failed 1 test case, failed 1 assertion.
+
+exit_code=1
+TEST_EXIT=1
+TEST_SUMMARY=fail
+"@), $pvUtf8)
+$run = Invoke-PreverifyCheck $pvZhLog $pvZhBase $pvZhGreen
+Assert-Case "preverify-non-ascii-path-accepted" ($run.Code -eq 0 -and $run.Output -match "PASS red-proof") `
+    ("exit={0}; a UTF-8 path in preverify must match git's own spelling" -f $run.Code)
+
+
+# 5f. the old header (no preverify) keeps the strict-ancestor rules: an ancestor
+#     still passes, a non-ancestor and Base itself still fail.
+$pvOldHeader = New-PreverifyRedLog "old-header-ancestor.log" "commit=$pvFix built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvOldHeader $pvBase
+Assert-Case "old-header-ancestor-still-accepted" ($run.Code -eq 0 -and $run.Output -match "PASS red-proof" -and $run.Output -notmatch "preverify=reverted") `
+    ("exit={0}; the header without preverify must keep the old strict-ancestor rule" -f $run.Code)
+
+$pvOldSide = New-PreverifyRedLog "old-header-non-ancestor.log" "commit=$pvSide built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvOldSide $pvBase
+Assert-Case "old-header-non-ancestor-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "is not an ancestor of Base") `
+    ("exit={0}; the old mode must keep rejecting a non-ancestor" -f $run.Code)
+
+$pvOldBase = New-PreverifyRedLog "old-header-base.log" "commit=$pvBase built=2026-12-12T00:00:00Z"
+$run = Invoke-PreverifyCheck $pvOldBase $pvBase
+Assert-Case "old-header-equals-base-rejected" ($run.Code -ne 0 -and $run.Output -match "FAIL red-proof" -and $run.Output -match "equals Base") `
+    ("exit={0}; the old mode must keep rejecting commit == Base" -f $run.Code)
 
 # 6. wiring: merge-pipeline must run self-check after tests. With -ProofLog all
 #    12 checks pass; without it red-proof fails, the pipeline exits non-zero and

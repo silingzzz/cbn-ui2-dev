@@ -37,7 +37,15 @@
       an integer non-zero TEST_EXIT. Both Catch2 reporter formats are accepted:
       the console/header two-line `path(line): FAILED:` plus a
       `REQUIRE(`/`CHECK(` within the next three lines, and the compact
-      single-line `path(line): failed: <expression>` (case-insensitive marker).
+      single-line `path(line): failed: <expression>` (case-insensitive marker);
+    - a red proof may instead declare a working-tree revert of the fix:
+      `commit=<40-char fix sha> preverify=reverted(<file>[,<file>...])`. The
+      commit is still resolved and must still be a strict ancestor of Base, the
+      listed repo-relative paths must equal the commit's changed-file set exactly
+      (`git show --name-only --first-parent --pretty=format:`), and the failed
+      summary/assertion/TEST_EXIT rules above are unchanged. A header that
+      carries `preverify=` in any other shape is rejected instead of falling back
+      to the strict-ancestor mode.
 
   LIMITS: none of this proves a log was not hand-written. It only removes the
   obvious forgeries (missing summary, inconsistent counters, a green ancestor
@@ -136,6 +144,84 @@ function Resolve-Commit {
     $res = Invoke-Git -ArgList @("rev-parse", "--verify", ("{0}^{{commit}}" -f $Rev))
     if ($res.Code -ne 0) { return "" }
     return $res.Output.Trim().ToLowerInvariant()
+}
+
+function Get-RedProofHeader {
+    # Header shapes:
+    #   commit=<40-char sha>
+    #   commit=<40-char sha> preverify=reverted(<file>[,<file>...])
+    # A header that carries `preverify=` in any other shape is an error and never
+    # falls back to the strict-ancestor mode: a typo must not silently drop the
+    # file-set check.
+    param([string]$Path)
+
+    $header = [pscustomobject]@{ Commit = ""; Preverify = $null; Error = "" }
+    # Logs are UTF-8 without BOM (tools/ci/merge-pipeline.ps1 writes them that
+    # way), so read the header as UTF-8: a non-ASCII path in preverify= must
+    # decode the same way as the `git show` output it is compared with.
+    $first = Get-Content -LiteralPath $Path -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue
+    if (-not $first) { return $header }
+    $first = $first.TrimStart([char]0xFEFF).Trim()
+    $commitMatch = [regex]::Match($first, "^commit=([0-9a-fA-F]+)\b")
+    if (-not $commitMatch.Success) { return $header }
+    $header.Commit = $commitMatch.Groups[1].Value.ToLowerInvariant()
+    if ($first -notmatch "preverify=") { return $header }
+
+    # `[^)]*` keeps paths with spaces intact; the lookahead stops the match right
+    # after the closing paren so trailing header fields stay separate.
+    $shaped = [regex]::Match($first, "preverify=(reverted\(([^)]*)\))(?=\s|$)")
+    if (-not $shaped.Success) {
+        $raw = [regex]::Match($first, "preverify=(\S*)").Groups[1].Value
+        $header.Error = ("header preverify='{0}' is not the required 'preverify=reverted(<file>[,<file>...])'" -f $raw)
+        return $header
+    }
+    $inner = $shaped.Groups[2].Value
+    if (-not $inner.Trim()) {
+        $header.Error = "preverify=reverted() lists no file; at least one repo-relative path is required"
+        return $header
+    }
+    $files = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in ($inner -split ",")) {
+        $file = $entry.Trim()
+        if (-not $file) {
+            $header.Error = "preverify=reverted(...) holds an empty file entry; list repo-relative paths only"
+            return $header
+        }
+        if ($file.StartsWith("./")) { $file = $file.Substring(2) }
+        $files.Add($file.Replace("\", "/")) | Out-Null
+    }
+    $header.Preverify = @($files)
+    return $header
+}
+
+function Get-CommitChangedFiles {
+    # The commit's changed-file set as git spells it: repo-relative, `/`-separated.
+    # `--first-parent` is a no-op for an ordinary commit; for a merge commit it
+    # diffs against the first parent instead of printing nothing at all.
+    # `core.quotepath=false` keeps non-ASCII paths literal instead of C-escaped,
+    # and decoding git's stdout as UTF-8 keeps them identical to the log header
+    # instead of mojibake from the console code page (GBK/936 on this host).
+    param([string]$Commit)
+
+    $previousEncoding = $null
+    try {
+        $previousEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    }
+    catch {
+        $previousEncoding = $null
+    }
+    try {
+        $res = Invoke-Git -ArgList @("-c", "core.quotepath=false", "show", "--name-only", "--first-parent", "--pretty=format:", $Commit)
+    }
+    finally {
+        if ($null -ne $previousEncoding) { [Console]::OutputEncoding = $previousEncoding }
+    }
+    if ($res.Code -ne 0) {
+        return [pscustomobject]@{ Ok = $false; Files = @() }
+    }
+    $files = @($res.Output -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    return [pscustomobject]@{ Ok = $true; Files = $files }
 }
 
 function Get-LogMarker {
@@ -415,10 +501,18 @@ function Get-ExitConsistency {
 }
 
 function Test-RedProofLog {
-    # A red proof must be a strict ancestor commit AND its log must show a failure.
+    # Two accepted shapes:
+    #   old: `commit=<sha>` and the log shows a failure on a strict ancestor;
+    #   new: `commit=<sha> preverify=reverted(<files>)`, where the commit is the
+    #        fix commit (still a strict ancestor of Base) and its changed-file set
+    #        equals the declared list exactly.
     param([string]$Path, [string]$BaseFull)
 
-    $sha = Get-LogHeaderCommit $Path
+    $header = Get-RedProofHeader $Path
+    if ($header.Error) {
+        return [pscustomobject]@{ Ok = $false; Detail = $header.Error }
+    }
+    $sha = $header.Commit
     if ($sha.Length -ne 40) {
         return [pscustomobject]@{ Ok = $false; Detail = ("header commit '{0}' is not a full 40-char SHA" -f $sha) }
     }
@@ -435,6 +529,29 @@ function Test-RedProofLog {
     $ancestor = Invoke-Git -ArgList @("merge-base", "--is-ancestor", $full, $BaseFull)
     if ($ancestor.Code -ne 0) {
         return [pscustomobject]@{ Ok = $false; Detail = ("commit {0} is not an ancestor of Base {1}" -f $full, $BaseFull) }
+    }
+
+    $preverify = $header.Preverify
+    if ($null -ne $preverify) {
+        $changed = Get-CommitChangedFiles $full
+        if (-not $changed.Ok) {
+            return [pscustomobject]@{ Ok = $false; Detail = ("cannot read the changed files of commit {0} with git show" -f $full) }
+        }
+        if ($changed.Files.Count -eq 0) {
+            return [pscustomobject]@{ Ok = $false; Detail = ("commit {0} changes no file, so preverify=reverted(...) cannot match it" -f $full) }
+        }
+        $duplicates = @($preverify | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
+        if ($duplicates.Count -gt 0) {
+            return [pscustomobject]@{ Ok = $false; Detail = ("preverify lists '{0}' more than once; every file must appear exactly once" -f ($duplicates -join "', '")) }
+        }
+        $notChanged = @($preverify | Where-Object { $changed.Files -notcontains $_ })
+        if ($notChanged.Count -gt 0) {
+            return [pscustomobject]@{ Ok = $false; Detail = ("preverify lists '{0}' but commit {1} does not change that file (changed: {2})" -f ($notChanged -join "', '"), $full, ($changed.Files -join ", ")) }
+        }
+        $notListed = @($changed.Files | Where-Object { $preverify -notcontains $_ })
+        if ($notListed.Count -gt 0) {
+            return [pscustomobject]@{ Ok = $false; Detail = ("commit {0} changes '{1}' but preverify does not list it (listed: {2})" -f $full, ($notListed -join "', '"), ($preverify -join ", ")) }
+        }
     }
 
     $text = Get-Content -LiteralPath $Path -Raw
@@ -462,9 +579,13 @@ function Test-RedProofLog {
     if ($summaries.Count -gt 1 -or ($summaries.Count -eq 1 -and $summaries[0] -ne "fail")) {
         return [pscustomobject]@{ Ok = $false; Detail = "TEST_SUMMARY is present but not exactly one 'fail' marker" }
     }
+    $mode = ""
+    if ($null -ne $preverify) {
+        $mode = ("; preverify=reverted({0} files) matches commit {1}" -f $preverify.Count, $full)
+    }
     return [pscustomobject]@{
         Ok = $true
-        Detail = ("{0} (commit {1}; {2}; TEST_EXIT={3})" -f (Split-Path -Leaf $Path), $sha, $summary.Evidence, $exits[0])
+        Detail = ("{0} (commit {1}{2}; {3}; TEST_EXIT={4})" -f (Split-Path -Leaf $Path), $sha, $mode, $summary.Evidence, $exits[0])
     }
 }
 

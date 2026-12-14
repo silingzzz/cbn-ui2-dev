@@ -96,11 +96,52 @@ within the next three lines, and the compact single-line form
 failed summary (`Failed X test cases`, `test cases: N | M passed | K failed` or
 `test cases: N | M failed`) and a non-zero `TEST_EXIT`.
 
+A red proof may also declare which fix files were reverted in the working tree
+(`commit=<sha> preverify=reverted(<files>)`); see "Red-proof header" below for
+that shape and the extra file-set check it adds.
+
 `selftest.ps1` runs the regression cases for these checks without a build:
 
 ```sh
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/selftest.ps1
 ```
+
+## Red-proof header
+
+A red proof is the log of a run that fails without the fix. Its first line names
+the commit the run belongs to. Two header shapes are accepted, and nothing else:
+
+```text
+commit=<40-char sha>
+commit=<40-char sha> preverify=reverted(<file>[,<file>...])
+```
+
+- **Old shape, no `preverify=`.** The commit must be a *strict ancestor* of
+  `-Base` (never `-Base` itself), and the log must hold a failed summary, a
+  failing assertion line and a non-zero `TEST_EXIT`. No file check is made.
+- **New shape, `preverify=reverted(...)`.** The commit is the *fix* commit and
+  the list declares which files were reverted in the working tree when the red
+  run happened. That run is not a commit, so no throwaway red commit is needed.
+  The commit must still resolve and be a strict ancestor of `-Base`, and the
+  listed paths must equal the commit's changed-file set exactly:
+  `git show --name-only --first-parent --pretty=format: <commit>`
+  (`--first-parent` so a merge fix commit is measured against its first parent,
+  where a plain `git show` prints no file at all). One missing file, one extra
+  file, a duplicate entry or an unparsable `preverify=` FAILS the red-proof row,
+  and the FAIL row names the offending path. The failed summary, failing
+  assertion and non-zero `TEST_EXIT` rules are unchanged.
+
+```text
+# red run taken with the fix reverted in the working tree
+commit=1f0c...40-chars... preverify=reverted(src/panels.cpp,src/panels.h)
+```
+
+Paths are repo-relative and comma-separated; `\` and a leading `./` are
+normalised, and matching is case-insensitive. Logs are read as UTF-8 (that is
+what `merge-pipeline.ps1` writes), and `git show` output is decoded as UTF-8
+too, so a non-ASCII path matches regardless of the console code page. A path
+that git would C-escape is compared in its literal form, because the check runs
+`git show` with `core.quotepath=false`.
 
 ## Timeouts
 
