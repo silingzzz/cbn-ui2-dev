@@ -7882,4 +7882,145 @@ TEST_CASE( "aim truncated-name tooltip waits for the 0.3 s rest", "[aim][ui]" )
     CHECK( timer.key.empty() );
 }
 
+TEST_CASE( "aim truncated-name tooltip follows the real hover path", "[aim][ui]" )
+{
+    // The timer unit test above proves the threshold maths in isolation. This
+    // test drives the drawn panel with a real ImGui pointer position so the
+    // hover gate (`IsItemHovered` on the row Selectable) is exercised too: a
+    // tooltip that never appears because the hover condition was wrong fails
+    // here, while one that never appears on the real machine only because the
+    // injected pointer never reached ImGui still passes.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    add_items( you, "AID_bio_climate", 1 );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "AID_bio_climate" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+
+    bool tooltip_drawn = false;
+    const auto draw_frame = [&]( bool have_pointer, float x, float y ) {
+        if( have_pointer ) {
+            io.AddMousePosEvent( x, y );
+        }
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        tooltip_drawn = false;
+        for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+            if( ( window->Flags & ImGuiWindowFlags_Tooltip ) != 0 && window->Active ) {
+                tooltip_drawn = true;
+                break;
+            }
+        }
+        ImGui::EndFrame();
+    };
+
+    draw_frame( false, 0.0f, 0.0f );
+    draw_frame( false, 0.0f, 0.0f );
+
+    const aim_row_band band = ui2::aim::drawn_row_band_for_test( idx );
+    REQUIRE( band.row == idx );
+    const float pointer_x = 300.0f;
+    const float pointer_y = ( band.hit_top + band.hit_bottom ) * 0.5f;
+
+    // Pointer enters the row: the first frame starts the rest, nothing is shown
+    // yet, and the row must be the item ImGui really hovers.
+    draw_frame( true, pointer_x, pointer_y );
+    CHECK_FALSE( tooltip_drawn );
+    for( int frame = 0; frame < 10; ++frame ) {
+        draw_frame( true, pointer_x, pointer_y );
+    }
+    // 10 frames at 1/60 s is 0.167 s: still short of the 0.3 s rest.
+    CHECK_FALSE( tooltip_drawn );
+    for( int frame = 0; frame < 10; ++frame ) {
+        draw_frame( true, pointer_x, pointer_y );
+    }
+    // 20 frames at 1/60 s is 0.333 s: the tooltip must be up.
+    CHECK( tooltip_drawn );
+
+    // Leaving the row clears it on the next frame.
+    draw_frame( true, pointer_x, 60.0f );
+    CHECK_FALSE( tooltip_drawn );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim checkbox mouse focus keeps Space on the check", "[aim][ui]" )
+{
+    // Real-machine workflow: click the checkbox, then press Space. ImGui gives
+    // a clicked item keyboard focus, so the check must toggle and Space must
+    // never fall through to the row's use action. The existing focus-matrix
+    // test reaches the checkbox by Tab; this one reaches it the way a player
+    // does.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "space_click" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::set_open( true );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    ImGuiWindow *list = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "aim_list" ) != std::string::npos ) {
+            list = window;
+            break;
+        }
+    }
+    REQUIRE( list != nullptr );
+
+    const aim_row_band band = ui2::aim::drawn_row_band_for_test( idx );
+    REQUIRE( band.row == idx );
+    const float checkbox_x = list->Pos.x + list->WindowPadding.x +
+                             ImGui::GetFrameHeight() * 0.5f;
+    const float checkbox_y = ( band.row_top + band.row_bottom ) * 0.5f;
+
+    // Click the checkbox: press focuses it, release toggles it.
+    io.AddMousePosEvent( checkbox_x, checkbox_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    draw_frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    draw_frame();
+    REQUIRE( ui2::aim::checked_count() == 1 );
+
+    char chk_label[32];
+    std::snprintf( chk_label, sizeof( chk_label ), "##aim_chk%d", idx );
+    const ImGuiID chk_id = ImHashStr( chk_label, 0, list->ID );
+    CHECK( ImGui::GetCurrentContext()->NavId == chk_id );
+
+    // Space on the focused checkbox toggles only the check.
+    io.AddKeyEvent( ImGuiKey_Space, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Space, false );
+    draw_frame();
+
+    CHECK( ui2::aim::checked_count() == 0 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
 #endif // TILES
