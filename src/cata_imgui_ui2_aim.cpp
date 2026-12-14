@@ -2024,6 +2024,14 @@ auto drawn_row_count_for_test() -> int
     return static_cast<int>( g_row_bands.size() );
 }
 
+auto drawn_row_band_for_test( int row ) -> aim_row_band
+{
+    const auto found = std::ranges::find_if( g_row_bands, [row]( const aim_row_band &band ) {
+        return band.row == row;
+    } );
+    return found == g_row_bands.end() ? aim_row_band{} : *found;
+}
+
 void revalidate_checks( const aim_snapshot &snap )
 {
     refresh_checked_anchors( snap );

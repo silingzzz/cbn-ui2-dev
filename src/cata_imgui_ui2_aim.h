@@ -519,6 +519,12 @@ auto fit_row_name_for_width( std::string_view text, float max_width ) -> std::st
 /// rows, so two separate long-name items must report 2.
 auto drawn_row_count_for_test() -> int;
 
+/// Test hook: the pixel band one row occupied in the last drawn frame. A test
+/// that drives the pointer over a real row reads the same rectangle the panel
+/// hit-tests instead of guessing a layout offset. A row that was not drawn
+/// returns a default band with `row == -1`.
+auto drawn_row_band_for_test( int row ) -> aim_row_band;
+
 /// Queue one left-button event captured at the SDL event layer, already in the
 /// draw space the list is laid out in. Exactly one frame consumes the buffer:
 /// the draw takes it when the list was laid out, and every non-drawing frame
