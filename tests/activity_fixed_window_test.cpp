@@ -1,4 +1,5 @@
 #include "../src/map/map.h"
+#include "action_time_scale.h"
 #include "activity_time_cadence.h"
 #include "avatar.h"
 #include "calendar.h"
@@ -26,6 +27,16 @@
 #include <utility>
 
 static const auto act_wait = activity_id("ACT_WAIT");
+
+/// do_turn() leaves the tick's calendar scale in a process-wide static and only
+/// recomputes it on the next turn, so a case that runs at a non-default
+/// TIME_ACTION_SCALE would leak that scale into every later case.
+static auto restore_calendar_turns_on_exit() -> on_out_of_scope {
+    const auto turns_before = action_time_scale::calendar_turns_this_tick();
+    return on_out_of_scope( [turns_before]() {
+        action_time_scale::set_calendar_turns_this_tick( turns_before );
+    } );
+}
 
 static auto prepare_fixed_window_wait(const time_duration& duration) -> void {
     clear_all_state();
@@ -79,6 +90,7 @@ TEST_CASE(
     "[activity]["
     "fixed_"
     "window]") {
+    const auto restore_tick_scale = restore_calendar_turns_on_exit();
     const auto no_autosave = override_option("AUTOSAVE", "false");
     const auto normal_bubble_size =
         override_option("REALITY_BUBBLE_SIZE", std::to_string(g_reality_bubble_size));
@@ -119,6 +131,7 @@ TEST_CASE(
     "fixed window activity skip honors wait duration at low action scale",
     "[activity][fixed_"
     "window][speed]") {
+    const auto restore_tick_scale = restore_calendar_turns_on_exit();
     const auto no_autosave = override_option("AUTOSAVE", "false");
     const auto slow_global_actions = override_option("TIME_ACTION_SCALE", "10");
     const auto normal_bubble_size =
@@ -144,6 +157,7 @@ TEST_CASE(
     "fixed window activity skip hard blockers fall back to normal turns",
     "[activity][fixed_"
     "window]") {
+    const auto restore_tick_scale = restore_calendar_turns_on_exit();
     const auto no_autosave = override_option("AUTOSAVE", "false");
 
     SECTION("active fire in simulated submap") {
