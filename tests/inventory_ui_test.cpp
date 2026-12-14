@@ -312,4 +312,20 @@ TEST_CASE( "ui2 gear container transfer reports the written refusal",
     CHECK( ui2::gear::container_rejection( *jeans, *lighter ).empty() );
 }
 
+TEST_CASE( "ui2 gear refusal names use the shared plain text entry",
+           "[ui][gear][inventory]" ) {
+    item rock( "rock" );
+    rock.set_var( "name", "<color_c_red>red rock</color><keep>" );
+    auto lighter = item::spawn( "lighter" );
+    REQUIRE( lighter );
+
+    const std::string refusal = ui2::gear::container_rejection( rock, *lighter );
+    CHECK( refusal.find( "<color_" ) == std::string::npos );
+    CHECK( refusal.find( "red rock" ) != std::string::npos );
+    // The folded implementation only strips colour tags, while the old
+    // hand-written stripper deleted every <...> span; a surviving non-colour
+    // token proves this call site really runs through ui2::plain_text.
+    CHECK( refusal.find( "<keep>" ) != std::string::npos );
+}
+
 #endif

@@ -13,6 +13,7 @@
 #include "avatar.h"
 #include "avatar_action.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_text.h"
 #include "character.h"
 #include "inventory.h"
 #include "item.h"
@@ -126,23 +127,7 @@ bool can_accept( const item &dest, const item &child )
 
 auto plain_name( const item &it ) -> std::string
 {
-    const std::string raw = it.tname();
-    std::string out;
-    std::size_t pos = 0;
-    while( pos < raw.size() ) {
-        const std::size_t open = raw.find( '<', pos );
-        if( open == std::string::npos ) {
-            out += raw.substr( pos );
-            break;
-        }
-        out += raw.substr( pos, open - pos );
-        const std::size_t close = raw.find( '>', open );
-        if( close == std::string::npos ) {
-            break;
-        }
-        pos = close + 1;
-    }
-    return out;
+    return ui2::plain_text( it.tname() );
 }
 
 bool contains_item( const item &root, const item *needle )
