@@ -18,6 +18,7 @@
 #include <imgui_impl_sdlrenderer3.h>
 
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_interaction.h"
 #include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_settings.h"
@@ -837,6 +838,21 @@ auto process_event( const SDL_Event &event ) -> bool
                     ++g_trace.key_ui;
                 }
                 trace_key( event, "pickup_key" );
+                return true;
+            }
+            // The gear panel is a shell panel: its F1 table and row keys are
+            // consumed here so a tap released between two frames still counts.
+            // Escape only reaches it while the table is open; otherwise the
+            // shell below closes the panel.
+            if( g_open && ui2::gear::is_open() && !io.WantTextInput &&
+                ui2::gear::handle_key( static_cast<int>( event.key.key ),
+                                       ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                       ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, "gear_key" );
                 return true;
             }
             // Escape is layered at the event layer, in arrival order with the

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <utility>
@@ -8237,6 +8238,228 @@ TEST_CASE( "aim checkbox stays navigable and clickable under worn rows", "[aim][
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
+}
+
+// ---------------------------------------------------------------------------
+// Gear panel key discovery: the bar, the F1 table and the dispatch read one
+// catalog and one gate, exactly like the item and pickup panels.
+// ---------------------------------------------------------------------------
+
+TEST_CASE( "gear key bar follows selection and slot", "[ui][gear]" )
+{
+    const auto contains = []( const std::string & text, const char *needle ) {
+        return text.find( needle ) != std::string::npos;
+    };
+    const auto in_order = []( const std::string & text,
+                              std::initializer_list<const char *> parts ) {
+        std::size_t at = 0;
+        for( const char *part : parts ) {
+            const std::size_t found = text.find( part, at );
+            if( found == std::string::npos ) {
+                return false;
+            }
+            at = found + std::strlen( part );
+        }
+        return true;
+    };
+
+    // No rows: navigation and row actions are hidden, the panel keys stay.
+    const std::string idle = ui2::gear::keybar_text( {} );
+    CHECK( contains( idle, "F1 键位表" ) );
+    CHECK( contains( idle, "F10 隐藏界面" ) );
+    CHECK_FALSE( contains( idle, "↑ 上移" ) );
+    CHECK_FALSE( contains( idle, "W 持握" ) );
+
+    // A top-level backpack armor: wield, wear, use and drop are advertised.
+    const ui2::gear::keybar_context backpack{
+        .has_rows = true, .has_selection = true, .selected_armor = true,
+        .selected_backpack = true,
+    };
+    const std::string backpack_text = ui2::gear::keybar_text( backpack );
+    CHECK( in_order( backpack_text, { "↑ 上移", "↓ 下移", "W 持握", "E 穿上", "Enter 使用",
+                                      "D 丢下", "F1 键位表", "F10 隐藏界面" } ) );
+    CHECK( backpack_text.find( "W 持握" ) != std::string::npos );
+    CHECK_FALSE( contains( backpack_text, "U 收起" ) );
+    CHECK_FALSE( contains( backpack_text, "T 卸下" ) );
+    CHECK_FALSE( contains( backpack_text, "G 取出" ) );
+
+    // A worn slot keeps wield (the button exists for worn rows too) and swaps
+    // wear for take-off.
+    const std::string worn_text = ui2::gear::keybar_text(
+    { .has_rows = true, .has_selection = true, .selected_worn = true } );
+    CHECK( contains( worn_text, "W 持握" ) );
+    CHECK( contains( worn_text, "T 卸下" ) );
+    CHECK( contains( worn_text, "Enter 使用" ) );
+    CHECK_FALSE( contains( worn_text, "E 穿上" ) );
+    CHECK_FALSE( contains( worn_text, "D 丢下" ) );
+
+    // A wielded slot offers put-away, not wield.
+    const std::string held_text = ui2::gear::keybar_text(
+    { .has_rows = true, .has_selection = true, .selected_wielded = true } );
+    CHECK( contains( held_text, "U 收起" ) );
+    CHECK_FALSE( contains( held_text, "W 持握" ) );
+
+    // A nested child only offers taking it out; a liquid child cannot be taken.
+    const std::string child_text = ui2::gear::keybar_text(
+    { .has_rows = true, .has_selection = true, .selected_parented = true } );
+    CHECK( contains( child_text, "G 取出" ) );
+    CHECK_FALSE( contains( child_text, "W 持握" ) );
+    CHECK_FALSE( contains( child_text, "Enter 使用" ) );
+    const std::string liquid_text = ui2::gear::keybar_text(
+    { .has_rows = true, .has_selection = true, .selected_parented = true,
+      .selected_liquid = true } );
+    CHECK_FALSE( contains( liquid_text, "G 取出" ) );
+
+    // The open F1 table owns the keyboard: only its own keys remain.
+    const std::string help_text = ui2::gear::keybar_text(
+    { .has_rows = true, .has_selection = true, .selected_backpack = true,
+      .help_open = true } );
+    CHECK( contains( help_text, "F1 键位表" ) );
+    CHECK( contains( help_text, "Esc 关闭键位表" ) );
+    CHECK_FALSE( contains( help_text, "↑ 上移" ) );
+    CHECK_FALSE( contains( help_text, "W 持握" ) );
+
+    // Group order is fixed: every shown entry keeps its catalog position, so a
+    // context change can only add or remove rows, never re-shuffle them.
+    const std::vector<ui2::gear::key_entry> catalog = ui2::gear::key_catalog();
+    std::size_t previous = 0;
+    for( const ui2::gear::key_entry &shown : ui2::gear::keybar_entries( backpack ) ) {
+        const auto found = std::ranges::find( catalog, shown.id,
+                                              &ui2::gear::key_entry::id );
+        REQUIRE( found != catalog.end() );
+        const auto position = static_cast<std::size_t>(
+                                  std::distance( catalog.begin(), found ) );
+        CHECK( position >= previous );
+        previous = position;
+    }
+}
+
+TEST_CASE( "gear F1 key table keeps selection and scroll", "[ui][gear]" )
+{
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_avatar();
+    ui2::gear::reset_session();
+    avatar &you = get_avatar();
+    for( int i = 0; i < 40; ++i ) {
+        REQUIRE( add_tagged_item( you, "rag", "gear_kbd_" + std::to_string( i ) ) != nullptr );
+    }
+    ui2::gear::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::gear::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::gear::selected_index() == 0 );
+
+    // Navigate far enough that the list really scrolls, otherwise "unchanged"
+    // would pass even if the table had reset the view to the top.
+    for( int i = 0; i < 25; ++i ) {
+        REQUIRE( ui2::gear::handle_key( SDLK_DOWN, false, false ) );
+    }
+    frame();
+    frame();
+    frame();
+    const int selected_before = ui2::gear::selected_index();
+    const float scroll_before = ui2::gear::list_scroll_y();
+    REQUIRE( selected_before == 25 );
+    REQUIRE( scroll_before > 0.0f );
+    REQUIRE_FALSE( ui2::gear::keybar_shown_text().empty() );
+
+    // F1 opens the table without touching the selected slot or the scroll.
+    REQUIRE( ui2::gear::handle_key( SDLK_F1, false, false ) );
+    frame();
+    frame();
+    CHECK( ui2::gear::keys_help_open() );
+    CHECK( ui2::gear::selected_index() == selected_before );
+    CHECK( ui2::gear::list_scroll_y() == scroll_before );
+
+    // Esc closes only the table; the panel state survives.
+    REQUIRE( ui2::gear::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::gear::keys_help_open() );
+    CHECK( ui2::gear::selected_index() == selected_before );
+    CHECK( ui2::gear::list_scroll_y() == scroll_before );
+
+    ui2::gear::set_open( false );
+    ui2::gear::reset_session();
+}
+
+TEST_CASE( "gear key bar and dispatch share one predicate", "[ui][gear]" )
+{
+    const std::vector<ui2::gear::key_entry> catalog = ui2::gear::key_catalog();
+    // 12 real keys plus the table-only all-bindings row.
+    CHECK( catalog.size() == 13 );
+    CHECK( catalog.back().id == ui2::gear::key_id::all_bindings );
+    const auto real_keys = static_cast<std::size_t>( std::ranges::count_if(
+                               catalog, []( const ui2::gear::key_entry & entry ) {
+        return entry.id != ui2::gear::key_id::all_bindings;
+    } ) );
+    CHECK( real_keys == 12 );
+
+    // The catalog is also the event-layer key map: every real key has one
+    // distinct SDL key, and the table-only row has none.
+    std::vector<int> sdl_keys;
+    for( const ui2::gear::key_entry &entry : catalog ) {
+        if( entry.id == ui2::gear::key_id::all_bindings ) {
+            CHECK( entry.sdl_key == 0 );
+            continue;
+        }
+        CHECK( entry.sdl_key != 0 );
+        CHECK( std::ranges::find( sdl_keys, entry.sdl_key ) == sdl_keys.end() );
+        sdl_keys.push_back( entry.sdl_key );
+    }
+    CHECK( sdl_keys.size() == real_keys );
+
+    const ui2::gear::key_entry footer = ui2::gear::key_table_all_bindings();
+    CHECK( footer.id == ui2::gear::key_id::all_bindings );
+    CHECK( footer.action == ui2::all_bindings::action_text() );
+    CHECK( footer.hint == ui2::all_bindings::hint_text() );
+
+    const ui2::gear::keybar_context contexts[] = {
+        {},
+        { .has_rows = true },
+        { .has_rows = true, .has_selection = true, .selected_backpack = true },
+        { .has_rows = true, .has_selection = true, .selected_armor = true,
+          .selected_backpack = true },
+        { .has_rows = true, .has_selection = true, .selected_worn = true },
+        { .has_rows = true, .has_selection = true, .selected_wielded = true },
+        { .has_rows = true, .has_selection = true, .selected_parented = true },
+        { .has_rows = true, .has_selection = true, .selected_parented = true,
+          .selected_liquid = true },
+        { .has_rows = true, .has_selection = true, .selected_backpack = true,
+          .help_open = true },
+    };
+    for( const ui2::gear::keybar_context &context : contexts ) {
+        const std::vector<ui2::gear::key_entry> bar =
+            ui2::gear::keybar_entries( context );
+        for( const ui2::gear::key_entry &entry : catalog ) {
+            const bool listed = std::ranges::any_of( bar,
+            [&entry]( const ui2::gear::key_entry & shown ) {
+                return shown.id == entry.id;
+            } );
+            // The bar, the gate and the dispatch agree for every catalog row in
+            // every context: no second key list can drift from the dispatch.
+            CHECK( listed == ui2::gear::key_handles( entry.id, context ) );
+            CHECK( listed == ( ui2::gear::key_dispatch_effect( entry.id, context ) !=
+                               ui2::gear::key_effect::none ) );
+        }
+        // The all-bindings row is table-only in every context.
+        CHECK( std::ranges::find( bar, ui2::gear::key_id::all_bindings,
+                                  &ui2::gear::key_entry::id ) == bar.end() );
+    }
+
+    // The footer goes through the shared request; reopening ends the pending
+    // state and raises the gear table again, one layer back.
+    ui2::gear::reset_session();
+    ui2::gear::activate_key_table_all_bindings();
+    CHECK( ui2::gear::all_bindings_pending() );
+    ui2::gear::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( ui2::gear::all_bindings_pending() );
 }
 
 #endif // TILES
