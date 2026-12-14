@@ -110,15 +110,22 @@ class safe_reference
         };
         mutable record *rec;
 
-        inline static rbp_type records_by_pointer;
-        inline static rbi_type records_by_id;
+        // Heap-allocated and never destroyed — intentional, same rationale as
+        // cata_arena::get_instance() (upstream fix "prevent crash on force close").
+        // MAPBUFFER_REGISTRY is a global whose destructor destroys NPCs and the items
+        // they hold, which calls safe_reference<T>::mark_destroyed() during static
+        // destruction. A namespace-scope inline variable may already be destroyed by
+        // then, turning find() into a read of a freed bucket array (access violation on
+        // force close). The OS reclaims the process memory, so leaking them is harmless.
+        inline static rbp_type &records_by_pointer = *new rbp_type();
+        inline static rbi_type &records_by_id = *new rbi_type();
         // Guards the structure of records_by_pointer / records_by_id (insert / erase /
         // rehash). Worker-thread mapgen creates, merges and destroys items, which adds
         // and removes records concurrently with the main thread. Individual record
         // fields are not guarded by this: each item belongs to exactly one omt so two
         // workers never touch the same record. Uncontended on the main thread, so the
         // cost during normal gameplay is a single atomic CAS per lock/unlock.
-        inline static std::mutex records_mutex;
+        inline static std::mutex &records_mutex = *new std::mutex();
         // Atomic so that concurrent save_omt() workers can call serialize() without
         // racing on ID generation.  Reads/writes to individual record fields are safe
         // across workers because each item belongs to exactly one omt (distinct records).
@@ -384,12 +391,18 @@ class cache_reference
 
         using ref_map_it = typename ref_map::iterator;
 
-        inline static ref_map reference_map;
+        // Heap-allocated and never destroyed — intentional, same rationale as
+        // cata_arena::get_instance(). During a force close, MAPBUFFER_REGISTRY's
+        // destructor destroys NPCs (and their location_inventory items), which reaches
+        // mark_destroyed() below while static destructors are still running. If this map
+        // were a plain inline variable its destructor might have already run, and the
+        // subsequent find() would dereference a freed bucket array.
+        inline static ref_map &reference_map = *new ref_map();
         // Guards all access to reference_map.  Needed because preload_omt() deserialises
         // submaps (including their active_item_cache) on worker threads, which constructs
         // cache_reference objects concurrently.  Uncontended on the main thread so the
         // cost during normal gameplay is a single atomic CAS per lock/unlock.
-        inline static std::mutex reference_map_mutex_;
+        inline static std::mutex &reference_map_mutex_ = *new std::mutex();
 
         auto invalidate() -> void {
             p = nullptr;
