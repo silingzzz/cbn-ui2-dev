@@ -2032,6 +2032,11 @@ auto drawn_row_band_for_test( int row ) -> aim_row_band
     return found == g_row_bands.end() ? aim_row_band{} : *found;
 }
 
+auto hit_table_for_test() -> const aim_hit_table &
+{
+    return g_hit_table;
+}
+
 void revalidate_checks( const aim_snapshot &snap )
 {
     refresh_checked_anchors( snap );
@@ -3520,52 +3525,28 @@ void draw()
                 bool checked = is_checked( row );
                 const ImVec2 row_start = ImGui::GetCursorScreenPos();
                 const float band_top = row_start.y;
-                // Checkbox first so it keeps its own hover and clicks without an
-                // overlap flag (the overlap flag makes the first hovered frame of a
-                // Selectable report "not hovered", which can swallow a click that
-                // moves and presses in one frame).
-                if( movable ) {
-                    char chk_id[64];
-                    std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
-                    const bool checkbox_pressed = ImGui::Checkbox( chk_id, &checked );
-                    const bool checkbox_focused = ImGui::IsItemFocused();
-                    if( checkbox_focused ) {
-                        // Ring on the checkbox: letters act on its row.
-                        focused_row_index = static_cast<int>( idx );
-                        // The nav cursor is the focus ring ImGui draws for this
-                        // item. It is one state: making it visible here keeps the
-                        // ring and the Enter/Space target on the same item after
-                        // a mouse click hid the cursor.
-                        ImGui::SetNavCursorVisible( true );
-                    }
-                    // ImGui only routes Enter/Space to a focused checkbox while
-                    // its nav cursor is visible. A checkbox the player focused
-                    // by mouse still owns those keys, so accept them here too;
-                    // when ImGui already activated the item the same press is
-                    // not repeated. ImGui's own activation ignores Ctrl/Alt, so
-                    // a command Enter chord (Ctrl+Enter = move) must suppress
-                    // that press too or the check would toggle before the move.
-                    // Ctrl/Alt+Space is still Space and toggles: it is not a
-                    // panel chord, so the checkbox never goes dead.
-                    const bool enter_or_space = ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
-                                                ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
-                                                ImGui::IsKeyPressed( ImGuiKey_Space, false );
-                    const bool checkbox_key = checkbox_focused && enter_or_space &&
-                                              !command_enter_down;
-                    if( !command_enter_down && ( checkbox_pressed || checkbox_key ) ) {
-                        const bool now_checked = toggle_checked( snap, idx );
-                        if( now_checked ) {
-                            select_row_at( idx, aim_select_origin::mouse );
-                        }
-                    }
-                } else {
-                    // Keep the same text baseline the checkbox leaves behind, so
-                    // both row kinds advance the cursor the same way.
-                    ImGui::AlignTextToFramePadding();
-                    ImGui::Dummy( ImVec2( 20.0f, row_height ) );
+                // Reserve the checkbox column without submitting the checkbox
+                // yet. ImGui's Tab order is the submission order, and the
+                // checkbox used to be submitted before the row Selectable, so
+                // forward Tab from a row text went straight to the action strip:
+                // the checkbox was only reachable with Shift+Tab and looked
+                // missing on the real machine. The Selectable is invisible and
+                // starts at `text_start`, so the box is still drawn at the row's
+                // first column; only the nav order changes (row -> checkbox ->
+                // strip).
+                const float chk_column = movable ? row_height : 20.0f;
+                const ImVec2 text_start( row_start.x + chk_column + 6.0f, row_start.y );
+                if( !movable ) {
+                    // A worn/wielded row has no batch checkbox. The old empty
+                    // 20 px gutter looked like an unchecked checkbox and was
+                    // clicked as one (r19c), so mark it with a dim dash: same
+                    // layout, no click target and no nav stop.
+                    const float mid_y = row_start.y + row_height * 0.5f;
+                    ImGui::GetWindowDrawList()->AddLine(
+                        ImVec2( row_start.x + 5.0f, mid_y ),
+                        ImVec2( row_start.x + chk_column - 5.0f, mid_y ),
+                        ImGui::GetColorU32( ImGuiCol_TextDisabled ), 1.0f );
                 }
-                ImGui::SameLine( 0.0f, 6.0f );
-                const ImVec2 text_start = ImGui::GetCursorScreenPos();
 
                 const std::string display_name = plain_name_by_row( row );
                 const std::string badge = row_source_badge( row.source );
@@ -3573,8 +3554,11 @@ void draw()
                 // of the 310 px name column. Reserve its width too; otherwise a
                 // long worn-item name plus "［穿戴］" would run into the count
                 // and weight columns even though the name alone was fitted.
+                // The column starts at `text_start`, which is where SameLine put
+                // the cursor when the checkbox was submitted first.
+                const float name_column_x = text_start.x - ImGui::GetWindowPos().x;
                 const float name_width =
-                    std::max( 40.0f, 310.0f - ImGui::GetCursorPosX() - 8.0f -
+                    std::max( 40.0f, 310.0f - name_column_x - 8.0f -
                               ImGui::CalcTextSize( badge.c_str() ).x );
                 const std::string shown_name = ellipsize_to_width( display_name, name_width );
 
@@ -3653,6 +3637,48 @@ void draw()
                     ImGui::SetDragDropPayload( "AIM_ROW", key.c_str(), key.size() + 1 );
                     ImGui::Text( "移动：%s（%d 件）", display_name.c_str(), g_move_amount );
                     ImGui::EndDragDropSource();
+                }
+
+                // Submit the checkbox after the row Selectable so the nav order
+                // is row -> checkbox -> action strip. It goes back to the row's
+                // first column; the Selectable's rectangle starts at
+                // `text_start`, so a click on the box belongs to ImGui's checkbox
+                // and never falls through to the manual row hit table.
+                if( movable ) {
+                    char chk_id[64];
+                    std::snprintf( chk_id, sizeof( chk_id ), "##aim_chk%zu", idx );
+                    ImGui::SetCursorScreenPos( row_start );
+                    const bool checkbox_pressed = ImGui::Checkbox( chk_id, &checked );
+                    const bool checkbox_focused = ImGui::IsItemFocused();
+                    if( checkbox_focused ) {
+                        // Ring on the checkbox: letters act on its row.
+                        focused_row_index = static_cast<int>( idx );
+                        // The nav cursor is the focus ring ImGui draws for this
+                        // item. It is one state: making it visible here keeps the
+                        // ring and the Enter/Space target on the same item after
+                        // a mouse click hid the cursor.
+                        ImGui::SetNavCursorVisible( true );
+                    }
+                    // ImGui only routes Enter/Space to a focused checkbox while
+                    // its nav cursor is visible. A checkbox the player focused
+                    // by mouse still owns those keys, so accept them here too;
+                    // when ImGui already activated the item the same press is
+                    // not repeated. ImGui's own activation ignores Ctrl/Alt, so
+                    // a command Enter chord (Ctrl+Enter = move) must suppress
+                    // that press too or the check would toggle before the move.
+                    // Ctrl/Alt+Space is still Space and toggles: it is not a
+                    // panel chord, so the checkbox never goes dead.
+                    const bool enter_or_space = ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                                                ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
+                                                ImGui::IsKeyPressed( ImGuiKey_Space, false );
+                    const bool checkbox_key = checkbox_focused && enter_or_space &&
+                                              !command_enter_down;
+                    if( !command_enter_down && ( checkbox_pressed || checkbox_key ) ) {
+                        const bool now_checked = toggle_checked( snap, idx );
+                        if( now_checked ) {
+                            select_row_at( idx, aim_select_origin::mouse );
+                        }
+                    }
                 }
 
                 // Paint the row's texts inside the band the Selectable claimed.

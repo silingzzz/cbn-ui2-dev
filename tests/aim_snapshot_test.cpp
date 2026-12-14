@@ -5558,6 +5558,32 @@ auto aim_test_nav_id() -> ImGuiID
     return ctx == nullptr ? 0 : ctx->NavId;
 }
 
+/// What ImGui's own navigation state says about the focused item. Tests read
+/// this instead of trusting the drawn rectangle: the nav rect is the control
+/// ImGui draws its focus ring around, so a real checkbox is one frame-height
+/// square while a row Selectable is hundreds of pixels wide.
+struct aim_nav_focus {
+    ImGuiID id = 0;
+    bool cursor_visible = false;
+    bool in_list = false;
+    ImVec2 rect_size{};
+};
+
+auto aim_test_nav_focus() -> aim_nav_focus
+{
+    ImGuiContext *ctx = ImGui::GetCurrentContext();
+    if( ctx == nullptr || ctx->NavWindow == nullptr ) {
+        return {};
+    }
+    const ImRect &rect = ctx->NavWindow->NavRectRel[ctx->NavLayer];
+    return aim_nav_focus{
+        .id = ctx->NavId,
+        .cursor_visible = ctx->NavCursorVisible,
+        .in_list = std::string( ctx->NavWindow->Name ).find( "aim_list" ) != std::string::npos,
+        .rect_size = rect.GetSize(),
+    };
+}
+
 } // namespace
 
 TEST_CASE( "aim focus matrix: Tab order visits both rows in drawn order", "[aim][ui]" )
@@ -5615,6 +5641,7 @@ TEST_CASE( "aim focus matrix: Tab order visits both rows in drawn order", "[aim]
     REQUIRE( row_second != 0 );
 
     std::vector<ImGuiID> focus_order;
+    std::vector<aim_nav_focus> focus_samples;
     const auto position_of = [&focus_order]( ImGuiID id ) -> int {
         const auto found = std::ranges::find( focus_order, id );
         return found == focus_order.end() ? -1
@@ -5628,6 +5655,7 @@ TEST_CASE( "aim focus matrix: Tab order visits both rows in drawn order", "[aim]
         io.AddKeyEvent( ImGuiKey_Tab, false );
         draw_frame();
         focus_order.push_back( aim_test_nav_id() );
+        focus_samples.push_back( aim_test_nav_focus() );
         if( position_of( chk_first ) >= 0 && position_of( row_first ) >= 0 &&
             position_of( chk_second ) >= 0 && position_of( row_second ) >= 0 ) {
             break;
@@ -5638,11 +5666,33 @@ TEST_CASE( "aim focus matrix: Tab order visits both rows in drawn order", "[aim]
     REQUIRE( position_of( row_first ) >= 0 );
     REQUIRE( position_of( chk_second ) >= 0 );
     REQUIRE( position_of( row_second ) >= 0 );
-    // Each row's checkbox is submitted before its own Selectable, and the whole
-    // first row comes before the second row: no row and no checkbox is skipped.
-    CHECK( position_of( chk_first ) < position_of( row_first ) );
-    CHECK( position_of( row_first ) < position_of( chk_second ) );
-    CHECK( position_of( chk_second ) < position_of( row_second ) );
+    // The row Selectable is submitted before its own checkbox, so forward Tab
+    // from the row text lands on that row's checkbox (row -> checkbox -> strip)
+    // and the whole first row comes before the second row: no row and no
+    // checkbox is skipped, and the checkbox is not only reachable backwards.
+    CHECK( position_of( row_first ) < position_of( chk_first ) );
+    CHECK( position_of( chk_first ) < position_of( row_second ) );
+    CHECK( position_of( row_second ) < position_of( chk_second ) );
+
+    // The checkbox is a real navigation control, not a painted square with a
+    // manual hit test: ImGui focused it (NavId) and its focus ring is visible on
+    // an item one frame-height wide inside the aim_list child, while the row's
+    // nav rect spans the whole row. A drawn square would have no nav rect at
+    // all; a row-only focus would report the row's width here.
+    const auto sample_for = [&focus_samples]( ImGuiID id ) {
+        const auto found = std::ranges::find( focus_samples, id, &aim_nav_focus::id );
+        return found == focus_samples.end() ? aim_nav_focus{} : *found;
+    };
+    const aim_nav_focus chk_focus = sample_for( chk_first );
+    const aim_nav_focus row_focus = sample_for( row_first );
+    REQUIRE( chk_focus.id == chk_first );
+    REQUIRE( row_focus.id == row_first );
+    CHECK( chk_focus.cursor_visible );
+    CHECK( chk_focus.in_list );
+    CHECK( row_focus.in_list );
+    const float frame_height = ImGui::GetFrameHeight();
+    CHECK( chk_focus.rect_size.x <= frame_height * 2.0f );
+    CHECK( row_focus.rect_size.x > frame_height * 4.0f );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
@@ -8018,6 +8068,125 @@ TEST_CASE( "aim checkbox mouse focus keeps Space on the check", "[aim][ui]" )
     CHECK( ui2::aim::checked_count() == 0 );
     CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
     CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim checkbox stays navigable and clickable under worn rows", "[aim][ui]" )
+{
+    // r19c looked like "the checkbox has no Tab stop and the mouse cannot check
+    // it" while the unit tests were green. The live list starts with worn rows,
+    // which submit a placeholder instead of a checkbox; the old fixture only had
+    // backpack rows, so the two never met. This test reproduces the real list
+    // shape (a worn row above a backpack row, the order build_aim_snapshot
+    // produces) and proves the backpack checkbox is still reached by Tab, still
+    // focused as a one-square control, and still checked by a real mouse click
+    // that the panel's manual row hit table does not own.
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "jeans" ), false ) );
+    REQUIRE( add_tagged_item( you, "flashlight", "under_worn" ) != nullptr );
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const aim_filter_view view = aim_filter_rows( snap, "", "" );
+    REQUIRE( view.rows.size() >= 2 );
+    const auto worn_at = std::ranges::find_if( view.rows, [&snap]( std::size_t i ) {
+        return snap.rows[i].source == aim_row_source::worn;
+    } );
+    const auto backpack_at = std::ranges::find_if( view.rows, [&snap]( std::size_t i ) {
+        return snap.rows[i].source == aim_row_source::backpack;
+    } );
+    REQUIRE( worn_at != view.rows.end() );
+    REQUIRE( backpack_at != view.rows.end() );
+    // The live bug reproduces only while the worn row is drawn above the
+    // backpack row; pin that shape so the test cannot silently drift back to an
+    // all-backpack fixture.
+    REQUIRE( std::distance( view.rows.begin(), worn_at ) <
+             std::distance( view.rows.begin(), backpack_at ) );
+    const int worn_idx = static_cast<int>( *worn_at );
+    const int backpack_idx = static_cast<int>( *backpack_at );
+    ui2::aim::set_open( true );
+
+    const auto draw_frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    draw_frame();
+    draw_frame();
+
+    ImGuiWindow *list = aim_test_list_window();
+    REQUIRE( list != nullptr );
+    char worn_row_label[32];
+    std::snprintf( worn_row_label, sizeof( worn_row_label ), "##aim_row%d", worn_idx );
+    char chk_label[32];
+    std::snprintf( chk_label, sizeof( chk_label ), "##aim_chk%d", backpack_idx );
+    const ImGuiID worn_row_id = aim_test_item_id( worn_row_label );
+    const ImGuiID chk_id = aim_test_item_id( chk_label );
+    REQUIRE( worn_row_id != 0 );
+    REQUIRE( chk_id != 0 );
+
+    // Forward Tab from the top of the list, through the worn row (which has no
+    // checkbox), must reach the backpack checkbox. The row's nav rect and the
+    // checkbox's one-square nav rect are both real ImGui items.
+    std::vector<ImGuiID> focus_order;
+    const auto position_of = [&focus_order]( ImGuiID id ) -> int {
+        const auto found = std::ranges::find( focus_order, id );
+        return found == focus_order.end() ? -1
+               : static_cast<int>( found - focus_order.begin() );
+    };
+    for( int step = 0; step < 96 && position_of( chk_id ) < 0; ++step ) {
+        io.AddKeyEvent( ImGuiKey_Tab, true );
+        draw_frame();
+        io.AddKeyEvent( ImGuiKey_Tab, false );
+        draw_frame();
+        focus_order.push_back( aim_test_nav_id() );
+    }
+    REQUIRE( position_of( chk_id ) >= 0 );
+    CHECK( position_of( worn_row_id ) >= 0 );
+    CHECK( position_of( worn_row_id ) < position_of( chk_id ) );
+
+    const aim_nav_focus focus = aim_test_nav_focus();
+    REQUIRE( focus.id == chk_id );
+    CHECK( focus.cursor_visible );
+    CHECK( focus.in_list );
+    CHECK( focus.rect_size.x <= ImGui::GetFrameHeight() * 2.0f );
+
+    // Space on the focused checkbox toggles only the check.
+    io.AddKeyEvent( ImGuiKey_Space, true );
+    draw_frame();
+    io.AddKeyEvent( ImGuiKey_Space, false );
+    draw_frame();
+    REQUIRE( ui2::aim::checked_count() == 1 );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+
+    // A real click on the drawn checkbox toggles it back. The panel's manual row
+    // hit table must not own that point, so the toggle can only come from the
+    // ImGui checkbox itself; this is what separates a control from a painted
+    // square with a hand-written hit test.
+    const aim_row_band band = ui2::aim::drawn_row_band_for_test( backpack_idx );
+    REQUIRE( band.row == backpack_idx );
+    const float checkbox_x = list->Pos.x + list->WindowPadding.x +
+                             ImGui::GetFrameHeight() * 0.5f;
+    const float checkbox_y = ( band.row_top + band.row_bottom ) * 0.5f;
+    CHECK( aim_hit_test( ui2::aim::hit_table_for_test(), checkbox_x, checkbox_y ).kind ==
+           aim_hit_kind::none );
+
+    io.AddMousePosEvent( checkbox_x, checkbox_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    draw_frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    draw_frame();
+    CHECK( ui2::aim::checked_count() == 0 );
+    CHECK( aim_test_nav_id() == chk_id );
 
     ui2::aim::set_open( false );
     ui2::aim::reset_session();
