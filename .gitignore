@@ -110,6 +110,8 @@ Cataclysm.exe.lastcodeanalysissucceeded
 *.sw?
 *~
 \#*
+# The broken-save fixture is named after its save id, so it starts with '#'
+!/tests/data/save/broken_load_save/#*
 gmon.out
 
 # System Files

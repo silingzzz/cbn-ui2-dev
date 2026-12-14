@@ -147,17 +147,33 @@ lines that do not parse are ignored). It is pinned because the verified 2-shard
 failure set was measured with this split; a different composition is not
 equivalent. A `-Plan` that does not exist is an error, never a silent fallback.
 
-`-KnownFailures` lists the cases that already fail on this tree (the same 6 the
-serial run fails, so the gate is green today and red only on a new failure or a
-crashed shard). Without it every failed case makes the run red.
+`-KnownFailures` lists the cases that already fail on this tree (the same 5 the
+serial run fails, so those stay expected and any other failed case turns the run
+red). Without it every failed case makes the run red. The script reads the file
+line by line, so it holds case names only: a case that starts passing again is
+deleted from it, never commented out.
+
+`failed save load blocks saving over the broken save` was on that list because
+`tests/data/save/broken_load_save/#QnJva2VuU2F2ZQ==.sav` was never committed and
+only existed in some local checkouts, so `tests/savegame_test.cpp` failed on a
+missing fixture instead of on the code. The fixture is tracked now, and
+`.gitignore` re-includes it by exact path after the backup-file rule `\#*`, so
+any clone or worktree finds it and the case passes without being known-failing.
 
 Defaults matter: `-ShardCount 2` and `-RngSeed 1234567`. Two shards are the only
 parallel configuration that is both memory-safe and equivalent to the serial
 run: one process peaks at 10.36 GB working set, so a 23.66 GB host fits 2, and
-with the same seed the 2-shard failure set is exactly the serial one (6 cases)
+with the same seed the 2-shard failure set is exactly the serial one (5 cases)
 while 4 shards add 9 failures and 4 shards plus a serial bucket is unstable
 (12 then 14 failures). A larger `-ShardCount` is refused before anything runs,
-printing the safe count and the peak/total memory, and exits with code 2.
+printing the safe count and the peak/total memory, and exits with code 2. That
+equivalence was measured on a 1,237-case suite, so re-measure it when the suite
+grows: on the 1,339-case suite at commit `8f33b340b0` shard 1 already fails six
+cases the serial run passes (the `scanned_books_*` pair, `adjacent_electricity_*`,
+`electricity_energizes_a_connected_puddle_once`,
+`water_puddles_extinguish_fire_on_the_same_tile` and
+`fire_isolated_between_dimensions`), and they fail there without the save fixture
+involved at all.
 
 The run log records the commit, the exe and its timestamp, the seed and the
 full command line of every shard, so a green log is reproducible.
