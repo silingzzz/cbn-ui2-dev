@@ -58,6 +58,24 @@ inline auto key_table_size( ImVec2 display, float font_scale ) -> ImVec2
     return fit_panel( display, ImVec2( 600.0f * scale, 620.0f * scale ) );
 }
 
+/// Height an F1 table keeps free under its scrolling body for the footer rows it
+/// draws there. `buttons` counts widget rows (a button plus its SameLine hint),
+/// `texts` counts standalone hint lines. Both are drawn after the body child, so
+/// a body sized to the window height pushes the last footer row past the popup's
+/// bottom edge, where ImGui clips it and the player cannot see it.
+inline auto key_table_footer_height( int buttons, int texts ) -> float
+{
+    const ImGuiStyle &style = ImGui::GetStyle();
+    const auto button_rows = static_cast<float>( buttons ) *
+                             ImGui::GetFrameHeightWithSpacing();
+    const auto text_rows = static_cast<float>( texts ) *
+                           ImGui::GetTextLineHeightWithSpacing();
+    // Two separators (one above, one between the rows) plus the item spacing
+    // above and below each of them.
+    const auto separator_rows = style.ItemSpacing.y * 6.0f;
+    return button_rows + text_rows + separator_rows;
+}
+
 } // namespace layout
 } // namespace ui2
 

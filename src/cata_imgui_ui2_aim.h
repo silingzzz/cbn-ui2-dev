@@ -438,6 +438,11 @@ struct aim_key_table_geometry {
     bool valid = false;
     aim_rect window;
     aim_rect body;
+    /// Rect of the table's last row (the all-bindings button and its hint). A
+    /// row whose `y1` passes `window.y1` is drawn outside the popup and clipped,
+    /// which is what made the last entry invisible while it was still reachable
+    /// with Tab.
+    aim_rect footer;
     /// Widest catalog row and the width the body leaves for a row. A row wider
     /// than `row_width` is cut at the right edge: the body has no horizontal
     /// scrollbar, so that tail is text the player cannot read.
@@ -457,10 +462,11 @@ void open_settings_from_key_table();
 /// The F1 table's last row: a table-only entry (no key of its own) that opens
 /// the legacy global keybindings screen. It is the last entry of
 /// aim_key_catalog() and aim_key_handles() is false for it, so the bar and the
-/// dispatch never list it.
+/// dispatch never list it. Its text and its activation path are the shared
+/// ui2::all_bindings ones, the same the pickup panel's table uses.
 auto aim_key_table_all_bindings() -> aim_key_entry;
 
-/// Activate that row: queue the legacy global keybindings screen and close the
+/// Activate that row: queue the shared legacy screen request and close the
 /// table. The drawn button calls it; the tests use it to assert the state
 /// switch without running the legacy UI loop.
 auto activate_key_table_all_bindings() -> void;
