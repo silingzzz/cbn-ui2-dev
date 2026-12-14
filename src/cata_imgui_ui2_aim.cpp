@@ -29,6 +29,7 @@
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
+#include "cata_imgui_ui2_text.h"
 #include "cata_imgui_ui2_zone.h"
 #include "character.h"
 #include "debug.h"
@@ -360,7 +361,7 @@ auto to_l( units::volume v ) -> double
 
 auto plain_name( const item &it ) -> std::string
 {
-    return remove_color_tags( it.tname() );
+    return ui2::plain_text( it.tname() );
 }
 
 auto plain_name_by_row( const aim_row &row ) -> std::string
@@ -4727,7 +4728,7 @@ void draw()
                 const int amount = ground_pickup_amount( *it );
                 char row_label[160];
                 std::snprintf( row_label, sizeof( row_label ), "%s ×%d##ground%d",
-                               it->tname().c_str(), it->count(), idx );
+                               plain_name( *it ).c_str(), it->count(), idx );
                 if( ImGui::Selectable( row_label, g_selected_ground == idx,
                                        ImGuiSelectableFlags_AllowDoubleClick ) ) {
                     g_selected_ground = idx;
@@ -4741,7 +4742,7 @@ void draw()
                     std::snprintf( payload, sizeof( payload ), "%d|%s|%d", idx,
                                    it->typeId().str().c_str(), amount );
                     ImGui::SetDragDropPayload( "GROUND_ITEM", payload, std::strlen( payload ) + 1 );
-                    ImGui::Text( "拾取：%s（%d 件）", it->tname().c_str(), amount );
+                    ImGui::Text( "拾取：%s（%d 件）", plain_name( *it ).c_str(), amount );
                     ImGui::EndDragDropSource();
                 }
 

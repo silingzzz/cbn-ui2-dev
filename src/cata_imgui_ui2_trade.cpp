@@ -11,6 +11,7 @@
 #include <imgui.h>
 
 #include "avatar.h"
+#include "cata_imgui_ui2_text.h"
 #include "game.h"
 #include "item.h"
 #include "line.h"
@@ -75,7 +76,7 @@ void draw_pricing_list( npc_trading::trade_state &state, const npc &target, bool
             continue;
         }
         const item *it = ip.locs.front();
-        const std::string name = it->display_name();
+        const std::string name = ui2::plain_text( it->display_name() );
         if( !contains_ci( name, g_filter ) ) {
             continue;
         }
