@@ -14,6 +14,7 @@
 #include <imgui.h>
 
 #include "avatar.h"
+#include "cata_imgui_ui2_text.h"
 #include "game.h"
 #include "itype.h"
 #include "map/map.h"
@@ -163,7 +164,7 @@ auto collect_cargo_summary( const ::vehicle &v ) -> std::vector<cargo_entry>
         for( const item *it : v.get_items( idx ) ) {
             if( it != nullptr ) {
                 ++entry.item_count;
-                entry.item_names.push_back( it->tname() );
+                entry.item_names.push_back( ui2::plain_text( it->tname() ) );
             }
         }
         result.push_back( std::move( entry ) );
@@ -378,8 +379,9 @@ void draw()
                                        static_cast<double>( ce.capacity_ml ) / 1000.0,
                                        ce.item_count );
                     for( const std::string &iname : ce.item_names ) {
-                        if( contains_ci( iname, g_filter ) ) {
-                            ImGui::Text( "    · %s", iname.c_str() );
+                        const std::string plain = ui2::plain_text( iname );
+                        if( contains_ci( plain, g_filter ) ) {
+                            ImGui::Text( "    · %s", plain.c_str() );
                         }
                     }
                 }

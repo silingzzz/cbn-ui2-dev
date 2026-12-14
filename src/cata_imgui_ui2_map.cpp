@@ -3,6 +3,7 @@
 #include <imgui.h>
 
 #include "cata_imgui_ui2_map.h"
+#include "cata_imgui_ui2_text.h"
 #include "cata_imgui_ui2_world.h"
 
 #if defined( TILES )
@@ -89,7 +90,7 @@ void draw()
         ImGui::Text( "物品：%u 件", static_cast<unsigned>( items.size() ) );
         unsigned shown = 0;
         for( const item *it : items ) {
-            ImGui::BulletText( "%s ×%d", it->tname().c_str(), it->count() );
+            ImGui::BulletText( "%s ×%d", ui2::plain_text( it->tname() ).c_str(), it->count() );
             if( ++shown >= 6 ) {
                 if( items.size() > shown ) {
                     ImGui::TextDisabled( "  …还有 %u 件",

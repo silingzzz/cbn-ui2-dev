@@ -8,9 +8,10 @@
 TEST_CASE( "ui2 plain text drops item colour markup", "[ui2][aim][trade][ui]" )
 {
     // item::tname() and item::display_name() embed <color_*> tags for damage
-    // bars, dirt levels and mod suffixes. The aim ground pane and the trade
-    // panel both draw names through ui2::plain_text, so the one entry has to
-    // leave no tag behind; otherwise the panel shows the markup as text.
+    // bars, dirt levels and mod suffixes. The aim ground pane, the map hover
+    // card, the vehicle cargo list and the trade panel all draw names through
+    // ui2::plain_text, so the one entry has to leave no tag behind; otherwise
+    // the panel shows the markup as text.
     const std::string raw = "<color_c_red>bleeding</color> <color_c_light_red>rag</color>";
     const std::string plain = ui2::plain_text( raw );
     CHECK( plain.find( "<color_" ) == std::string::npos );
@@ -29,4 +30,7 @@ TEST_CASE( "ui2 plain text drops item colour markup", "[ui2][aim][trade][ui]" )
     CHECK( trade_row.find( "<color_" ) == std::string::npos );
     CHECK( ground_row == "bleeding rag" );
     CHECK( trade_row.starts_with( ground_row ) );
+    // The cargo list stores a plain name and its draw site passes that stored
+    // value back through the entry, so the entry must be idempotent.
+    CHECK( ui2::plain_text( ground_row ) == ground_row );
 }
