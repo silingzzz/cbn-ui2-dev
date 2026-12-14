@@ -15,6 +15,7 @@
 
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_list.h"
 #include "cata_imgui_ui2_shell.h"
@@ -72,8 +73,6 @@ enum class request_kind : int {
     two_char,
     direct_wear,
     direct_wield,
-    /// Open the legacy global keybindings screen, then reopen the F1 table.
-    all_bindings,
 };
 
 struct pending_request {
@@ -676,10 +675,11 @@ auto key_catalog() -> std::vector<key_entry>
     // The table's last row is not a key. It has no input_action and
     // key_handles() is false for it, so the bar and the dispatch ignore it; only
     // the F1 table draws it, as a button that opens the legacy global
-    // keybindings screen.
+    // keybindings screen. The text comes from the shared row, the same one the
+    // item panel's table draws.
     keys.push_back( { .id = key_id::all_bindings, .group = key_group::panel,
-                      .action = _( "全部键位…" ),
-                      .hint = _( "打开全局键位表（Esc 逐层返回）" ) } );
+                      .action = ui2::all_bindings::action_text(),
+                      .hint = ui2::all_bindings::hint_text() } );
     return keys;
 }
 
@@ -825,25 +825,24 @@ auto key_table_all_bindings() -> key_entry
 
 auto activate_key_table_all_bindings() -> void
 {
-    // Close only the table now; the legacy screen replaces the overlay and the
-    // deferred path brings the table back when that screen returns.
+    // Close only the table now; the shared request runs the legacy screen
+    // outside the frame and marks this table for reopening when it returns.
     g_request = pending_request{};
-    g_request.kind = request_kind::all_bindings;
+    ui2::all_bindings::request_open();
     g_help_close_requested = true;
 }
 
 auto all_bindings_pending() -> bool
 {
-    return g_request.kind == request_kind::all_bindings;
+    return ui2::all_bindings::is_pending();
 }
 
 auto reopen_key_table_after_all_bindings() -> void
 {
     // Coming back from the legacy screen consumes the request; in tests this
     // seam plays the same role, so the pending state ends here.
-    if( g_request.kind == request_kind::all_bindings ) {
-        g_request = pending_request{};
-    }
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
     // Escape in the legacy screen lands here: one layer back is this table.
     g_help_requested = true;
 }
@@ -935,6 +934,11 @@ void draw()
     if( state.matches.empty() ) {
         g_keybar_shown.clear();
         return;
+    }
+    // The legacy global keybindings screen returned: one layer back is this
+    // table, so raise it again instead of dropping the player on the panel.
+    if( ui2::all_bindings::take_reopen_request() ) {
+        g_help_requested = true;
     }
     apply_terminal_height( state, TERMY );
     avatar &you = get_avatar();
@@ -1200,11 +1204,17 @@ void draw()
 
 auto has_deferred_action() -> bool
 {
-    return request_active();
+    return ui2::all_bindings::is_pending() || request_active();
 }
 
 auto take_deferred_action() -> bool
 {
+    if( ui2::all_bindings::is_pending() ) {
+        // The shared F1-table footer row: whichever panel queued it, the same
+        // legacy screen runs here and marks that table for reopening.
+        ui2::all_bindings::take();
+        return true;
+    }
     if( !request_active() ) {
         return false;
     }
@@ -1239,17 +1249,6 @@ auto take_deferred_action() -> bool
         case request_kind::two_char: {
             cata_imgui::legacy_popup_scope imgui_gate;
             run_two_char_popup();
-            return true;
-        }
-        case request_kind::all_bindings: {
-            // The one legacy global keybindings screen this panel ever had, kept
-            // as-is: the PICKUP context's own display_menu(). It is blocking, so
-            // it runs outside the frame like every legacy handoff here.
-            cata_imgui::legacy_popup_scope imgui_gate;
-            input_context ctxt = make_context();
-            ctxt.display_menu();
-            // Escape in the legacy screen unwinds to this table, not the panel.
-            reopen_key_table_after_all_bindings();
             return true;
         }
         case request_kind::none:

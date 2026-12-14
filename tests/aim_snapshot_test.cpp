@@ -20,8 +20,10 @@
 #include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_layout.h"
+#include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
@@ -6910,6 +6912,15 @@ TEST_CASE( "aim F1 table ends with all bindings and unwinds one layer", "[aim][u
         }
     }
     REQUIRE( table != nullptr );
+    // The last row is not only reachable with Tab, it is inside the popup: the
+    // body used to reserve two lines for a footer that needs four, so the
+    // all-bindings button was clipped below the popup's bottom edge and the
+    // player saw the settings row as the last entry.
+    const ui2::aim::aim_key_table_geometry table_geometry =
+        ui2::aim::key_table_geometry();
+    REQUIRE( table_geometry.valid );
+    CHECK( table_geometry.footer.y1 <= table_geometry.window.y1 );
+    CHECK( table_geometry.footer.y0 >= table_geometry.window.y0 );
     const std::string footer_label =
         std::string( footer.action ) + "##aimhelp_all_bindings";
     const ImGuiID footer_id = table->GetID( footer_label.c_str() );
@@ -6997,6 +7008,42 @@ TEST_CASE( "aim all bindings row adds no global keybinding", "[aim][ui]" )
     CHECK( input_context( "DEFAULTMODE" ).get_desc( "HELP_KEYBINDINGS", 1 ) ==
            help_desc_before );
     ui2::aim::reset_session();
+}
+
+TEST_CASE( "both F1 tables end with the same all bindings row", "[aim][pickup][ui]" )
+{
+    // One string, one activation path: the item (AIM) panel's table and the
+    // pickup panel's table must not drift into two copies of the same row.
+    const ui2::aim::aim_key_entry aim_footer = ui2::aim::aim_key_table_all_bindings();
+    const ui2::pickup_panel::key_entry pickup_footer =
+        ui2::pickup_panel::key_table_all_bindings();
+
+    CHECK( aim_footer.id == ui2::aim::aim_key_id::all_bindings );
+    CHECK( pickup_footer.id == ui2::pickup_panel::key_id::all_bindings );
+    CHECK( ui2::aim::aim_key_catalog().back().id == ui2::aim::aim_key_id::all_bindings );
+    CHECK( ui2::pickup_panel::key_catalog().back().id ==
+           ui2::pickup_panel::key_id::all_bindings );
+    CHECK( aim_footer.action == pickup_footer.action );
+    CHECK( aim_footer.action == ui2::all_bindings::action_text() );
+    CHECK( aim_footer.hint == ui2::all_bindings::hint_text() );
+    CHECK( pickup_footer.hint == ui2::all_bindings::hint_text() );
+
+    // Both rows queue the one shared request, and both panels report that same
+    // request as pending: there is one legacy-screen path, not one per panel.
+    ui2::aim::activate_key_table_all_bindings();
+    CHECK( ui2::all_bindings::is_pending() );
+    CHECK( ui2::pickup_panel::all_bindings_pending() );
+    ui2::aim::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( ui2::all_bindings::is_pending() );
+
+    ui2::pickup_panel::activate_key_table_all_bindings();
+    CHECK( ui2::all_bindings::is_pending() );
+    CHECK( ui2::aim::all_bindings_pending() );
+    ui2::pickup_panel::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( ui2::all_bindings::is_pending() );
+
+    ui2::aim::reset_session();
+    ui2::pickup_panel::reset_session();
 }
 
 TEST_CASE( "ui2 option defaults keep the current look", "[aim][ui]" )

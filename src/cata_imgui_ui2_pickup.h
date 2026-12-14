@@ -213,11 +213,13 @@ auto keys_help_open() -> bool;
 /// The F1 table's last row: a table-only entry (no key of its own) that opens
 /// the legacy global keybindings screen. It is the last entry of key_catalog()
 /// and key_handles() is false for it, so the bar and the dispatch never list it.
+/// Its text and its activation path are the shared ui2::all_bindings ones, the
+/// same the item panel's table uses.
 auto key_table_all_bindings() -> key_entry;
 
-/// Activate that row: queue the legacy global keybindings screen and close the
-/// table. The drawn button calls it; the tests use it to assert the state
-/// switch without running the legacy UI loop.
+/// Activate that row: queue the shared legacy screen request and close the
+/// table. The drawn button calls it; the tests use it to assert the state switch
+/// without running the legacy UI loop.
 auto activate_key_table_all_bindings() -> void;
 
 /// True while the legacy global keybindings screen is waiting to be opened by

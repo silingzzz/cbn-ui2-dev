@@ -23,6 +23,7 @@
 #include "avatar.h"
 #include "avatar_action.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_layout.h"
@@ -311,8 +312,6 @@ enum class pending_kind {
     takeoff,
     drop,
     to_container,
-    /// Open the legacy global keybindings screen, then reopen the F1 table.
-    all_bindings,
 };
 
 struct pending_action {
@@ -777,7 +776,6 @@ auto member_mutations_after( pending_kind kind, const std::string &identity )
         case pending_kind::batch_move:
         case pending_kind::pickup:
         case pending_kind::legacy_inventory:
-        case pending_kind::all_bindings:
         case pending_kind::none:
             break;
     }
@@ -1258,16 +1256,6 @@ void apply_pending_action()
                 cata_imgui::end_legacy_popup();
                 g_status = "地面物品已变化，拾取未提交";
             }
-            break;
-        }
-        case pending_kind::all_bindings: {
-            // The old global keybindings screen, unchanged: the DEFAULTMODE
-            // context's display_menu(true), exactly what "?" opens in game.
-            cata_imgui::legacy_popup_scope imgui_gate;
-            input_context ctxt( "DEFAULTMODE" );
-            ctxt.display_menu( true );
-            // Escape in the legacy screen unwinds to this table, not the panel.
-            ui2::aim::reopen_key_table_after_all_bindings();
             break;
         }
         default: {
@@ -1870,11 +1858,17 @@ auto selected_key() -> std::string
 
 bool has_deferred_action()
 {
-    return g_pending.kind != pending_kind::none;
+    return ui2::all_bindings::is_pending() || g_pending.kind != pending_kind::none;
 }
 
 bool take_deferred_action()
 {
+    if( ui2::all_bindings::is_pending() ) {
+        // The shared F1-table footer row: whichever panel queued it, the same
+        // legacy screen runs here and marks that table for reopening.
+        ui2::all_bindings::take();
+        return true;
+    }
     if( g_pending.kind == pending_kind::none ) {
         return false;
     }
@@ -2478,12 +2472,13 @@ auto aim_key_catalog() -> std::vector<aim_key_entry>
     // The table's last row is not a key. It has no imgui/sdl key and
     // aim_key_handles() is false for it, so the bar and the dispatch ignore it;
     // only the F1 table draws it, as a button that opens the legacy global
-    // keybindings screen.
+    // keybindings screen. The text comes from the shared row, the same one the
+    // pickup panel's table draws.
     keys.push_back( aim_key_entry{
         .id = aim_key_id::all_bindings,
         .group = aim_key_group::search_panel,
-        .action = _( "全部键位…" ),
-        .hint = _( "打开全局键位表（Esc 逐层返回）" ),
+        .action = ui2::all_bindings::action_text(),
+        .hint = ui2::all_bindings::hint_text(),
     } );
     return keys;
 }
@@ -2682,25 +2677,24 @@ auto aim_key_table_all_bindings() -> aim_key_entry
 
 auto activate_key_table_all_bindings() -> void
 {
-    // Close only the table now; the legacy screen replaces the overlay and the
-    // deferred path brings the table back when that screen returns.
+    // Close only the table now; the shared request runs the legacy screen
+    // outside the frame and marks this table for reopening when it returns.
     g_pending = {};
-    g_pending.kind = pending_kind::all_bindings;
+    ui2::all_bindings::request_open();
     g_help_close_requested = true;
 }
 
 auto all_bindings_pending() -> bool
 {
-    return g_pending.kind == pending_kind::all_bindings;
+    return ui2::all_bindings::is_pending();
 }
 
 auto reopen_key_table_after_all_bindings() -> void
 {
     // Coming back from the legacy screen consumes the request; in tests this
     // seam plays the same role, so the pending state ends here.
-    if( g_pending.kind == pending_kind::all_bindings ) {
-        g_pending = {};
-    }
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
     // Escape in the legacy screen lands here: one layer back is this table.
     g_help_requested = true;
 }
@@ -2878,6 +2872,12 @@ void draw()
         g_status_hold = {};
         g_status_shown.clear();
         return;
+    }
+
+    // The legacy global keybindings screen returned: one layer back is this
+    // table, so raise it again instead of dropping the player on the panel.
+    if( ui2::all_bindings::take_reopen_request() ) {
+        g_help_requested = true;
     }
 
     // Age the action success line once per drawn frame. A notice queued behind
@@ -4453,7 +4453,12 @@ void draw()
         };
         bool body_scroll_y = false;
         float widest_row = 0.0f;
-        if( ImGui::BeginChild( "keytable_body", ImVec2( 0.0f, -ImGui::GetTextLineHeightWithSpacing() * 2.0f ),
+        // The body stops above the footer the table really draws: one hint line
+        // and two button rows. Reserving less than that pushed the last row
+        // (the all-bindings button) past the popup's bottom edge, where ImGui
+        // clips it and the player sees the settings row as the last entry.
+        if( ImGui::BeginChild( "keytable_body",
+                               ImVec2( 0.0f, -layout::key_table_footer_height( 2, 1 ) ),
                                false ) ) {
             const float row_width = ImGui::GetContentRegionAvail().x;
             for( const auto &[group, title] : groups ) {
@@ -4515,6 +4520,14 @@ void draw()
         }
         ImGui::SameLine();
         ImGui::TextDisabled( "%s", all_entry.hint.c_str() );
+        // The last row's rectangle, recorded so a regression can assert it is
+        // inside the popup instead of clipped below the bottom edge.
+        {
+            const ImVec2 footer_min = ImGui::GetItemRectMin();
+            const ImVec2 footer_max = ImGui::GetItemRectMax();
+            g_key_table_geometry.footer = { .x0 = footer_min.x, .y0 = footer_min.y,
+                                            .x1 = footer_max.x, .y1 = footer_max.y };
+        }
         bool close_help = false;
         if( !help_opened_now && dismiss_key.imgui_key != 0 &&
             aim_key_handles( aim_key_id::dismiss, { .help_open = true } ) &&
