@@ -49,8 +49,9 @@
   After merge + build + tests, the pipeline runs tools/ci/self-check.ps1 with
   the same -Base/-ExpectCases/-ExpectAssertions. A non-zero self-check exits the
   pipeline non-zero and no push is attempted or suggested. Pass -ProofLog to
-  forward a real ancestor red log; without it self-check normally FAILS
-  red-proof and the NEXT line explains what to pass.
+  forward a real red log (an ancestor run, or a `commit=<fix sha>
+  preverify=reverted(<files>)` run taken with the fix reverted); without it
+  self-check normally FAILS red-proof and the NEXT line explains what to pass.
 
   -ExpectCases and -ExpectAssertions are REQUIRED, with no defaults.
   Current targeted baseline: 143 test cases and 1,957 assertions. For a full
@@ -130,9 +131,10 @@ param(
     # Directory for step logs. Defaults to <script repo>/_out/ci.
     [string]$LogRoot = "",
 
-    # Red-proof log (a failed run on an ancestor commit) forwarded to
-    # self-check.ps1. When omitted self-check searches LogRoot and normally
-    # FAILS red-proof; pass the log to make the gate pass.
+    # Red-proof log (a failed run on an ancestor commit, or one whose header adds
+    # `preverify=reverted(<fix files>)`) forwarded to self-check.ps1. When
+    # omitted self-check searches LogRoot and normally FAILS red-proof; pass the
+    # log to make the gate pass.
     [string]$ProofLog = "",
 
     [string[]]$Filters = @("[aim]", "[snapshot]", "[ui]", "[pickup]", "[character]")
