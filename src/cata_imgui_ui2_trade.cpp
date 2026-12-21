@@ -928,7 +928,11 @@ void draw()
 
     ImGui::BeginChild( "##trade_npc_list", ImVec2( 240.0f, inner_height ), true );
     if( nearby.empty() ) {
+        // Long CJK prompts exceed the 240 px column on one line: wrap at the
+        // child's right edge instead of letting the text clip.
+        ImGui::PushTextWrapPos( 0.0f );
         ImGui::TextDisabled( "附近 10 格内没有可交易的 NPC。" );
+        ImGui::PopTextWrapPos();
     } else {
         for( size_t i = 0; i < nearby.size(); ++i ) {
             npc *guy = nearby[i];

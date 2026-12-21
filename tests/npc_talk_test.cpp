@@ -1,5 +1,6 @@
 #include <SDL3/SDL_keycode.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "../src/map/map.h"
 #include "../src/overmap/overmapbuffer.h"
@@ -1892,6 +1893,45 @@ TEST_CASE( "trade Enter and Space defer to focused widgets", "[ui][trade]" )
     CHECK_FALSE( ui2::trade::handle_key( SDLK_RETURN, false, false ) );
     CHECK_FALSE( ui2::trade::handle_key( SDLK_SPACE, false, false ) );
     CHECK( ui2::trade::selected_quantity() == quantity_before );
+
+    ui2::trade::set_open( false );
+    ui2::shell::close_all();
+    ui2::reset_session();
+}
+
+TEST_CASE( "trade empty list prompt wraps inside the left column", "[ui][trade]" )
+{
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_all_state();
+    ui2::reset_session();
+    const override_option keybar( "UI2_KEYBAR", "false" );
+
+    // Blow up the synthetic test font so the prompt cannot fit on one 240 px
+    // line; an unwrapped TextDisabled would extend past the child's right edge.
+    ImGui::GetStyle().FontScaleMain = 3.0f;
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    REQUIRE( ui2::trade::collect_nearby_tradable_npcs().empty() );
+
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    ImGuiWindow *list = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window->ParentWindow != nullptr &&
+            std::string( window->Name ).find( "trade_npc_list" ) != std::string::npos ) {
+            list = window;
+            break;
+        }
+    }
+    REQUIRE( list != nullptr );
+    CHECK( list->DC.CursorMaxPos.x <= list->WorkRect.Max.x + 1.0f );
 
     ui2::trade::set_open( false );
     ui2::shell::close_all();
