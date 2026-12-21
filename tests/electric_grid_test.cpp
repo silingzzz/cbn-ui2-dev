@@ -155,6 +155,14 @@ TEST_CASE("grid_and_vehicle_outside_bubble", "[grids][vehicle]") {
     move_player_out_of_the_way();
     map& m = get_map();
     const auto old_abs_sub = m.get_abs_sub();
+    const auto restore_map = on_out_of_scope([&]() {
+        // The moved real map must be reloaded through game::load_map so the
+        // active submap load region follows its origin again; a bare m.load()
+        // leaves the previous region stale and hides the test bubble from
+        // is_simulated(), skipping active-item processing in later tests.
+        g->load_map(old_abs_sub, false);
+        clear_all_state();
+    });
     // Ugly: we move the real map instead of the detached test map to reuse clear_map() results
     m.load(m.get_abs_sub() + point(m.getmapsize(), 0), true);
     GIVEN("vehicle and battery are on one grid") {
