@@ -24,6 +24,7 @@
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
+#include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_world.h"
 #include "avatar.h"
 #include "calendar.h"
@@ -853,6 +854,22 @@ auto process_event( const SDL_Event &event ) -> bool
                     ++g_trace.key_ui;
                 }
                 trace_key( event, "gear_key" );
+                return true;
+            }
+            // The trade panel is a shell panel too: its F1 table and row/trade
+            // keys are consumed here so a tap released between two frames still
+            // counts. It owns the text-input gate itself: while the filter box
+            // is focused it still dispatches F1/Esc, and lets every other key
+            // reach the text field and the shell below.
+            if( g_open && ui2::trade::is_open() &&
+                ui2::trade::handle_key( static_cast<int>( event.key.key ),
+                                        ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                        ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, "trade_key" );
                 return true;
             }
             // Escape is layered at the event layer, in arrival order with the

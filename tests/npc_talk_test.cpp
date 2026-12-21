@@ -1,3 +1,6 @@
+#include <SDL3/SDL_keycode.h>
+#include <imgui.h>
+
 #include "../src/map/map.h"
 #include "../src/overmap/overmapbuffer.h"
 #include "avatar.h"
@@ -25,6 +28,7 @@
 #include "npc.h"
 #include "npc_favor.h"
 #include "npctalk.h"
+#include "options_helpers.h"
 #include "pimpl.h"
 #include "player.h"
 #include "player_helpers.h"
@@ -35,7 +39,9 @@
 #include "type_id.h"
 
 #include <cstdio>
+#include <iterator>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -1066,6 +1072,53 @@ TEST_CASE("npc_talk_effect_change_first_topic", "[npc_talk]") {
 }
 
 #if defined( TILES )
+
+#include "cata_imgui_ui2_all_bindings.h"
+
+namespace
+{
+
+/// Throwaway ImGui context for the trade panel key-table regression, matching
+/// the helper the gear and item key-table tests use.
+struct trade_imgui_test_context {
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *context = ImGui::CreateContext();
+    unsigned char *font_pixels = nullptr;
+
+    trade_imgui_test_context() {
+        if( context == nullptr ) {
+            return;
+        }
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2( 1280.0f, 800.0f );
+        io.DeltaTime = 1.0f / 60.0f;
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        int atlas_width = 0;
+        int atlas_height = 0;
+        io.Fonts->GetTexDataAsRGBA32( &font_pixels, &atlas_width, &atlas_height );
+        io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    }
+
+    ~trade_imgui_test_context() {
+        if( context != nullptr ) {
+            ImGui::DestroyContext( context );
+        }
+        if( previous != nullptr ) {
+            ImGui::SetCurrentContext( previous );
+        }
+    }
+
+    trade_imgui_test_context( const trade_imgui_test_context & ) = delete;
+    auto operator=( const trade_imgui_test_context & ) -> trade_imgui_test_context & = delete;
+
+    auto valid() const -> bool {
+        return context != nullptr && font_pixels != nullptr;
+    }
+};
+
+} // namespace
+
 TEST_CASE("ui2_npc_legacy_popup_scope_nesting_and_restore", "[ui][npc]") {
     clear_all_state();
     const bool was_open = cata_imgui::is_open();
@@ -1346,5 +1399,502 @@ TEST_CASE("ui2_shell_standalone_direct_open_and_reset", "[ui][character]") {
     ui2::reset_session();
     CHECK_FALSE( ui2::character::is_open() );
     CHECK( ui2::shell::is_shell_bar_visible() );
+}
+
+// ---------------------------------------------------------------------------
+// Trade panel key discovery: the bar, the F1 table and the dispatch read one
+// catalog and one gate, exactly like the item, pickup and gear panels.
+// ---------------------------------------------------------------------------
+
+TEST_CASE( "trade key bar follows target and row context", "[ui][trade]" )
+{
+    const auto contains = []( const std::string & text, const char *needle ) {
+        return text.find( needle ) != std::string::npos;
+    };
+    const auto in_order = []( const std::string & text,
+                              std::initializer_list<const char *> parts ) {
+        std::size_t at = 0;
+        for( const char *part : parts ) {
+            const std::string needle( part );
+            const std::size_t found = text.find( needle, at );
+            if( found == std::string::npos ) {
+                return false;
+            }
+            at = found + needle.size();
+        }
+        return true;
+    };
+
+    // No target: navigation and row actions are hidden, the panel keys stay.
+    const std::string idle = ui2::trade::keybar_text( {} );
+    CHECK( contains( idle, "F1 键位表" ) );
+    CHECK( contains( idle, "F10 隐藏界面" ) );
+    CHECK_FALSE( contains( idle, "↑ 上移" ) );
+    CHECK_FALSE( contains( idle, "Space 勾选" ) );
+    CHECK_FALSE( contains( idle, "[ 上清单" ) );
+    CHECK_FALSE( contains( idle, "L 完整交易" ) );
+
+    // A target with no visible rows: list/tab/handoff keys appear, row actions
+    // stay hidden.
+    const std::string no_rows = ui2::trade::keybar_text(
+    { .has_target = true } );
+    CHECK( contains( no_rows, "[ 上清单" ) );
+    CHECK( contains( no_rows, "] 下清单" ) );
+    CHECK( contains( no_rows, "L 完整交易" ) );
+    CHECK_FALSE( contains( no_rows, "↑ 上移" ) );
+    CHECK_FALSE( contains( no_rows, "Space 勾选" ) );
+
+    // A selected row with no quantity yet: Space selects it and + raises the
+    // quantity, while - and confirm stay hidden.
+    const ui2::trade::keybar_context fresh_row{
+        .has_target = true,
+        .has_rows = true,
+        .has_selected_row = true,
+        .can_increase = true,
+    };
+    const std::string fresh_text = ui2::trade::keybar_text( fresh_row );
+    CHECK( in_order( fresh_text, { "↑ 上移", "↓ 下移", "Space 勾选", "+ 加量",
+                                  "[ 上清单", "] 下清单", "L 完整交易",
+                                  "F1 键位表", "F10 隐藏界面" } ) );
+    CHECK_FALSE( contains( fresh_text, "- 减量" ) );
+    CHECK_FALSE( contains( fresh_text, "Enter 确认" ) );
+    CHECK_FALSE( contains( fresh_text, "R 重置" ) );
+
+    // With a quantity selected and a valid deal: decrease, confirm and reset
+    // join the bar.
+    const ui2::trade::keybar_context active_row{
+        .has_target = true,
+        .has_rows = true,
+        .has_selected_row = true,
+        .row_selected = true,
+        .can_decrease = true,
+        .can_increase = true,
+        .can_commit = true,
+        .has_selection = true,
+    };
+    const std::string active_text = ui2::trade::keybar_text( active_row );
+    CHECK( contains( active_text, "- 减量" ) );
+    CHECK( contains( active_text, "+ 加量" ) );
+    CHECK( contains( active_text, "Enter 确认" ) );
+    CHECK( contains( active_text, "R 重置" ) );
+    CHECK( contains( active_text, "Space 勾选" ) );
+
+    // At the row maximum, + disappears while - and the row stay listed.
+    const ui2::trade::keybar_context max_row{
+        .has_target = true,
+        .has_rows = true,
+        .has_selected_row = true,
+        .row_selected = true,
+        .can_decrease = true,
+        .can_commit = true,
+        .has_selection = true,
+    };
+    const std::string max_text = ui2::trade::keybar_text( max_row );
+    CHECK( contains( max_text, "- 减量" ) );
+    CHECK_FALSE( contains( max_text, "+ 加量" ) );
+    CHECK( contains( max_text, "Enter 确认" ) );
+
+    // The open F1 table owns the keyboard: only its own keys remain.
+    const std::string help_text = ui2::trade::keybar_text(
+    { .has_target = true, .has_rows = true, .has_selected_row = true,
+      .row_selected = true, .can_decrease = true, .can_commit = true,
+      .has_selection = true, .help_open = true } );
+    CHECK( contains( help_text, "F1 键位表" ) );
+    CHECK( contains( help_text, "Esc 关闭键位表" ) );
+    CHECK_FALSE( contains( help_text, "↑ 上移" ) );
+    CHECK_FALSE( contains( help_text, "Space 勾选" ) );
+    CHECK_FALSE( contains( help_text, "Enter 确认" ) );
+
+    // A focused text field (the filter box) owns the keys, so only the panel
+    // keys remain; F1 stays advertised and dispatched so it really opens the
+    // table while the filter has focus.
+    const ui2::trade::keybar_context typing_ctx{
+        .has_target = true,
+        .has_rows = true,
+        .has_selected_row = true,
+        .row_selected = true,
+        .can_decrease = true,
+        .can_commit = true,
+        .has_selection = true,
+        .text_input_focused = true,
+    };
+    const std::string typing_text = ui2::trade::keybar_text( typing_ctx );
+    CHECK( contains( typing_text, "F1 键位表" ) );
+    CHECK( contains( typing_text, "F10 隐藏界面" ) );
+    CHECK_FALSE( contains( typing_text, "↑ 上移" ) );
+    CHECK_FALSE( contains( typing_text, "[ 上清单" ) );
+    CHECK_FALSE( contains( typing_text, "Space 勾选" ) );
+    CHECK( ui2::trade::key_handles( ui2::trade::key_id::help_keys, typing_ctx ) );
+    CHECK( ui2::trade::key_dispatch_effect( ui2::trade::key_id::help_keys, typing_ctx ) ==
+           ui2::trade::key_effect::help );
+    CHECK_FALSE( ui2::trade::key_handles( ui2::trade::key_id::dismiss, typing_ctx ) );
+    CHECK_FALSE( ui2::trade::key_handles( ui2::trade::key_id::item_toggle, typing_ctx ) );
+    CHECK_FALSE( ui2::trade::key_handles( ui2::trade::key_id::open_legacy, typing_ctx ) );
+
+    // A focused button or checkbox owns Enter/Space: the bar hides the two
+    // activation keys while keeping the rest of the row actions.
+    const std::string focused_text = ui2::trade::keybar_text(
+    { .has_target = true, .has_rows = true, .has_selected_row = true,
+      .row_selected = true, .can_decrease = true, .can_commit = true,
+      .has_selection = true, .any_item_focused = true } );
+    CHECK( contains( focused_text, "F1 键位表" ) );
+    CHECK( contains( focused_text, "- 减量" ) );
+    CHECK_FALSE( contains( focused_text, "Space 勾选" ) );
+    CHECK_FALSE( contains( focused_text, "Enter 确认" ) );
+
+    // Group order is fixed: every shown entry keeps its catalog position, so a
+    // context change can only add or remove rows, never re-shuffle them.
+    const std::vector<ui2::trade::key_entry> catalog = ui2::trade::key_catalog();
+    std::size_t previous = 0;
+    for( const ui2::trade::key_entry &shown : ui2::trade::keybar_entries( active_row ) ) {
+        const auto found = std::ranges::find( catalog, shown.id,
+                                              &ui2::trade::key_entry::id );
+        REQUIRE( found != catalog.end() );
+        const auto position = static_cast<std::size_t>(
+                                  std::distance( catalog.begin(), found ) );
+        CHECK( position >= previous );
+        previous = position;
+    }
+}
+
+TEST_CASE( "trade F1 key table keeps selection quantity and scroll", "[ui][trade]" )
+{
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_all_state();
+    ui2::reset_session();
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    // Forty distinct stacks (two small papers each) so navigation scrolls the
+    // list and the selected row still has a quantity above one.
+    for( int i = 0; i < 40; ++i ) {
+        for( int copy = 0; copy < 2; ++copy ) {
+            auto fresh = item::spawn( "paper" );
+            fresh->set_var( "trade_kbd_tag", std::to_string( i ) );
+            fresh->set_owner( talker_npc );
+            talker_npc.i_add( std::move( fresh ) );
+        }
+    }
+    REQUIRE( talker_npc.get_inv().size() >= 26 );
+    const npc_trading::trade_state preview = ui2::trade::build_preview( talker_npc );
+    REQUIRE( preview.theirs.size() >= 26 );
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::trade::selected_row() == 0 );
+
+    // Navigate far enough that the list really scrolls, otherwise "unchanged"
+    // would pass even if the table had reset the view to the top.
+    for( int i = 0; i < 25; ++i ) {
+        REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    }
+    frame();
+    frame();
+    frame();
+    const int selected_before = ui2::trade::selected_row();
+    const float scroll_before = ui2::trade::list_scroll_y();
+    REQUIRE( selected_before == 25 );
+    REQUIRE( scroll_before > 0.0f );
+    REQUIRE_FALSE( ui2::trade::keybar_shown_text().empty() );
+
+    // Enter a quantity on the selected row (Space selects up to the row max).
+    REQUIRE( ui2::trade::handle_key( SDLK_SPACE, false, false ) );
+    const int quantity_before = ui2::trade::selected_quantity();
+    REQUIRE( quantity_before > 0 );
+    // The keypad aliases adjust the same quantity as the catalog keys.
+    REQUIRE( ui2::trade::handle_key( SDLK_KP_MINUS, false, false ) );
+    CHECK( ui2::trade::selected_quantity() == quantity_before - 1 );
+    REQUIRE( ui2::trade::handle_key( SDLK_KP_PLUS, false, false ) );
+    CHECK( ui2::trade::selected_quantity() == quantity_before );
+    frame();
+    frame();
+
+    // F1 opens the table without touching the selected row, its quantity or
+    // the list scroll.
+    REQUIRE( ui2::trade::handle_key( SDLK_F1, false, false ) );
+    frame();
+    frame();
+    CHECK( ui2::trade::keys_help_open() );
+    CHECK( ui2::trade::keybar_shown_text().find( "Esc 关闭键位表" ) !=
+           std::string::npos );
+    CHECK( ui2::trade::selected_row() == selected_before );
+    CHECK( ui2::trade::selected_quantity() == quantity_before );
+    CHECK( ui2::trade::list_scroll_y() == scroll_before );
+
+    // Esc closes only the table; the panel state survives.
+    REQUIRE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::trade::keys_help_open() );
+    CHECK( ui2::trade::selected_row() == selected_before );
+    CHECK( ui2::trade::selected_quantity() == quantity_before );
+    CHECK( ui2::trade::list_scroll_y() == scroll_before );
+
+    // The shared footer row closes the table, then the returning legacy screen
+    // raises it again one layer back; drawing consumes the reopen request.
+    ui2::trade::activate_key_table_all_bindings();
+    CHECK( ui2::trade::all_bindings_pending() );
+    frame();
+    CHECK_FALSE( ui2::trade::keys_help_open() );
+    ui2::trade::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( ui2::trade::all_bindings_pending() );
+    frame();
+    frame();
+    CHECK( ui2::trade::keys_help_open() );
+    CHECK( ui2::trade::selected_row() == selected_before );
+    CHECK( ui2::trade::selected_quantity() == quantity_before );
+    CHECK( ui2::trade::list_scroll_y() == scroll_before );
+    REQUIRE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::trade::keys_help_open() );
+
+    ui2::trade::set_open( false );
+    ui2::shell::close_all();
+    ui2::reset_session();
+}
+
+TEST_CASE( "trade key bar and dispatch share one predicate", "[ui][trade]" )
+{
+    ui2::all_bindings::abandon_request();
+    const std::vector<ui2::trade::key_entry> catalog = ui2::trade::key_catalog();
+    // 13 real keys plus the table-only all-bindings row.
+    CHECK( catalog.size() == 14 );
+    CHECK( catalog.back().id == ui2::trade::key_id::all_bindings );
+    const auto real_keys = static_cast<std::size_t>( std::ranges::count_if(
+                               catalog, []( const ui2::trade::key_entry & entry ) {
+        return entry.id != ui2::trade::key_id::all_bindings;
+    } ) );
+    CHECK( real_keys == 13 );
+
+    // The catalog is also the event-layer key map: every real key has one
+    // distinct SDL key, and the table-only row has none.
+    std::vector<int> sdl_keys;
+    for( const ui2::trade::key_entry &entry : catalog ) {
+        if( entry.id == ui2::trade::key_id::all_bindings ) {
+            CHECK( entry.sdl_key == 0 );
+            continue;
+        }
+        CHECK( entry.sdl_key != 0 );
+        CHECK( std::ranges::find( sdl_keys, entry.sdl_key ) == sdl_keys.end() );
+        sdl_keys.push_back( entry.sdl_key );
+    }
+    CHECK( sdl_keys.size() == real_keys );
+
+    const ui2::trade::key_entry footer = ui2::trade::key_table_all_bindings();
+    CHECK( footer.id == ui2::trade::key_id::all_bindings );
+    CHECK( footer.action == ui2::all_bindings::action_text() );
+    CHECK( footer.hint == ui2::all_bindings::hint_text() );
+
+    const ui2::trade::keybar_context contexts[] = {
+        {},
+        { .has_target = true },
+        { .has_target = true, .has_rows = true },
+        { .has_target = true, .has_rows = true, .has_selected_row = true,
+          .can_increase = true },
+        { .has_target = true, .has_rows = true, .has_selected_row = true,
+          .row_selected = true, .can_decrease = true, .can_increase = true,
+          .can_commit = true, .has_selection = true },
+        { .has_target = true, .has_rows = true, .has_selected_row = true,
+          .row_selected = true, .can_decrease = true, .can_increase = true,
+          .can_commit = true, .has_selection = true, .help_open = true },
+        { .has_target = true, .has_rows = true, .has_selected_row = true,
+          .row_selected = true, .can_decrease = true, .can_increase = true,
+          .can_commit = true, .has_selection = true, .text_input_focused = true },
+        { .has_target = true, .has_rows = true, .has_selected_row = true,
+          .row_selected = true, .can_decrease = true, .can_increase = true,
+          .can_commit = true, .has_selection = true, .any_item_focused = true },
+    };
+    for( const ui2::trade::keybar_context &context : contexts ) {
+        const std::vector<ui2::trade::key_entry> bar =
+            ui2::trade::keybar_entries( context );
+        for( const ui2::trade::key_entry &entry : catalog ) {
+            const bool listed = std::ranges::any_of( bar,
+            [&entry]( const ui2::trade::key_entry & shown ) {
+                return shown.id == entry.id;
+            } );
+            // The bar, the gate and the dispatch agree for every catalog row in
+            // every context: no second key list can drift from the dispatch.
+            CHECK( listed == ui2::trade::key_handles( entry.id, context ) );
+            CHECK( listed == ( ui2::trade::key_dispatch_effect( entry.id, context ) !=
+                               ui2::trade::key_effect::none ) );
+        }
+        // The all-bindings row is table-only in every context.
+        CHECK( std::ranges::find( bar, ui2::trade::key_id::all_bindings,
+                                  &ui2::trade::key_entry::id ) == bar.end() );
+    }
+
+    // Closed panel: no key is dispatched.
+    ui2::trade::reset_session();
+    CHECK_FALSE( ui2::trade::handle_key( SDLK_F1, false, false ) );
+    // Open panel: F1 is advertised and dispatched; Esc without the table open
+    // is left to the shell.
+    ui2::trade::set_open( true );
+    CHECK( ui2::trade::handle_key( SDLK_F1, false, false ) );
+    CHECK_FALSE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+    ui2::trade::set_open( false );
+
+    // The footer goes through the shared request; abandoning it clears the
+    // pending state without leaving a stale reopen request behind.
+    ui2::trade::reset_session();
+    ui2::trade::activate_key_table_all_bindings();
+    CHECK( ui2::trade::all_bindings_pending() );
+    ui2::all_bindings::abandon_request();
+    CHECK_FALSE( ui2::trade::all_bindings_pending() );
+    ui2::trade::reset_session();
+}
+
+TEST_CASE( "trade F1 reaches the panel while the filter owns text input",
+           "[ui][trade]" )
+{
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_all_state();
+    ui2::reset_session();
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    auto fresh = item::spawn( "paper" );
+    fresh->set_owner( talker_npc );
+    talker_npc.i_add( std::move( fresh ) );
+    REQUIRE_FALSE( ui2::trade::build_preview( talker_npc ).theirs.empty() );
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::trade::handle_key( SDLK_SPACE, false, false ) );
+    const int quantity_before = ui2::trade::selected_quantity();
+    REQUIRE( quantity_before > 0 );
+    frame();
+    frame();
+
+    // Tab to the filter box. This is the real WantTextInput state the event
+    // layer sees, not a hand-set flag.
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    const auto press_key = [&]( ImGuiKey key ) {
+        io.AddKeyEvent( key, true );
+        frame();
+        io.AddKeyEvent( key, false );
+        frame();
+    };
+    for( int step = 0; step < 32 && !io.WantTextInput; ++step ) {
+        press_key( ImGuiKey_Tab );
+    }
+    REQUIRE( io.WantTextInput );
+    const ui2::trade::keybar_context typing = ui2::trade::keybar_context_now();
+    CHECK( typing.text_input_focused );
+    CHECK( ui2::trade::keybar_shown_text().find( "F1 键位表" ) != std::string::npos );
+    CHECK( ui2::trade::keybar_shown_text().find( "Space 勾选" ) == std::string::npos );
+
+    // A letter belongs to the text field, not to the panel's row/action keys.
+    CHECK_FALSE( ui2::trade::handle_key( SDLK_R, false, false ) );
+    CHECK( ui2::trade::selected_quantity() == quantity_before );
+    // Closed-table Esc stays with the field/shell instead of closing the panel.
+    CHECK_FALSE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+
+    // The event layer now forwards F1 even with WantTextInput set; the
+    // panel's own gate dispatches it and opens the table.
+    REQUIRE( ui2::trade::handle_key( SDLK_F1, false, false ) );
+    frame();
+    frame();
+    CHECK( ui2::trade::keys_help_open() );
+    CHECK( ui2::trade::keybar_shown_text().find( "Esc 关闭键位表" ) !=
+           std::string::npos );
+    CHECK( ui2::trade::selected_quantity() == quantity_before );
+
+    ui2::trade::set_open( false );
+    ui2::shell::close_all();
+    ui2::reset_session();
+}
+
+TEST_CASE( "trade Enter and Space defer to focused widgets", "[ui][trade]" )
+{
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_all_state();
+    ui2::reset_session();
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    auto fresh = item::spawn( "paper" );
+    fresh->set_owner( talker_npc );
+    talker_npc.i_add( std::move( fresh ) );
+    REQUIRE_FALSE( ui2::trade::build_preview( talker_npc ).theirs.empty() );
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::trade::handle_key( SDLK_SPACE, false, false ) );
+    const int quantity_before = ui2::trade::selected_quantity();
+    REQUIRE( quantity_before > 0 );
+    frame();
+    frame();
+    const ui2::trade::keybar_context ready = ui2::trade::keybar_context_now();
+    REQUIRE( ready.can_commit );
+    REQUIRE_FALSE( ready.any_item_focused );
+
+    // Tab focus onto any real widget (button, selectable, checkbox, tab).
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    const auto press_key = [&]( ImGuiKey key ) {
+        io.AddKeyEvent( key, true );
+        frame();
+        io.AddKeyEvent( key, false );
+        frame();
+    };
+    for( int step = 0; step < 64 &&
+         !( ImGui::IsAnyItemFocused() && !io.WantTextInput ); ++step ) {
+        press_key( ImGuiKey_Tab );
+    }
+    REQUIRE( ImGui::IsAnyItemFocused() );
+    REQUIRE_FALSE( io.WantTextInput );
+
+    const ui2::trade::keybar_context focused = ui2::trade::keybar_context_now();
+    CHECK( focused.any_item_focused );
+    CHECK_FALSE( ui2::trade::key_handles( ui2::trade::key_id::confirm_trade, focused ) );
+    CHECK_FALSE( ui2::trade::key_handles( ui2::trade::key_id::item_toggle, focused ) );
+    CHECK( ui2::trade::keybar_shown_text().find( "Enter 确认" ) == std::string::npos );
+    CHECK( ui2::trade::keybar_shown_text().find( "Space 勾选" ) == std::string::npos );
+
+    // The keys are left to ImGui so the focused widget activates once, and the
+    // panel's selected quantity is not toggled a second time.
+    CHECK_FALSE( ui2::trade::handle_key( SDLK_RETURN, false, false ) );
+    CHECK_FALSE( ui2::trade::handle_key( SDLK_SPACE, false, false ) );
+    CHECK( ui2::trade::selected_quantity() == quantity_before );
+
+    ui2::trade::set_open( false );
+    ui2::shell::close_all();
+    ui2::reset_session();
 }
 #endif
