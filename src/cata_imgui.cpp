@@ -858,9 +858,10 @@ auto process_event( const SDL_Event &event ) -> bool
             }
             // The trade panel is a shell panel too: its F1 table and row/trade
             // keys are consumed here so a tap released between two frames still
-            // counts. Escape only reaches it while the table is open; otherwise
-            // the shell below closes the panel.
-            if( g_open && ui2::trade::is_open() && !io.WantTextInput &&
+            // counts. It owns the text-input gate itself: while the filter box
+            // is focused it still dispatches F1/Esc, and lets every other key
+            // reach the text field and the shell below.
+            if( g_open && ui2::trade::is_open() &&
                 ui2::trade::handle_key( static_cast<int>( event.key.key ),
                                         ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
                                         ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {

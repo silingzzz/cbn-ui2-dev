@@ -109,6 +109,9 @@ struct keybar_context {
     /// A focused text field owns the keyboard (the filter box); row keys are
     /// hidden then, just like the item panel hides its use key.
     bool text_input_focused = false;
+    /// Any ImGui widget owns Enter/Space (Tab-focused button or checkbox); the
+    /// panel hides its activation keys then so the widget activates only once.
+    bool any_item_focused = false;
     bool help_open = false;
 };
 

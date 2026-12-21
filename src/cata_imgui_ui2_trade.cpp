@@ -60,6 +60,23 @@ bool g_tab_switch_requested = false;
 // closing the table must not move it.
 float g_list_scroll_y = 0.0f;
 
+// One source for the trade status lines shared by the buttons and the keyboard
+// dispatch; each call resolves the current translation at use time.
+auto status_trade_committed() -> const char * // *NOPAD*
+{
+    return _( "交易已成交并实时刷新清单。" );
+}
+
+auto status_trade_refused() -> const char * // *NOPAD*
+{
+    return _( "当前条件未满足，无法成交。" );
+}
+
+auto status_selection_reset() -> const char * // *NOPAD*
+{
+    return _( "已清空当前选择。" );
+}
+
 bool contains_ci( const std::string &haystack, const std::string &needle )
 {
     if( needle.empty() ) {
@@ -567,7 +584,7 @@ auto key_handles( key_id id, const keybar_context &context ) -> bool
         case key_id::open_legacy:
             return context.has_target;
         case key_id::confirm_trade:
-            return context.has_target && context.can_commit;
+            return context.has_target && context.can_commit && !context.any_item_focused;
         case key_id::reset_selection:
             return context.has_target && context.has_selection;
         default:
@@ -580,7 +597,8 @@ auto key_handles( key_id id, const keybar_context &context ) -> bool
     }
     switch( id ) {
         case key_id::item_toggle:
-            return true;
+            // A focused checkbox/button activates with Space itself.
+            return !context.any_item_focused;
         case key_id::qty_minus:
             return context.can_decrease;
         case key_id::qty_plus:
@@ -657,6 +675,8 @@ auto keybar_context_now() -> keybar_context
     context.help_open = g_help_shown;
     context.text_input_focused = ImGui::GetCurrentContext() != nullptr &&
                                  ImGui::GetIO().WantTextInput;
+    context.any_item_focused = ImGui::GetCurrentContext() != nullptr &&
+                               ImGui::IsAnyItemFocused();
     if( !context.has_target || !g_state_valid || g_cached_npc != g_selected ) {
         return context;
     }
@@ -734,6 +754,11 @@ auto handle_key( int sdl_key, bool /*shift*/, bool /*num_lock*/ ) -> bool
         // bar row.
         id = key_id::confirm_trade;
     }
+    if( !id.has_value() && sdl_key == SDLK_KP_MINUS ) {
+        // Keypad minus is the same "decrease quantity" key as the catalog's
+        // "-" entry, without a second bar row.
+        id = key_id::qty_minus;
+    }
     if( !id.has_value() && ( sdl_key == SDLK_KP_PLUS || sdl_key == SDLK_PLUS ) ) {
         // The shifted/plus keypad alias is the same "increase quantity" key as
         // the catalog's "=" entry, without a second bar row.
@@ -746,11 +771,17 @@ auto handle_key( int sdl_key, bool /*shift*/, bool /*num_lock*/ ) -> bool
     const key_effect effect = key_dispatch_effect( *id, context );
     switch( effect ) {
         case key_effect::none:
-            // Esc belongs to the shell while the table is closed, and Enter
-            // belongs to a focused widget. Let those keys through; any other
-            // recognized panel key stays with the panel (the bar hides it, so
-            // nothing runs).
-            return *id != key_id::dismiss && *id != key_id::confirm_trade;
+            // A focused text field owns every key this panel does not handle:
+            // let typed characters, arrows and closed-table Esc pass to it.
+            if( context.text_input_focused ) {
+                return false;
+            }
+            // Esc belongs to the shell while the table is closed, and
+            // Enter/Space belong to a focused ImGui widget. Let those keys
+            // through; any other recognized panel key stays with the panel
+            // (the bar hides it, so nothing runs).
+            return *id != key_id::dismiss && *id != key_id::confirm_trade &&
+                   *id != key_id::item_toggle;
         case key_effect::changed:
             switch( *id ) {
                 case key_id::nav_up:
@@ -777,16 +808,16 @@ auto handle_key( int sdl_key, bool /*shift*/, bool /*num_lock*/ ) -> bool
                     if( g_selected != nullptr ) {
                         if( commit_trade( g_state, *g_selected ) ) {
                             refresh_cached_state( *g_selected );
-                            g_status_msg = _( "交易已成交并实时刷新清单。" );
+                            g_status_msg = status_trade_committed();
                         } else {
-                            g_status_msg = _( "当前条件未满足，无法成交。" );
+                            g_status_msg = status_trade_refused();
                         }
                     }
                     break;
                 case key_id::reset_selection:
                     if( g_selected != nullptr ) {
                         refresh_cached_state( *g_selected );
-                        g_status_msg = _( "已清空当前选择。" );
+                        g_status_msg = status_selection_reset();
                     }
                     break;
                 default:
@@ -939,16 +970,16 @@ void draw()
         if( ImGui::Button( "确认交易" ) ) {
             if( commit_trade( g_state, target ) ) {
                 refresh_cached_state( target );
-                g_status_msg = "交易已成交并实时刷新清单。";
+                g_status_msg = status_trade_committed();
             } else {
-                g_status_msg = "当前条件未满足，无法成交。";
+                g_status_msg = status_trade_refused();
             }
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
         if( ImGui::Button( "重置选择" ) ) {
             refresh_cached_state( target );
-            g_status_msg = "已清空当前选择。";
+            g_status_msg = status_selection_reset();
         }
         ImGui::SameLine();
         if( ImGui::Button( "打开完整交易界面…" ) ) {
