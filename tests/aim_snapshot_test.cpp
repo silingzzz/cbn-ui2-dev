@@ -7047,6 +7047,524 @@ TEST_CASE( "both F1 tables end with the same all bindings row", "[aim][pickup][u
     ui2::pickup_panel::reset_session();
 }
 
+TEST_CASE( "aim notice history keeps merged repeated refusals raw", "[aim][ui]" )
+{
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "bottle_plastic", "notice_bottle" ) != nullptr );
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int idx = aim_row_index_of( snap, "bottle_plastic" );
+    REQUIRE( idx >= 0 );
+    ui2::aim::select_row( snap, idx );
+
+    // B1: five identical row refusals fold into one footer line with an omitted
+    // count, while the history keeps each original text as its own entry.
+    for( int press = 0; press < 5; ++press ) {
+        CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    }
+    CHECK( ui2::aim::status_text() == "不可食用或现在不能吃（另有 4 条已省略）" );
+    const std::vector<std::string> history = ui2::aim::notice_history_entries();
+    REQUIRE( history.size() == 5 );
+    for( const std::string &line : history ) {
+        CHECK( line == "不可食用或现在不能吃" );
+    }
+    CHECK_FALSE( ui2::aim::notice_history_truncated() );
+
+    // B2: a single refusal carries no suffix; a different refusal resets the
+    // run, and repeating the first text again starts counting from one.
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    ui2::aim::select_row( snap, idx );
+    CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    CHECK( ui2::aim::status_text() == "不可食用或现在不能吃" );
+    CHECK( ui2::aim::status_text().find( "另有" ) == std::string::npos );
+    CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::takeoff ) );
+    CHECK( ui2::aim::status_text() == "未穿戴" );
+    CHECK( ui2::aim::status_text().find( "另有" ) == std::string::npos );
+    CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    CHECK( ui2::aim::status_text() == "不可食用或现在不能吃" );
+    CHECK_FALSE( ui2::aim::apply_row_hotkey( ui2::aim::row_hotkey::eat ) );
+    CHECK( ui2::aim::status_text() == "不可食用或现在不能吃（另有 1 条已省略）" );
+    const std::vector<std::string> after_reset = ui2::aim::notice_history_entries();
+    REQUIRE( after_reset.size() == 4 );
+    CHECK( after_reset[0] == "不可食用或现在不能吃" );
+    CHECK( after_reset[1] == "不可食用或现在不能吃" );
+    CHECK( after_reset[2] == "未穿戴" );
+    CHECK( after_reset[3] == "不可食用或现在不能吃" );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim notice history keeps overflow dropped notices", "[aim][ui]" )
+{
+    // B3: while a held line owns the footer, five notices queue behind it. The
+    // 4-slot FIFO drops notice-1 and counts it, yet the history must still show
+    // every emitted raw text, including the dropped one.
+    clear_avatar();
+    ui2::aim::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ui2::aim::set_open( true );
+    ui2::aim::hold_status_for_test( "held", { "notice-1", "notice-2", "notice-3",
+                                              "notice-4", "notice-5" } );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    const int hold_frames = ui2::aim::status_hold_frames_for_test();
+    for( int i = 0; i < hold_frames * 8; ++i ) {
+        frame();
+    }
+    CHECK( ui2::aim::status_text() == "notice-5（另有 1 条已省略）" );
+
+    const std::vector<std::string> history = ui2::aim::notice_history_entries();
+    // The held success line plus the five notices emitted behind it.
+    REQUIRE( history.size() == 6 );
+    CHECK( history[0] == "notice-5" );
+    CHECK( history[1] == "notice-4" );
+    CHECK( history[2] == "notice-3" );
+    CHECK( history[3] == "notice-2" );
+    CHECK( history[4] == "notice-1" );
+    CHECK( history[5] == "held" );
+
+    ui2::aim::activate_key_table_notice_history();
+    frame();
+    frame();
+    REQUIRE( ui2::aim::notice_history_open() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim F1 table notice history entry sits before all bindings and activates",
+           "[aim][ui]" )
+{
+    // B4: catalog order, drawn order and every activation path (Enter, Space,
+    // mouse) must agree on the one row immediately before all-bindings.
+    const ui2::aim::aim_key_entry notice = ui2::aim::aim_key_table_notice_history();
+    const ui2::aim::aim_key_entry all = ui2::aim::aim_key_table_all_bindings();
+    CHECK( notice.id == ui2::aim::aim_key_id::notice_history );
+    CHECK( notice.action == "通知历史…" );
+    CHECK( all.id == ui2::aim::aim_key_id::all_bindings );
+    CHECK( all.action == "全部键位…" );
+    const std::vector<ui2::aim::aim_key_entry> catalog = ui2::aim::aim_key_catalog();
+    REQUIRE( catalog.size() >= 2 );
+    CHECK( catalog[catalog.size() - 1].id == ui2::aim::aim_key_id::all_bindings );
+    CHECK( catalog[catalog.size() - 2].id == ui2::aim::aim_key_id::notice_history );
+    CHECK_FALSE( ui2::aim::aim_key_handles( ui2::aim::aim_key_id::notice_history, {} ) );
+    CHECK( ui2::aim::aim_keybar_text( {} ).find( "通知历史" ) == std::string::npos );
+
+    ui2::shell::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "flashlight", "history_entry" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int row = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( row >= 0 );
+    ui2::aim::select_row( snap, row );
+    frame();
+
+    io.AddKeyEvent( ImGuiKey_F1, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_F1, false );
+    frame();
+    REQUIRE( ui2::aim::aim_keys_help_open() );
+
+    ImGuiWindow *table = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( std::string( window->Name ).find( "键位表" ) != std::string::npos ) {
+            table = window;
+            break;
+        }
+    }
+    REQUIRE( table != nullptr );
+    const ui2::aim::aim_key_table_geometry geometry = ui2::aim::key_table_geometry();
+    REQUIRE( geometry.valid );
+    CHECK( geometry.notice_history.y1 <= geometry.footer.y0 );
+    CHECK( geometry.notice_history.x0 >= geometry.window.x0 );
+    CHECK( geometry.notice_history.x1 <= geometry.window.x1 );
+    CHECK( geometry.notice_history.y0 >= geometry.window.y0 );
+    CHECK( geometry.notice_history.y1 <= geometry.window.y1 );
+
+    const std::string notice_label = std::string( notice.action ) + "##aimhelp_notice_history";
+    const ImGuiID notice_id = table->GetID( notice_label.c_str() );
+    REQUIRE( notice_id != 0 );
+    const auto tab_to_notice = [&io, &frame, notice_id]() {
+        for( int step = 0; step < 32; ++step ) {
+            if( ImGui::GetCurrentContext()->NavId == notice_id ) {
+                return true;
+            }
+            io.AddKeyEvent( ImGuiKey_Tab, true );
+            frame();
+            io.AddKeyEvent( ImGuiKey_Tab, false );
+            frame();
+        }
+        return ImGui::GetCurrentContext()->NavId == notice_id;
+    };
+    REQUIRE( tab_to_notice() );
+    CHECK( ImGui::GetCurrentContext()->NavCursorVisible );
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    frame();
+    frame();
+    CHECK( ui2::aim::notice_history_open() );
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+    CHECK( ui2::aim::is_open() );
+
+    // Escape closes only the history overlay and returns to the same panel.
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+    frame();
+    CHECK_FALSE( ui2::aim::notice_history_open() );
+    CHECK( ui2::aim::is_open() );
+
+    // Space on the Tab-focused row opens the same overlay.
+    io.AddKeyEvent( ImGuiKey_F1, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_F1, false );
+    frame();
+    REQUIRE( ui2::aim::aim_keys_help_open() );
+    REQUIRE( tab_to_notice() );
+    io.AddKeyEvent( ImGuiKey_Space, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Space, false );
+    frame();
+    frame();
+    CHECK( ui2::aim::notice_history_open() );
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+    frame();
+    CHECK_FALSE( ui2::aim::notice_history_open() );
+
+    // A real mouse click on the drawn row opens it too.
+    io.AddKeyEvent( ImGuiKey_F1, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_F1, false );
+    frame();
+    REQUIRE( ui2::aim::aim_keys_help_open() );
+    const ui2::aim::aim_key_table_geometry mouse_geometry = ui2::aim::key_table_geometry();
+    REQUIRE_FALSE( aim_rect_is_empty( mouse_geometry.notice_history ) );
+    const float click_x = ( mouse_geometry.notice_history.x0 + mouse_geometry.notice_history.x1 ) *
+                          0.5f;
+    const float click_y = ( mouse_geometry.notice_history.y0 + mouse_geometry.notice_history.y1 ) *
+                          0.5f;
+    io.AddMousePosEvent( click_x, click_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    frame();
+    CHECK( ui2::aim::notice_history_open() );
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+    ui2::shell::reset_session();
+}
+
+TEST_CASE( "aim notice history leaves global bindings at the baseline", "[aim][ui]" )
+{
+    // B5: expected keys are copied once from baseline commit ae2e3098f0
+    // (data/raw/keybindings/keybindings.json), never read back from the table
+    // under test as its own expected value. One entry per sampled key.
+    struct baseline_binding {
+        const char *action;
+        const char *key;
+    };
+    const baseline_binding baseline[] = {
+        { "HELP_KEYBINDINGS", "?" },
+        { "pause", "." },
+        { "open", "o" },
+        { "close", "c" },
+        { "smash", "s" },
+        { "examine", "e" },
+        { "pickup", "g" },
+        { "pickup_all", "," },
+        { "grab", "G" },
+        { "loot", "O" },
+        { "butcher", "B" },
+        { "inventory", "i" },
+        { "compare", "I" },
+        { "apply", "a" },
+        { "wear", "W" },
+        { "take_off", "T" },
+        { "eat", "E" },
+        { "fire", "f" },
+        { "drop", "d" },
+        { "map", "m" },
+        { "messages", "P" },
+        { "craft", "&" },
+        { "wait", "|" },
+        { "imgui_aim", "" },
+    };
+    const input_context default_mode( "DEFAULTMODE" );
+    for( const baseline_binding &entry : baseline ) {
+        INFO( "action " << entry.action );
+        CHECK( default_mode.key_bound_to( entry.action, 0, false ) == entry.key );
+    }
+    CHECK( inp_mngr.get_first_char_for_action( "imgui_aim", "DEFAULTMODE" ) == 0 );
+
+    // Opening notification history adds no global binding either.
+    const std::string help_before = default_mode.get_desc( "HELP_KEYBINDINGS", 1 );
+    ui2::aim::activate_key_table_notice_history();
+    CHECK( default_mode.get_desc( "HELP_KEYBINDINGS", 1 ) == help_before );
+    CHECK( inp_mngr.get_first_char_for_action( "imgui_aim", "DEFAULTMODE" ) == 0 );
+    CHECK( action_ident( ACTION_KEYBINDINGS ) == "HELP_KEYBINDINGS" );
+    ui2::aim::reset_session();
+}
+
+TEST_CASE( "aim notice history escape unwinds and closing the panel clears it",
+           "[aim][ui]" )
+{
+    // B6 and B9: one Escape unwinds history -> panel; selection, checks and
+    // scroll survive. Closing the panel to the map ends the session, so the
+    // reopened panel starts with "暂无通知".
+    ui2::shell::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    const char *types[] = { "lighter", "flashlight", "rag", "2x4", "hammer", "pockknife",
+                            "wristwatch", "bottle_plastic", "water_clean", "bread",
+                            "bologna", "glock_17", "hand_crank_charger", "backpack_hiking" };
+    for( const char *type : types ) {
+        REQUIRE( add_tagged_item( you, type, "history_session" ) != nullptr );
+    }
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    REQUIRE( snap.rows.size() >= 10 );
+    ui2::aim::select_row( snap, 2 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, 4 ) );
+    REQUIRE( ui2::aim::handle_key( SDLK_PAGEDOWN, false ) );
+    frame();
+    frame();
+    const float scroll_before = ui2::aim::aim_list_scroll_y();
+    const std::string selected_before = ui2::aim::selected_key();
+    const int checked_before = ui2::aim::checked_count();
+    REQUIRE( checked_before == 1 );
+    REQUIRE_FALSE( selected_before.empty() );
+    REQUIRE( scroll_before > 0.0f );
+
+    // A real notification exists before the overlay opens.
+    ui2::aim::post_status_notice_for_test( "history-entry" );
+    io.AddKeyEvent( ImGuiKey_F1, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_F1, false );
+    frame();
+    REQUIRE( ui2::aim::aim_keys_help_open() );
+    ui2::aim::activate_key_table_notice_history();
+    frame();
+    frame();
+    REQUIRE( ui2::aim::notice_history_open() );
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+    CHECK( ui2::aim::is_open() );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::checked_count() == checked_before );
+    CHECK( ui2::aim::aim_list_scroll_y() == scroll_before );
+
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+    frame();
+    CHECK_FALSE( ui2::aim::notice_history_open() );
+    CHECK_FALSE( ui2::aim::aim_keys_help_open() );
+    CHECK( ui2::aim::is_open() );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::checked_count() == checked_before );
+    CHECK( ui2::aim::aim_list_scroll_y() == scroll_before );
+
+    // B9: Escape from the panel returns to the map and clears the session log.
+    REQUIRE( ui2::shell::handle_escape( false ) );
+    CHECK_FALSE( ui2::aim::is_open() );
+    CHECK( ui2::aim::notice_history_entries().empty() );
+    CHECK_FALSE( ui2::aim::notice_history_truncated() );
+
+    // Reopen the item panel: the history overlay must be empty.
+    ui2::aim::set_open( true );
+    frame();
+    frame();
+    ui2::aim::activate_key_table_notice_history();
+    frame();
+    frame();
+    REQUIRE( ui2::aim::notice_history_open() );
+    CHECK( ui2::aim::notice_history_entries().empty() );
+    CHECK( ui2::aim::notice_history_shown_empty_text() == "暂无通知" );
+    CHECK( ui2::aim::notice_history_shown_note().empty() );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+    ui2::shell::reset_session();
+}
+
+TEST_CASE( "aim notice history overlay silences row hotkeys", "[aim][ui]" )
+{
+    // B7: with the history overlay up, the letters that act on the focused row
+    // (E eat, D drop, C container) and Enter use must not run any row action.
+    ui2::shell::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    REQUIRE( add_tagged_item( you, "bread", "history_eat" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "backpack", "history_container" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int bread_row = aim_row_index_of( snap, "bread" );
+    REQUIRE( bread_row >= 0 );
+    ui2::aim::select_row( snap, bread_row );
+
+    ImGuiWindow *list = aim_test_list_window();
+    REQUIRE( list != nullptr );
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", bread_row );
+    const ImGuiID row_id = ImHashStr( row_label, 0, list->ID );
+    REQUIRE( row_id != 0 );
+    ImGui::SetFocusID( row_id, list );
+    ImGui::SetNavCursorVisible( true );
+    frame();
+    REQUIRE( aim_test_nav_id() == row_id );
+
+    ui2::aim::post_status_notice_for_test( "history-entry" );
+    ui2::aim::activate_key_table_notice_history();
+    frame();
+    frame();
+    REQUIRE( ui2::aim::notice_history_open() );
+    const std::string status_before = ui2::aim::status_text();
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+
+    for( const ImGuiKey key : { ImGuiKey_E, ImGuiKey_D, ImGuiKey_C, ImGuiKey_Enter } ) {
+        io.AddKeyEvent( key, true );
+        frame();
+        io.AddKeyEvent( key, false );
+        frame();
+        CHECK_FALSE( ui2::aim::has_deferred_action() );
+        CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+        CHECK( ui2::aim::status_text() == status_before );
+        CHECK( count_avatar_items( you, "bread" ) == 1 );
+        CHECK( ui2::aim::notice_history_open() );
+    }
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+    ui2::shell::reset_session();
+}
+
+TEST_CASE( "aim notice history caps at 50 and shows its top note", "[aim][ui]" )
+{
+    // B8: empty state first, then 60 emitted notifications: only the newest 50
+    // remain, newest first, and the overlay notes that older ones were dropped.
+    ui2::shell::reset_session();
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    clear_avatar();
+    ui2::aim::reset_session();
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    ui2::aim::activate_key_table_notice_history();
+    frame();
+    frame();
+    REQUIRE( ui2::aim::notice_history_open() );
+    CHECK( ui2::aim::notice_history_entries().empty() );
+    CHECK( ui2::aim::notice_history_shown_empty_text() == "暂无通知" );
+    CHECK( ui2::aim::notice_history_shown_note().empty() );
+    CHECK_FALSE( ui2::aim::notice_history_truncated() );
+
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+    frame();
+    REQUIRE_FALSE( ui2::aim::notice_history_open() );
+
+    const std::string long_notice =
+        "超长通知原文完整保留不截断并自动换行：" + std::string( 240, 'x' );
+    for( int i = 1; i <= 60; ++i ) {
+        ui2::aim::post_status_notice_for_test(
+            i == 60 ? long_notice : "notice-" + std::to_string( i ) );
+    }
+    const std::vector<std::string> entries = ui2::aim::notice_history_entries();
+    REQUIRE( entries.size() == 50 );
+    CHECK( entries.front() == long_notice );
+    CHECK( entries[1] == "notice-59" );
+    CHECK( entries.back() == "notice-11" );
+    CHECK( std::ranges::find( entries, "notice-10" ) == entries.end() );
+    CHECK( std::ranges::find( entries, "notice-1" ) == entries.end() );
+    CHECK( ui2::aim::notice_history_truncated() );
+
+    ui2::aim::activate_key_table_notice_history();
+    frame();
+    frame();
+    REQUIRE( ui2::aim::notice_history_open() );
+    CHECK( ui2::aim::notice_history_shown_note() == "仅保留最近 50 条" );
+    CHECK( ui2::aim::notice_history_shown_empty_text().empty() );
+    const aim_rect window = ui2::aim::notice_history_window();
+    CHECK_FALSE( aim_rect_is_empty( window ) );
+    const ImVec2 display = io.DisplaySize;
+    CHECK( window.x0 >= 0.0f );
+    CHECK( window.y0 >= 0.0f );
+    CHECK( window.x1 <= display.x );
+    CHECK( window.y1 <= display.y );
+
+    ui2::aim::set_open( false );
+    ui2::aim::reset_session();
+    ui2::shell::reset_session();
+}
+
 TEST_CASE( "ui2 option defaults keep the current look", "[aim][ui]" )
 {
     // Both settings ship with the values that reproduce today's behavior:

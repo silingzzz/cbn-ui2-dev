@@ -93,6 +93,25 @@ std::string g_status = "选中行后用行内按钮；回车=使用；Esc=返回
 // outlive one action, so notices that may wait behind one held line are a FIFO;
 // the oldest past this limit is dropped and counted.
 constexpr std::size_t status_notice_limit = 4;
+constexpr std::size_t notice_history_limit = 50;
+struct aim_notice_history {
+    /// Raw notification texts in arrival order; the back is the newest.
+    std::deque<std::string> entries;
+    /// True once an older entry was dropped to stay under the cap, so the
+    /// overlay can explain that only the newest 50 remain.
+    bool truncated = false;
+};
+aim_notice_history g_notice_history;
+/// Notification history overlay state, separate from the F1 key table: the
+/// table closes before the history opens and Escape unwinds history -> panel.
+bool g_notice_history_requested = false;
+bool g_notice_history_shown = false;
+std::string g_notice_history_note_shown;
+std::string g_notice_history_empty_shown;
+aim_rect g_notice_history_window;
+/// Write one notification line and record its raw text (defined with the other
+/// status helpers below; request_drop reports its refusals through it).
+void set_status_notice( std::string msg );
 struct aim_status_hold {
     std::string text;
     int frames = 0;
@@ -523,13 +542,13 @@ auto request_drop( const aim_row &row, item &it, const char *source ) -> bool
     if( row.source == aim_row_source::worn ) {
         const auto check = get_avatar().can_takeoff( it );
         if( !check.success() ) {
-            g_status = check.c_str();
+            set_status_notice( check.c_str() );
             return false;
         }
     } else if( row.source == aim_row_source::wielded ) {
         const auto check = get_avatar().can_unwield( it );
         if( !check.success() ) {
-            g_status = check.c_str();
+            set_status_notice( check.c_str() );
             return false;
         }
     }
@@ -557,6 +576,43 @@ void restore_selection_status()
     g_status = g_selected >= 0 ? "已选中" : "";
 }
 
+/// Remember one raw notification for the session history. Called at the point a
+/// notice is emitted, before any display-only folding/omission suffix and before
+/// the hold queue can drop it, so merged repeats and overflow-dropped notices
+/// keep their original text. The oldest entry is discarded past 50.
+void remember_notice( const std::string &msg )
+{
+    if( msg.empty() ) {
+        return;
+    }
+    if( g_notice_history.entries.size() >= notice_history_limit ) {
+        g_notice_history.entries.pop_front();
+        g_notice_history.truncated = true;
+    }
+    g_notice_history.entries.push_back( msg );
+}
+
+/// End the notification history of one panel session: closing the panel to the
+/// map clears the log and makes sure a stale overlay cannot reappear on reopen.
+void clear_notice_history_session()
+{
+    g_notice_history.entries.clear();
+    g_notice_history.truncated = false;
+    g_notice_history_requested = false;
+    g_notice_history_shown = false;
+    g_notice_history_note_shown.clear();
+    g_notice_history_empty_shown.clear();
+    g_notice_history_window = {};
+}
+
+/// Write one player-facing notification line and record its raw text. Prompts
+/// and selection hints write g_status directly so they do not clutter history.
+void set_status_notice( std::string msg )
+{
+    g_status = msg;
+    remember_notice( msg );
+}
+
 /// Publish a footer notice that may repeat. Consecutive identical notices fold
 /// into the same line and spell out how many copies were omitted, e.g.
 /// `不可食用或现在不能吃（另有 4 条已省略）`; a single notice carries no suffix.
@@ -572,6 +628,9 @@ void publish_repeated_status( const std::string &msg )
         g_status.clear();
         return;
     }
+    // Every press is one original notification in history, even when this line
+    // folds it into the omitted-count suffix.
+    remember_notice( msg );
     if( msg == g_status_repeat_base && g_status == g_status_repeat_line ) {
         ++g_status_repeat_extra;
     } else {
@@ -605,6 +664,9 @@ void hold_status( const std::string &text )
 /// cannot resurface over newer text.
 void post_status_notice( std::string msg )
 {
+    // Record before the hold queue can drop an old notice: the history must
+    // still carry the raw text of every notice that was ever emitted.
+    remember_notice( msg );
     if( g_status_hold.frames <= 0 || g_status != g_status_hold.text ) {
         g_status = std::move( msg );
         return;
@@ -676,14 +738,14 @@ void apply_anchor_result( aim_anchor_result anchored )
             return;
         case aim_anchor_status::ambiguous:
             clear_selection();
-            g_status = "同型物品指纹冲突：无法唯一确定选中行，已清除选择";
+            set_status_notice( "同型物品指纹冲突：无法唯一确定选中行，已清除选择" );
             return;
         case aim_anchor_status::gone:
         case aim_anchor_status::none:
             break;
     }
     clear_selection();
-    g_status = "物品已变化：选择已清除";
+    set_status_notice( "物品已变化：选择已清除" );
 }
 
 /// True when `target` is still one of the character's items. An action may
@@ -1072,7 +1134,7 @@ auto submit_checked_batch( const aim_batch_plan &plan,
     if( plan.empty() ) {
         std::string msg = "未提交：没有可移动的勾选行";
         append_skip_notes( msg, plan );
-        g_status = msg + "；勾选保留。";
+        set_status_notice( msg + "；勾选保留。" );
         return;
     }
     g_pending = {};
@@ -1084,7 +1146,7 @@ auto submit_checked_batch( const aim_batch_plan &plan,
                                      static_cast<int>( plan.requests.size() ), plan.total,
                                      target.label );
     append_skip_notes( msg, plan );
-    g_status = msg + "。";
+    set_status_notice( msg + "。" );
 }
 
 void queue_move( const aim_row &row, int amount, const aim_move_target &target )
@@ -1094,7 +1156,8 @@ void queue_move( const aim_row &row, int amount, const aim_move_target &target )
     g_pending.row = row;
     g_pending.amount = std::max( 1, std::min( amount, row.count ) );
     g_pending.target = target.offset;
-    g_status = "已提交：" + plain_name_by_row( row ) + " → " + target.label + "，游戏自动执行。";
+    set_status_notice( "已提交：" + plain_name_by_row( row ) + " → " + target.label +
+                       "，游戏自动执行。" );
 }
 
 void queue_item_action( pending_kind kind, const aim_row &row )
@@ -1146,7 +1209,7 @@ void queue_pickup( const aim_ground_request &request )
     g_pending.kind = pending_kind::pickup;
     g_pending.ground = current_ground_tile();
     g_pending.ground_request = request;
-    g_status = "已提交拾取，游戏自动执行。";
+    set_status_notice( "已提交拾取，游戏自动执行。" );
 }
 
 void start_activity_hold_if_needed()
@@ -1184,17 +1247,17 @@ void apply_pending_action()
             if( result == aim_move_result::started && you.activity ) {
                 g_move_pending = true;
                 g_activity_hold = true;
-                g_status = "移动已开始；活动自动推进，完成后面板恢复。";
+                set_status_notice( "移动已开始；活动自动推进，完成后面板恢复。" );
                 add_msg( m_info, "已开始移动：%s（%d 件）", plain_name_by_row( pending.row ),
                          pending.amount );
             } else if( result == aim_move_result::started ) {
                 cata_imgui::end_legacy_popup();
                 g_move_pending = true;
-                g_status = "移动已提交。";
+                set_status_notice( "移动已提交。" );
             } else {
                 cata_imgui::end_legacy_popup();
                 clear_selection();
-                g_status = "背包已变化：选择已清除，请重新选择";
+                set_status_notice( "背包已变化：选择已清除，请重新选择" );
             }
             // A started move only assigns an activity; the stack is untouched
             // for now, so there is no member change to report. The next frame
@@ -1208,13 +1271,13 @@ void apply_pending_action()
             if( result == aim_move_result::started && you.activity ) {
                 g_move_pending = true;
                 g_activity_hold = true;
-                g_status = "批量移动已开始；活动自动推进，完成后面板恢复。";
+                set_status_notice( "批量移动已开始；活动自动推进，完成后面板恢复。" );
                 add_msg( m_info, "已开始批量移动：%d 行 / %d 件",
                          static_cast<int>( pending.requests.size() ), pending.amount );
             } else if( result == aim_move_result::started ) {
                 cata_imgui::end_legacy_popup();
                 g_move_pending = true;
-                g_status = "批量移动已提交。";
+                set_status_notice( "批量移动已提交。" );
             } else {
                 cata_imgui::end_legacy_popup();
                 clear_selection();
@@ -1224,11 +1287,11 @@ void apply_pending_action()
                 // comes from the same identity pass the next frame runs, so it
                 // cannot promise a check that is already gone.
                 const int retained = retained_checked_rows( build_aim_snapshot( you ) );
-                g_status = string_format(
-                               "批量移动未能开始：%d 行 / 共 %d 件未移动（提交后背包已变化），"
-                               "%d 行勾选保留；请核对后重试",
-                               static_cast<int>( pending.requests.size() ), pending.amount,
-                               retained );
+                set_status_notice( string_format(
+                                       "批量移动未能开始：%d 行 / 共 %d 件未移动（提交后背包已变化），"
+                                       "%d 行勾选保留；请核对后重试",
+                                       static_cast<int>( pending.requests.size() ), pending.amount,
+                                       retained ) );
                 // Hold the failure line. The next drawn frame re-validates the
                 // checks and posts the "left the list" summary; without the hold
                 // that summary would replace the failure in the frame the player
@@ -1245,23 +1308,23 @@ void apply_pending_action()
             if( result == aim_pickup_result::started && you.activity ) {
                 g_pickup_pending = true;
                 g_activity_hold = true;
-                g_status = "拾取已开始；活动自动推进，完成后面板恢复。";
+                set_status_notice( "拾取已开始；活动自动推进，完成后面板恢复。" );
                 add_msg( m_info, "已开始拾取：%s（%d 件）",
                          pending.ground_request.type.str(), pending.ground_request.amount );
             } else if( result == aim_pickup_result::started ) {
                 cata_imgui::end_legacy_popup();
                 g_pickup_pending = true;
-                g_status = "拾取已提交。";
+                set_status_notice( "拾取已提交。" );
             } else {
                 cata_imgui::end_legacy_popup();
-                g_status = "地面物品已变化，拾取未提交";
+                set_status_notice( "地面物品已变化，拾取未提交" );
             }
             break;
         }
         default: {
             const aim_row_resolution resolution = resolve_aim_row( you, pending.row );
             if( resolution.status != aim_row_resolve_status::ok ) {
-                g_status = resolve_refusal( resolution );
+                set_status_notice( resolve_refusal( resolution ) );
                 // An ambiguous row still exists, so keep the selection and its
                 // action strip visible: the player can move one copy and retry.
                 // Only a stale row drops the selection.
@@ -1306,9 +1369,9 @@ void apply_pending_action()
                     }
                     start_activity_hold_if_needed();
                     if( !g_activity_hold ) {
-                        g_status = "已使用 " + plain_name_by_row( pending.row );
+                        set_status_notice( "已使用 " + plain_name_by_row( pending.row ) );
                     } else {
-                        g_status = "使用已开始；活动自动推进，完成后面板恢复。";
+                        set_status_notice( "使用已开始；活动自动推进，完成后面板恢复。" );
                     }
                     action_completed = true;
                     break;
@@ -1319,29 +1382,29 @@ void apply_pending_action()
                     }
                     start_activity_hold_if_needed();
                     if( !g_activity_hold ) {
-                        g_status = "已食用 " + plain_name_by_row( pending.row );
+                        set_status_notice( "已食用 " + plain_name_by_row( pending.row ) );
                     } else {
-                        g_status = "进食已开始；活动自动推进，完成后面板恢复。";
+                        set_status_notice( "进食已开始；活动自动推进，完成后面板恢复。" );
                     }
                     action_completed = true;
                     break;
                 case pending_kind::wear: {
                     const std::string name = plain_name( *it );
                     if( ui2::gear::wear_from_backpack( you, *it ) ) {
-                        g_status = "已穿上 " + name;
+                        set_status_notice( "已穿上 " + name );
                         action_completed = true;
                     } else {
-                        g_status = "不能穿 " + name + "（见消息）";
+                        set_status_notice( "不能穿 " + name + "（见消息）" );
                     }
                     break;
                 }
                 case pending_kind::takeoff: {
                     const std::string name = plain_name( *it );
                     if( ui2::gear::take_off_to_backpack( you, *it ) ) {
-                        g_status = "已脱下 " + name + "（放回背包）";
+                        set_status_notice( "已脱下 " + name + "（放回背包）" );
                         action_completed = true;
                     } else {
-                        g_status = "不能脱下 " + name + "（见消息）";
+                        set_status_notice( "不能脱下 " + name + "（见消息）" );
                     }
                     break;
                 }
@@ -1351,16 +1414,16 @@ void apply_pending_action()
                     if( you.activity ) {
                         cata_imgui::begin_legacy_popup();
                         g_activity_hold = true;
-                        g_status = "已丢下 " + plain_name_by_row( pending.row ) +
-                                   "；活动自动推进，完成后面板恢复。";
+                        set_status_notice( "已丢下 " + plain_name_by_row( pending.row ) +
+                                           "；活动自动推进，完成后面板恢复。" );
                     } else {
-                        g_status = "未能丢下 " + plain_name_by_row( pending.row ) + "（见消息）";
+                        set_status_notice( "未能丢下 " + plain_name_by_row( pending.row ) + "（见消息）" );
                     }
                     break;
                 case pending_kind::to_container: {
                     const std::string child_name = plain_name( *it );
                     if( !pending.container ) {
-                        g_status = "移入失败：没有记录目标容器，物品未移动。";
+                        set_status_notice( "移入失败：没有记录目标容器，物品未移动。" );
                         break;
                     }
                     // Re-resolve through the live target list instead of keeping
@@ -1368,21 +1431,21 @@ void apply_pending_action()
                     const std::optional<ui2::gear::container_target> target =
                         ui2::gear::find_container_target( you, *pending.container );
                     if( !target ) {
-                        g_status = "移入失败：目标容器已不存在或已被替换，物品未移动。";
+                        set_status_notice( "移入失败：目标容器已不存在或已被替换，物品未移动。" );
                         break;
                     }
                     const std::string rejection =
                         ui2::gear::container_rejection( *target->ptr, *it );
                     if( !rejection.empty() ) {
-                        g_status = "移入失败：" + rejection;
+                        set_status_notice( "移入失败：" + rejection );
                         break;
                     }
                     if( ui2::gear::move_item_to_container( you, *it, *target->ptr ) ) {
-                        g_status = "已把 " + child_name + " 移入 " +
-                                   plain_name( *target->ptr ) + "。";
+                        set_status_notice( "已把 " + child_name + " 移入 " +
+                                           plain_name( *target->ptr ) + "。" );
                         action_completed = true;
                     } else {
-                        g_status = "移入失败（见消息），物品未移动。";
+                        set_status_notice( "移入失败（见消息），物品未移动。" );
                     }
                     break;
                 }
@@ -1649,6 +1712,9 @@ void toggle()
         // A closed panel keeps no selection anchor: the stack it described may
         // be gone or replaced by the time the panel is opened again.
         clear_selection();
+        // Notification history belongs to one panel session: closing to the map
+        // clears it so reopening never shows old records.
+        clear_notice_history_session();
         // A press that never saw its release (panel closed mid-click) must not
         // survive into the next session and pair with an unrelated click.
         g_hit_press = aim_hit_press{};
@@ -1677,6 +1743,7 @@ void set_open( bool open )
         // Same lifetime rule as toggle(): a closed panel holds no selection or
         // anchor, so a reopened panel never re-validates against an old stack.
         clear_selection();
+        clear_notice_history_session();
         g_nav_request = {};
         g_container_cursor = -1;
         g_container_picker_visible = false;
@@ -1779,7 +1846,7 @@ auto queue_row_action( const aim_row &row, row_action action ) -> bool
 {
     const aim_row_resolution resolution = resolve_aim_row( get_avatar(), row );
     if( resolution.status != aim_row_resolve_status::ok ) {
-        g_status = resolve_refusal( resolution );
+        set_status_notice( resolve_refusal( resolution ) );
         return false;
     }
     pending_kind kind = pending_kind::none;
@@ -1808,7 +1875,7 @@ auto queue_container_action( const aim_row &row, const ui2::gear::container_key 
 {
     const aim_row_resolution resolution = resolve_aim_row( get_avatar(), row );
     if( resolution.status != aim_row_resolve_status::ok ) {
-        g_status = resolve_refusal( resolution );
+        set_status_notice( resolve_refusal( resolution ) );
         return false;
     }
     g_pending = {};
@@ -1892,7 +1959,7 @@ auto poll_activity_hold() -> bool
     // completion line, then let each queued notice follow it in order.
     auto held = std::move( g_status_hold );
     g_status_hold = {};
-    g_status = "活动已完成，面板已恢复。";
+    set_status_notice( "活动已完成，面板已恢复。" );
     if( !held.notices.empty() || held.dropped_notices > 0 ) {
         g_status_hold.text = g_status;
         g_status_hold.frames = status_hold_frames;
@@ -1929,6 +1996,7 @@ void reset_session()
     g_help_shown = false;
     g_help_close_requested = false;
     g_key_table_geometry = {};
+    clear_notice_history_session();
     g_last_handled_key = aim_key_id::dismiss;
     g_has_handled_key = false;
     g_keybar_shown.clear();
@@ -1996,7 +2064,7 @@ void revalidate_selection( const aim_snapshot &snap )
             }
         }
         clear_selection();
-        g_status = "物品已变化：选择已清除";
+        set_status_notice( "物品已变化：选择已清除" );
         return;
     }
 
@@ -2469,11 +2537,19 @@ auto aim_key_catalog() -> std::vector<aim_key_entry>
         .bar_action = _( "退出输入" ),
         .imgui_key = ImGuiKey_Escape,
     } );
-    // The table's last row is not a key. It has no imgui/sdl key and
-    // aim_key_handles() is false for it, so the bar and the dispatch ignore it;
-    // only the F1 table draws it, as a button that opens the legacy global
-    // keybindings screen. The text comes from the shared row, the same one the
-    // pickup panel's table draws.
+    // The F1 table's last two rows are not keys. They have no imgui/sdl key and
+    // aim_key_handles() is false for them, so the bar and the dispatch ignore
+    // them; only the table draws them as buttons. Order matters: the
+    // notification-history row sits immediately before the all-bindings row so
+    // all-bindings stays the last entry.
+    keys.push_back( aim_key_entry{
+        .id = aim_key_id::notice_history,
+        .group = aim_key_group::search_panel,
+        .action = _( "通知历史…" ),
+        .hint = _( "查看被省略或丢弃的通知原文" ),
+    } );
+    // The text comes from the shared row, the same one the pickup panel's table
+    // draws.
     keys.push_back( aim_key_entry{
         .id = aim_key_id::all_bindings,
         .group = aim_key_group::search_panel,
@@ -2507,7 +2583,8 @@ auto aim_key_handles( aim_key_id id, const aim_keybar_context &context ) -> bool
 {
     switch( id ) {
         case aim_key_id::all_bindings:
-            // Table-only row: no key dispatches it, so it never reaches the bar.
+        case aim_key_id::notice_history:
+            // Table-only rows: no key dispatches them, so they never reach the bar.
             return false;
         case aim_key_id::help_keys:
             // F1 opens the table, or closes it while the modal is up. Another
@@ -2610,9 +2687,10 @@ auto aim_keybar_context_now( const aim_snapshot &snap, bool focused_row,
                         ( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ),
         .checked = static_cast<int>( g_checked_anchors.size() ),
         .search_focused = has_context && ImGui::GetIO().WantTextInput,
-        // A modal prompt or the container picker owns the keys this frame, so
-        // the bar does not advertise row actions that cannot run behind it.
-        .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible,
+        // A modal prompt, the key table or the notification history owns the
+        // keys this frame, so the bar does not advertise row actions behind it.
+        .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible ||
+                      g_notice_history_shown,
         .help_open = g_help_shown,
         .container_picker_open = g_container_picker_visible,
         .window_focused = has_context &&
@@ -2673,6 +2751,56 @@ auto aim_key_table_all_bindings() -> aim_key_entry
     const auto found = std::ranges::find( catalog, aim_key_id::all_bindings,
                                           &aim_key_entry::id );
     return found == catalog.end() ? aim_key_entry{} : *found;
+}
+
+auto aim_key_table_notice_history() -> aim_key_entry
+{
+    const std::vector<aim_key_entry> catalog = aim_key_catalog();
+    const auto found = std::ranges::find( catalog, aim_key_id::notice_history,
+                                          &aim_key_entry::id );
+    return found == catalog.end() ? aim_key_entry{} : *found;
+}
+
+auto activate_key_table_notice_history() -> void
+{
+    // Close the table so the two modal layers cannot stack; the overlay draw
+    // opens the history popup once the table is gone.
+    g_notice_history_requested = true;
+    if( g_help_shown || g_help_requested ) {
+        g_help_close_requested = true;
+    }
+}
+
+auto notice_history_entries() -> std::vector<std::string>
+{
+    // Newest first, matching the overlay's top-to-bottom order.
+    return std::vector<std::string>( g_notice_history.entries.rbegin(),
+                                     g_notice_history.entries.rend() );
+}
+
+auto notice_history_truncated() -> bool
+{
+    return g_notice_history.truncated;
+}
+
+auto notice_history_open() -> bool
+{
+    return g_notice_history_shown;
+}
+
+auto notice_history_shown_note() -> std::string
+{
+    return g_notice_history_note_shown;
+}
+
+auto notice_history_shown_empty_text() -> std::string
+{
+    return g_notice_history_empty_shown;
+}
+
+auto notice_history_window() -> aim_rect
+{
+    return g_notice_history_window;
 }
 
 auto activate_key_table_all_bindings() -> void
@@ -2750,7 +2878,7 @@ auto apply_row_hotkey_at( const aim_snapshot &snap, int index, row_hotkey hotkey
     g_last_hotkey.row_key = row_key( row );
     const aim_row_resolution resolution = resolve_aim_row( you, row );
     if( resolution.status != aim_row_resolve_status::ok ) {
-        g_status = resolve_refusal( resolution );
+        set_status_notice( resolve_refusal( resolution ) );
         return false;
     }
     const bool busy = g_pending.kind != pending_kind::none ||
@@ -2833,7 +2961,7 @@ void focus_search_for_test()
 
 void hold_status_for_test( const std::string &text, std::vector<std::string> notices )
 {
-    g_status = text;
+    set_status_notice( text );
     hold_status( text );
     for( auto &notice : notices ) {
         post_status_notice( std::move( notice ) );
@@ -2869,6 +2997,7 @@ void draw()
         // not keep the selection, the anchor or the batch that described it.
         clear_selection();
         g_checked_anchors.clear();
+        clear_notice_history_session();
         g_status_hold = {};
         g_status_shown.clear();
         return;
@@ -2961,12 +3090,12 @@ void draw()
     // drawn as a question mark.
     if( ImGui::Button( "清空##aim_clear_search" ) && clear_search() ) {
         if( g_checked_anchors.empty() ) {
-            g_status = "已清空搜索：显示全部物品";
+            set_status_notice( "已清空搜索：显示全部物品" );
         } else {
             char msg[128];
             std::snprintf( msg, sizeof( msg ), "已清空搜索：显示全部物品，保留 %d 项勾选",
                            static_cast<int>( g_checked_anchors.size() ) );
-            g_status = msg;
+            set_status_notice( msg );
         }
     }
     if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
@@ -3054,12 +3183,12 @@ void draw()
                 toggle_checked( snap, idx );
             }
         }
-        g_status = "已全选当前筛选中的背包行";
+        set_status_notice( "已全选当前筛选中的背包行" );
     }
     ImGui::SameLine();
     if( ImGui::SmallButton( "清空勾选" ) ) {
         g_checked_anchors.clear();
-        g_status = "已清空批量勾选";
+        set_status_notice( "已清空批量勾选" );
     }
 
     ImGui::Separator();
@@ -3096,7 +3225,7 @@ void draw()
         if( g_selected >= 0 && g_selected < static_cast<int>( snap.rows.size() ) ) {
             const aim_row &row = snap.rows[static_cast<std::size_t>( g_selected )];
             if( row.source != aim_row_source::backpack ) {
-                g_status = "穿戴/持握中的物品不能直接移动；先在行内脱下/收起。";
+                set_status_notice( "穿戴/持握中的物品不能直接移动；先在行内脱下/收起。" );
                 return aim_move_result::stale_selection;
             }
             queue_move( row, std::max( 1, std::min( g_move_amount, row.count ) ),
@@ -3460,7 +3589,7 @@ void draw()
                 ++idx;
             }
             if( !picked ) {
-                g_status = "先在右侧地面列表选中物品";
+                set_status_notice( "先在右侧地面列表选中物品" );
             }
         }
         if( ImGui::BeginDragDropTarget() ) {
@@ -3470,7 +3599,7 @@ void draw()
                                           static_cast<std::size_t>( payload->DataSize ), request ) ) {
                     queue_pickup( request );
                 } else {
-                    g_status = "拖放来源已失效，请重新选择地面物品";
+                    set_status_notice( "拖放来源已失效，请重新选择地面物品" );
                 }
             }
             ImGui::EndDragDropTarget();
@@ -3627,7 +3756,7 @@ void draw()
                 if( row_hovered && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     if( resolution.status == aim_row_resolve_status::ambiguous ) {
-                        g_status = resolve_refusal( resolution );
+                        set_status_notice( resolve_refusal( resolution ) );
                     } else if( resolution.live != nullptr &&
                                examine_item_menu::rate_action_use( you, *resolution.live ) !=
                                examine_item_menu::hint_rating::cant ) {
@@ -3904,7 +4033,7 @@ void draw()
                             const aim_row &row = snap.rows[static_cast<std::size_t>( idx )];
                             const aim_row_resolution resolution = resolve_aim_row( you, row );
                             if( resolution.status != aim_row_resolve_status::ok ) {
-                                g_status = resolve_refusal( resolution );
+                                set_status_notice( resolve_refusal( resolution ) );
                                 break;
                             }
                             switch( binding.action ) {
@@ -4145,7 +4274,7 @@ void draw()
                     std::snprintf( dest_label, sizeof( dest_label ), "%s##dest%d", targets[ti].label, ti );
                     if( ImGui::Button( dest_label, ImVec2( 72.0f, 26.0f ) ) ) {
                         g_dest_index = ti;
-                        g_status = "已选择落点";
+                        set_status_notice( "已选择落点" );
                     }
                     if( g_dest_index == ti ) {
                         ImGui::PopStyleColor();
@@ -4159,7 +4288,7 @@ void draw()
                             if( idx >= 0 ) {
                                 const aim_row &dropped = snap.rows[static_cast<std::size_t>( idx )];
                                 if( dropped.source != aim_row_source::backpack ) {
-                                    g_status = "穿戴/持握中的物品不能直接移动。";
+                                    set_status_notice( "穿戴/持握中的物品不能直接移动。" );
                                 } else {
                                     const int amount = g_selected == idx ?
                                                        std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
@@ -4170,7 +4299,7 @@ void draw()
                                     queue_move( dropped, amount, targets[ti] );
                                 }
                             } else {
-                                g_status = "拖放来源已失效，请重新选择";
+                                set_status_notice( "拖放来源已失效，请重新选择" );
                             }
                         }
                         ImGui::EndDragDropTarget();
@@ -4414,7 +4543,8 @@ void draw()
     const aim_key_entry help_key = aim_key_by_id( aim_key_id::help_keys );
     const aim_key_entry dismiss_key = aim_key_by_id( aim_key_id::dismiss );
     const aim_keybar_context help_context{
-        .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible,
+        .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible ||
+                      g_notice_history_shown,
         .help_open = g_help_shown,
     };
     bool help_opened_now = false;
@@ -4454,18 +4584,19 @@ void draw()
         bool body_scroll_y = false;
         float widest_row = 0.0f;
         // The body stops above the footer the table really draws: one hint line
-        // and two button rows. Reserving less than that pushed the last row
-        // (the all-bindings button) past the popup's bottom edge, where ImGui
-        // clips it and the player sees the settings row as the last entry.
+        // and three button rows (settings, notification history, all bindings).
+        // Reserving less than that pushes the last row past the popup's bottom
+        // edge, where ImGui clips it.
         if( ImGui::BeginChild( "keytable_body",
-                               ImVec2( 0.0f, -layout::key_table_footer_height( 2, 1 ) ),
+                               ImVec2( 0.0f, -layout::key_table_footer_height( 3, 1 ) ),
                                false ) ) {
             const float row_width = ImGui::GetContentRegionAvail().x;
             for( const auto &[group, title] : groups ) {
                 ImGui::Spacing();
                 ImGui::SeparatorText( title );
                 for( const aim_key_entry &entry : aim_key_catalog() ) {
-                    if( entry.id == aim_key_id::all_bindings || entry.group != group ) {
+                    if( entry.id == aim_key_id::all_bindings ||
+                        entry.id == aim_key_id::notice_history || entry.group != group ) {
                         continue;
                     }
                     ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
@@ -4508,6 +4639,25 @@ void draw()
         }
         ImGui::SameLine();
         ImGui::TextDisabled( "%s", _( "与 F10 壳层的设置是同一份。" ) );
+        // The table's second-to-last row: not a key, a button that opens the
+        // per-session notification history overlay without leaving the panel.
+        const aim_key_entry notice_entry = aim_key_table_notice_history();
+        const std::string notice_button =
+            std::string( notice_entry.action ) + "##aimhelp_notice_history";
+        if( ImGui::Button( notice_button.c_str(), ImVec2( 120.0f, 0.0f ) ) ) {
+            activate_key_table_notice_history();
+            ImGui::CloseCurrentPopup();
+        }
+        // Record the button rect itself (not the hint): a click test targets
+        // this control, while the order check compares it with the footer row.
+        {
+            const ImVec2 notice_min = ImGui::GetItemRectMin();
+            const ImVec2 notice_max = ImGui::GetItemRectMax();
+            g_key_table_geometry.notice_history = { .x0 = notice_min.x, .y0 = notice_min.y,
+                                                    .x1 = notice_max.x, .y1 = notice_max.y };
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled( "%s", notice_entry.hint.c_str() );
         // The table's last row: not a key, a button that opens the legacy global
         // keybindings screen. Tab reaches it; Enter/Space or a click activates
         // it like any other ImGui button.
@@ -4556,6 +4706,74 @@ void draw()
         // Rectangles describe the popup the player can see; a closed table must
         // not keep claiming last frame's window.
         g_key_table_geometry = {};
+    }
+
+    // Notification history overlay. Same panel, no panel switch: it renders the
+    // raw notifications captured for this panel session, newest first. The modal
+    // keeps the letter/row hotkeys behind it silent; Escape closes only this
+    // layer and leaves selection, checks and scroll untouched.
+    g_notice_history_note_shown.clear();
+    g_notice_history_empty_shown.clear();
+    const std::string history_title = std::string( _( "通知历史" ) ) + "##aim";
+    bool history_opened_now = false;
+    if( g_notice_history_requested && !g_help_shown ) {
+        ImGui::OpenPopup( history_title.c_str() );
+        g_notice_history_requested = false;
+        history_opened_now = true;
+    }
+    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
+                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+    ImGui::SetNextWindowSize(
+        layout::fit_panel( help_display,
+                           ImVec2( 640.0f * std::max( 1.0f, ImGui::GetStyle().FontScaleMain ),
+                                   520.0f * std::max( 1.0f, ImGui::GetStyle().FontScaleMain ) ) ),
+        ImGuiCond_Always );
+    if( ImGui::BeginPopupModal( history_title.c_str(), nullptr,
+                                ImGuiWindowFlags_NoSavedSettings ) ) {
+        const ImVec2 history_pos = ImGui::GetWindowPos();
+        const ImVec2 history_size = ImGui::GetWindowSize();
+        g_notice_history_window = {
+            .x0 = history_pos.x, .y0 = history_pos.y,
+            .x1 = history_pos.x + history_size.x,
+            .y1 = history_pos.y + history_size.y,
+        };
+        ImGui::TextDisabled( "%s", _( "通知历史 · Esc 关闭，不离开面板" ) );
+        if( g_notice_history.truncated ) {
+            g_notice_history_note_shown = _( "仅保留最近 50 条" );
+            ImGui::TextDisabled( "%s", g_notice_history_note_shown.c_str() );
+        }
+        ImGui::Separator();
+        if( ImGui::BeginChild( "notice_history_body", ImVec2( 0.0f, 0.0f ), false ) ) {
+            if( g_notice_history.entries.empty() ) {
+                g_notice_history_empty_shown = _( "暂无通知" );
+                ImGui::TextDisabled( "%s", g_notice_history_empty_shown.c_str() );
+            } else {
+                bool first = true;
+                for( auto it = g_notice_history.entries.rbegin();
+                     it != g_notice_history.entries.rend(); ++it ) {
+                    if( !first ) {
+                        ImGui::Separator();
+                    }
+                    first = false;
+                    // Full original text: no ellipsis, long lines wrap inside
+                    // the scrolling body instead of being truncated.
+                    ImGui::TextWrapped( "%s", it->c_str() );
+                }
+            }
+        }
+        ImGui::EndChild();
+        if( !history_opened_now && dismiss_key.imgui_key != 0 &&
+            ImGui::IsKeyPressed( static_cast<ImGuiKey>( dismiss_key.imgui_key ), false ) ) {
+            ImGui::CloseCurrentPopup();
+            note_handled_key( aim_key_id::dismiss );
+        }
+        ImGui::EndPopup();
+    }
+    g_notice_history_shown = ImGui::IsPopupOpen( history_title.c_str() );
+    if( !g_notice_history_shown ) {
+        g_notice_history_note_shown.clear();
+        g_notice_history_empty_shown.clear();
+        g_notice_history_window = {};
     }
 
     ImGui::Separator();
@@ -4656,7 +4874,7 @@ void draw()
         ImGui::IsKeyChordPressed( ImGuiMod_Ctrl |
                                   static_cast<ImGuiKey>( select_all_key.imgui_key ) ) ) {
         select_all_visible();
-        g_status = "已全选当前筛选中的背包行";
+        set_status_notice( "已全选当前筛选中的背包行" );
         note_handled_key( aim_key_id::batch_select_all );
     }
     if( aim_key_handles( aim_key_id::batch_move, key_context ) &&
@@ -4830,13 +5048,13 @@ void draw()
             if( has_row ) {
                 const aim_row &dropped = snap.rows[static_cast<std::size_t>( g_selected )];
                 if( dropped.source != aim_row_source::backpack ) {
-                    g_status = "穿戴/持握中的物品不能直接移动；先用行内脱下/收起。";
+                    set_status_notice( "穿戴/持握中的物品不能直接移动；先用行内脱下/收起。" );
                 } else {
                     const int amount = std::max( 1, std::min( g_move_amount, dropped.count ) );
                     queue_move( dropped, amount, ground_targets[g_ground_target] );
                 }
             } else {
-                g_status = "先在左侧选中一件背包物品";
+                set_status_notice( "先在左侧选中一件背包物品" );
             }
         }
         if( ImGui::BeginDragDropTarget() ) {
@@ -4847,14 +5065,14 @@ void draw()
                 if( idx >= 0 ) {
                     const aim_row &dropped = snap.rows[static_cast<std::size_t>( idx )];
                     if( dropped.source != aim_row_source::backpack ) {
-                        g_status = "穿戴/持握中的物品不能直接移动。";
+                        set_status_notice( "穿戴/持握中的物品不能直接移动。" );
                     } else {
                         const int amount = g_selected == idx ?
                                            std::max( 1, std::min( g_move_amount, dropped.count ) ) : 1;
                         queue_move( dropped, amount, ground_targets[g_ground_target] );
                     }
                 } else {
-                    g_status = "拖放来源已失效，请重新选择";
+                    set_status_notice( "拖放来源已失效，请重新选择" );
                 }
             }
             ImGui::EndDragDropTarget();
