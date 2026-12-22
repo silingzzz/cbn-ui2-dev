@@ -44,23 +44,39 @@ jobs:
               | sort \
               | tail -n 1
           )
-          if [ -z "$PREVIOUS_TAG_NAME" ]; then
-            echo "::error::no previous nightly tag found before $TAG_NAME"
-            exit 1
-          fi
-
-          PREVIOUS_TAG_SHA=$(git ls-remote --tags origin "refs/tags/$PREVIOUS_TAG_NAME" | awk '{ print $1 }')
-          if [ -z "$PREVIOUS_TAG_SHA" ]; then
-            echo "::error::no git tag SHA found for previous nightly tag $PREVIOUS_TAG_NAME"
-            exit 1
-          fi
-
           SOURCE_SHA=$(git ls-remote --tags origin "refs/tags/$TAG_NAME" | awk '{ print $1 }')
           SOURCE_SHA=${SOURCE_SHA:-$GITHUB_SHA}
-          COMMITS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREVIOUS_TAG_NAME}...${SOURCE_SHA}" --jq .total_commits)
+
+          if [ -n "$PREVIOUS_TAG_NAME" ]; then
+            PREVIOUS_TAG_SHA=$(git ls-remote --tags origin "refs/tags/$PREVIOUS_TAG_NAME" | awk '{ print $1 }')
+            if [ -z "$PREVIOUS_TAG_SHA" ]; then
+              echo "::error::no git tag SHA found for previous nightly tag $PREVIOUS_TAG_NAME"
+              exit 1
+            fi
+          else
+            # Fresh fork or first nightly: fall back to the source commit's parent
+            # instead of failing every scheduled run when no dated tag exists yet.
+            PREVIOUS_TAG_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SOURCE_SHA}" --jq '.parents[0].sha // empty' || true)
+            if [ -z "$PREVIOUS_TAG_SHA" ] || [ "$PREVIOUS_TAG_SHA" = "null" ]; then
+              PREVIOUS_TAG_SHA=$SOURCE_SHA
+            fi
+            echo "::warning::no previous nightly tag found before $TAG_NAME; using fallback baseline $PREVIOUS_TAG_SHA"
+          fi
+
+          if [ -n "$PREVIOUS_TAG_NAME" ]; then
+            COMMITS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREVIOUS_TAG_NAME}...${SOURCE_SHA}" --jq .total_commits)
+          elif [ "$PREVIOUS_TAG_SHA" = "$SOURCE_SHA" ]; then
+            COMMITS=0
+          else
+            COMMITS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREVIOUS_TAG_SHA}...${SOURCE_SHA}" --jq .total_commits)
+          fi
           CHANGELOG_FETCH_DEPTH=$((COMMITS + 1))
 
-          echo "commits since $PREVIOUS_TAG_NAME: $COMMITS" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$PREVIOUS_TAG_NAME" ]; then
+            echo "commits since $PREVIOUS_TAG_NAME: $COMMITS" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "commits since fallback baseline $PREVIOUS_TAG_SHA: $COMMITS" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "source commit: $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "changelog fetch depth: $CHANGELOG_FETCH_DEPTH" >> "$GITHUB_STEP_SUMMARY"
 
