@@ -4,6 +4,12 @@
 #include <string>
 #include <vector>
 
+#if defined( TILES )
+// Include before the game headers: debug.h defines a DebugLog macro that
+// collides with ImGui's own DebugLog declaration.
+#include <imgui.h>
+#endif
+
 #include "aim_action.h"
 #include "avatar.h"
 #include "catch/catch.hpp"
@@ -95,6 +101,35 @@ auto container_source( const slash_container_ref &ref ) -> slash_source
     source.kind = slash_source_kind::container;
     source.container = ref;
     return source;
+}
+
+auto fixed_text_width( const std::string &text ) -> float
+{
+    float width = 0.0f;
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const auto lead = static_cast<unsigned char>( text[at] );
+        std::size_t length = 1;
+        if( lead >= 0xF0 ) {
+            length = 4;
+        } else if( lead >= 0xE0 ) {
+            length = 3;
+        } else if( lead >= 0xC0 ) {
+            length = 2;
+        }
+        at = std::min( text.size(), at + length );
+        width += lead < 0x80 ? 9.0f : 18.0f;
+    }
+    return width;
+}
+
+auto join_lines( const std::vector<ui2::list::text_line> &lines ) -> std::string
+{
+    std::string joined;
+    for( const ui2::list::text_line &line : lines ) {
+        joined += line.text;
+    }
+    return joined;
 }
 
 } // namespace
@@ -1114,4 +1149,163 @@ TEST_CASE( "slash legacy fallback has no pending deferred action at rest",
     CHECK_FALSE( ui2::slash::take_deferred_action() );
     CHECK_FALSE( ui2::has_pending_deferred_action() );
 }
+
+TEST_CASE( "slash long notices and estimates keep their full tail inside the pane width",
+           "[slash][ui][pickup][truncation]" )
+{
+    const std::string status =
+        "容器·背包[9] ｜ 装有 3 件物品的 信使包 → 背包：拒绝搬运：超出体积上限"
+        "（本批 0.01 L，已装 8.06 / 6.50 L）；物品留在原位";
+    for( const float width : { 534.0f, 560.0f, 900.0f, 1156.0f } ) {
+        const auto lines = ui2::list::wrap_text_lines( status, width, &fixed_text_width );
+        REQUIRE_FALSE( lines.empty() );
+        const std::string joined = join_lines( lines );
+        CHECK( joined == status );
+        CHECK( joined.ends_with( "物品留在原位" ) );
+        for( const ui2::list::text_line &line : lines ) {
+            CHECK( fixed_text_width( line.text ) <= width + 0.01f );
+            CHECK( line.width <= width + 0.01f );
+        }
+    }
+
+    const std::string summary = "共 36 项 ｜ 25.30 kg ｜ 20.97 L ｜ 勾选 2 行";
+    const std::string estimate = "预估 6.65 kg / 7.50 L";
+    for( const float width : { 534.0f, 560.0f } ) {
+        const auto layout = ui2::slash::layout_stats_lines( {
+            .summary = summary,
+            .estimate = estimate,
+            .max_width = width,
+            .gap = 8.0f,
+            .measure = &fixed_text_width,
+        } );
+        CHECK_FALSE( layout.estimate_inline );
+        CHECK( join_lines( layout.summary_lines ) == summary );
+        CHECK( join_lines( layout.estimate_lines ) == estimate );
+        CHECK_FALSE( layout.estimate_lines.empty() );
+        CHECK( layout.estimate_lines.back().text.find( "/ 7.50 L" ) != std::string::npos );
+        for( const ui2::list::text_line &line : layout.summary_lines ) {
+            CHECK( line.width <= width + 0.01f );
+        }
+        for( const ui2::list::text_line &line : layout.estimate_lines ) {
+            CHECK( line.width <= width + 0.01f );
+        }
+    }
+
+    const auto inline_layout = ui2::slash::layout_stats_lines( {
+        .summary = summary,
+        .estimate = estimate,
+        .max_width = 700.0f,
+        .gap = 8.0f,
+        .measure = &fixed_text_width,
+    } );
+    CHECK( inline_layout.estimate_inline );
+    REQUIRE( inline_layout.estimate_lines.size() == 1 );
+    CHECK( inline_layout.summary_lines.front().width + 8.0f +
+           inline_layout.estimate_lines.front().width <= 700.0f + 0.01f );
+    CHECK( inline_layout.estimate_lines.front().text.ends_with( "/ 7.50 L" ) );
+}
+
+#if defined( TILES )
+namespace
+{
+
+struct slash_imgui_context {
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *context = ImGui::CreateContext();
+    unsigned char *font_pixels = nullptr;
+
+    slash_imgui_context() {
+        if( context == nullptr ) {
+            return;
+        }
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+        io.DeltaTime = 1.0f / 60.0f;
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        int width = 0;
+        int height = 0;
+        io.Fonts->GetTexDataAsRGBA32( &font_pixels, &width, &height );
+        io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    }
+
+    ~slash_imgui_context() {
+        if( context != nullptr ) {
+            ImGui::DestroyContext( context );
+        }
+        if( previous != nullptr ) {
+            ImGui::SetCurrentContext( previous );
+        }
+    }
+
+    slash_imgui_context( const slash_imgui_context & ) = delete;
+    auto operator=( const slash_imgui_context & ) -> slash_imgui_context & = delete;
+
+    auto valid() const -> bool {
+        return context != nullptr && font_pixels != nullptr;
+    }
+};
+
+auto join_strings( const std::vector<std::string> &lines ) -> std::string
+{
+    std::string joined;
+    for( const std::string &line : lines ) {
+        joined += line;
+    }
+    return joined;
+}
+
+} // namespace
+
+TEST_CASE( "slash panel draw keeps rejection notice and checked estimate whole",
+           "[slash][ui][pickup][frame][truncation]" )
+{
+    prepare_world();
+    ui2::slash::reset_session();
+    avatar &you = get_avatar();
+    you.i_add( item::spawn( "bandages" ) );
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_snapshot snap = build_slash_snapshot( you, inventory );
+    REQUIRE_FALSE( snap.rows.empty() );
+    ui2::slash::set_debug_checked_for_test( 0, { slash_row_key( snap.rows.front() ) } );
+
+    const std::string long_status =
+        "容器·背包[9] ｜ 装有 3 件物品的 信使包 → 背包：拒绝搬运：超出体积上限"
+        "（本批 0.01 L，已装 8.06 / 6.50 L）；物品留在原位";
+    ui2::slash::set_debug_status_for_test( long_status, true );
+    ui2::slash::set_open( true );
+
+    slash_imgui_context imgui;
+    REQUIRE( imgui.valid() );
+    for( const ImVec2 display : { ImVec2( 1920.0f, 1080.0f ), ImVec2( 1366.0f, 768.0f ) } ) {
+        ImGui::GetIO().DisplaySize = display;
+        for( int frame = 0; frame < 2; ++frame ) {
+            ImGui::NewFrame();
+            ui2::slash::draw();
+            ImGui::EndFrame();
+        }
+        const ui2::slash::debug_render_state render =
+            ui2::slash::debug_last_render_for_test();
+        REQUIRE_FALSE( render.status_lines.empty() );
+        const std::string rendered_status = join_strings( render.status_lines );
+        CHECK( rendered_status == long_status );
+        CHECK( rendered_status.ends_with( "物品留在原位" ) );
+        CHECK( render.status_available_width > 0.0f );
+        CHECK( render.status_max_line_width <= render.status_available_width + 0.05f );
+        CHECK( render.footer_height > 0.0f );
+
+        const auto &stats = render.stats[0];
+        REQUIRE_FALSE( stats.estimate.empty() );
+        CHECK( stats.summary.find( "勾选 1 行" ) != std::string::npos );
+        CHECK( join_strings( stats.summary_lines ) == stats.summary );
+        CHECK( stats.estimate.find( "预估 " ) != std::string::npos );
+        CHECK( stats.estimate.find( "/ " ) != std::string::npos );
+        CHECK( stats.estimate.ends_with( " L" ) );
+        CHECK( join_strings( stats.estimate_lines ) == stats.estimate );
+        CHECK( stats.available_width > 0.0f );
+        CHECK( stats.max_line_width <= stats.available_width + 0.05f );
+    }
+    ui2::slash::reset_session();
+}
+#endif
 #endif

@@ -1,6 +1,8 @@
 #include "cata_imgui_ui2_list.h"
 #include "catch/catch.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
@@ -16,6 +18,29 @@ namespace
 auto even_index( size_t index ) -> bool
 {
     return index % 2 == 0;
+}
+
+/// Deterministic pixel model: ASCII glyphs are 9px, CJK/fullwidth glyphs are
+/// 18px. Iterates whole UTF-8 code points so CJK text is measured like the
+/// game's font without depending on the test ImGui atlas.
+auto fixed_text_width( const std::string &text ) -> float
+{
+    float width = 0.0f;
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const auto lead = static_cast<unsigned char>( text[at] );
+        std::size_t length = 1;
+        if( lead >= 0xF0 ) {
+            length = 4;
+        } else if( lead >= 0xE0 ) {
+            length = 3;
+        } else if( lead >= 0xC0 ) {
+            length = 2;
+        }
+        at = std::min( text.size(), at + length );
+        width += lead < 0x80 ? 9.0f : 18.0f;
+    }
+    return width;
 }
 
 } // namespace
@@ -130,6 +155,25 @@ TEST_CASE( "ui2 list row cells keep the legacy fixed layout", "[ui2_list]" )
     CHECK( ui2::list::selection_mark( true, false ) == "+ " );
     CHECK( ui2::list::selection_mark( true, true ) == "# " );
     CHECK( ui2::list::selection_mark( false, false ) == "- " );
+}
+
+TEST_CASE( "ui2 list wrap keeps every code point inside the max width", "[ui2_list]" )
+{
+    const std::string notice =
+        "容器·背包[9] ｜ 装有 3 件物品的 信使包 → 背包：拒绝搬运：超出体积上限"
+        "（本批 0.01 L，已装 8.06 / 6.50 L）；物品留在原位";
+    for( const float width : { 600.0f, 900.0f, 1156.0f } ) {
+        const auto lines = ui2::list::wrap_text_lines( notice, width, &fixed_text_width );
+        REQUIRE_FALSE( lines.empty() );
+        std::string joined;
+        for( const auto &line : lines ) {
+            CHECK( fixed_text_width( line.text ) <= width + 0.01f );
+            CHECK( line.width <= width + 0.01f );
+            joined += line.text;
+        }
+        CHECK( joined == notice );
+        CHECK( joined.ends_with( "物品留在原位" ) );
+    }
 }
 
 TEST_CASE( "ui2 list viewport is safe with a zero page size", "[ui2_list]" )
@@ -431,5 +475,92 @@ TEST_CASE( "ui2 list draw_row submits a real row in an ImGui frame", "[ui2_list]
         ImGui::End();
         ImGui::EndFrame();
     }
+}
+
+TEST_CASE( "ui2 list long name yields to the right-aligned volume column", "[ui2_list][truncation]" )
+{
+    const ui2::list::row_cells cells{
+        .letter = ui2::list::letter_cell( " " ),
+        .parent_marker = ui2::list::parent_marker( false ),
+        .selection_mark = ui2::list::selection_mark( false, false ),
+        .name = "装有 2 件物品的 牛仔裤（不合身）",
+        .suffix = " ×1 ｜ 0.88 kg ｜ 1.00 L",
+    };
+    const std::string volume_tag = " ｜ 1.00 L";
+    for( const float width : { 534.0f, 560.0f } ) {
+        const auto layout = ui2::list::layout_row( cells, width, &fixed_text_width );
+        CHECK( layout.name_truncated );
+        CHECK( layout.name.text.ends_with( "…" ) );
+        CHECK( layout.name.text.starts_with( "装有 2 件物品的" ) );
+        CHECK( layout.name.right() <= layout.suffix.x + 0.01f );
+        CHECK( layout.suffix.text == cells.suffix );
+        CHECK( layout.suffix.text.ends_with( volume_tag ) );
+        CHECK( layout.suffix.right() <= width + 0.01f );
+        CHECK( layout.suffix.x >= layout.name.x );
+        // Weight and volume stay inside the contiguous suffix, so the name
+        // can never intrude on the weight column or push volume out.
+        const auto weight_offset = cells.suffix.find( "0.88 kg" );
+        REQUIRE( weight_offset != std::string::npos );
+        const float volume_right = layout.suffix.x +
+                                   fixed_text_width( cells.suffix.substr( 0, weight_offset ) ) +
+                                   fixed_text_width( "0.88 kg ｜ 1.00 L" );
+        CHECK( volume_right <= width + 0.01f );
+    }
+}
+
+namespace
+{
+
+std::optional<ui2::list::row_layout> g_observed_row_layout;
+
+void capture_row_layout( const ui2::list::row_layout &layout )
+{
+    g_observed_row_layout = layout;
+}
+
+struct row_observer_guard {
+    ~row_observer_guard() {
+        ui2::list::set_row_draw_observer_for_test( nullptr );
+        g_observed_row_layout.reset();
+    }
+};
+
+} // namespace
+
+TEST_CASE( "ui2 list draw_row keeps the full suffix inside the row", "[ui2_list][frame][truncation]" )
+{
+    list_imgui_context imgui;
+    REQUIRE( imgui.valid() );
+    const row_observer_guard guard;
+    ui2::list::set_row_draw_observer_for_test( &capture_row_layout );
+
+    const ui2::list::row_cells cells{
+        .letter = ui2::list::letter_cell( "a" ),
+        .parent_marker = ui2::list::parent_marker( false ),
+        .selection_mark = ui2::list::selection_mark( false, false ),
+        .name = "a very long container display name that would reach past the edge",
+        .suffix = " x1 | 0.88 kg | 1.00 L",
+    };
+    const ui2::list::row_colors colors =
+        ui2::list::colors_for( false, c_green, false, false, false, false );
+    const float width = 300.0f;
+
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos( ImVec2( 0.0f, 0.0f ) );
+    ImGui::SetNextWindowSize( ImVec2( 420.0f, 300.0f ) );
+    ImGui::Begin( "list_row_suffix", nullptr, ImGuiWindowFlags_NoSavedSettings );
+    const ui2::list::row_event event = ui2::list::draw_row( 0, width, false, cells, colors );
+    CHECK_FALSE( event.clicked );
+    ImGui::End();
+    ImGui::EndFrame();
+
+    REQUIRE( g_observed_row_layout.has_value() );
+    const ui2::list::row_layout observed = *g_observed_row_layout;
+    CHECK( observed.name_truncated );
+    CHECK( observed.name.text.ends_with( "…" ) );
+    CHECK( observed.suffix.text == cells.suffix );
+    CHECK( observed.suffix.text.ends_with( "| 1.00 L" ) );
+    CHECK( observed.suffix.right() <= width + 0.01f );
+    CHECK( observed.name.right() <= observed.suffix.x + 0.01f );
 }
 #endif

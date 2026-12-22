@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <string_view>
 #include <utility>
 
 #include "catacharset.h"
@@ -32,7 +33,93 @@ auto page_size( int maxitems ) -> int
     return std::max( 1, maxitems );
 }
 
+/// Byte length of the UTF-8 code point starting at `at`, clamped to the string.
+auto utf8_codepoint_length( std::string_view text, std::size_t at ) -> std::size_t
+{
+    if( at >= text.size() ) {
+        return 0;
+    }
+    const auto lead = static_cast<unsigned char>( text[at] );
+    if( lead < 0x80 ) {
+        return 1;
+    }
+    if( ( lead & 0xE0 ) == 0xC0 ) {
+        return std::min<std::size_t>( 2, text.size() - at );
+    }
+    if( ( lead & 0xF0 ) == 0xE0 ) {
+        return std::min<std::size_t>( 3, text.size() - at );
+    }
+    if( ( lead & 0xF8 ) == 0xF0 ) {
+        return std::min<std::size_t>( 4, text.size() - at );
+    }
+    return 1;
+}
+
+auto measured_width( const std::string &text, const text_measure &measure ) -> float
+{
+    return measure ? measure( text ) : 0.0f;
+}
+
+/// Shortest ellipsized prefix of `text` that fits in `max_width`.
+auto ellipsize_to_width( const std::string &text, float max_width,
+                         const text_measure &measure ) -> std::string
+{
+    constexpr std::string_view ellipsis = "…";
+    if( max_width <= 0.0f ) {
+        return {};
+    }
+    if( measured_width( text, measure ) <= max_width ) {
+        return text;
+    }
+    const float ellipsis_width = measured_width( std::string( ellipsis ), measure );
+    if( ellipsis_width > max_width ) {
+        return {};
+    }
+    std::size_t cut = 0;
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const std::size_t next = at + utf8_codepoint_length( text, at );
+        if( measured_width( text.substr( 0, next ), measure ) + ellipsis_width > max_width ) {
+            break;
+        }
+        cut = next;
+        at = next;
+    }
+    return text.substr( 0, cut ) + std::string( ellipsis );
+}
+
 } // namespace
+
+auto wrap_text_lines( const std::string &text, float max_width,
+                      const text_measure &measure ) -> std::vector<text_line>
+{
+    std::vector<text_line> lines;
+    if( text.empty() ) {
+        lines.push_back( { .text = "", .width = 0.0f } );
+        return lines;
+    }
+    if( max_width <= 0.0f || !measure ) {
+        lines.push_back( { .text = text, .width = measured_width( text, measure ) } );
+        return lines;
+    }
+    std::string current;
+    std::size_t at = 0;
+    while( at < text.size() ) {
+        const std::size_t length = utf8_codepoint_length( text, at );
+        const std::string candidate = current + text.substr( at, length );
+        if( current.empty() || measure( candidate ) <= max_width ) {
+            current = candidate;
+            at += length;
+        } else {
+            lines.push_back( { .text = current, .width = measure( current ) } );
+            current.clear();
+        }
+    }
+    if( !current.empty() ) {
+        lines.push_back( { .text = current, .width = measure( current ) } );
+    }
+    return lines;
+}
 
 auto viewport::prev_page( size_t total ) -> void
 {
@@ -310,6 +397,18 @@ auto colors_for( bool focused, nc_color item_color, bool has_parent,
 }
 
 #if defined( TILES )
+namespace
+{
+
+void ( *g_row_draw_observer )( const row_layout & ) = nullptr;
+
+auto measure_imgui_text( const std::string &text ) -> float
+{
+    return ImGui::CalcTextSize( text.c_str() ).x;
+}
+
+} // namespace
+
 /// Tiles render curses colors through windowsPalette. Map the ncurses pair
 /// back to the exact RGB the legacy window would have shown.
 auto imgui_color( const nc_color &color ) -> ImVec4
@@ -326,6 +425,41 @@ auto imgui_text_color() -> ImVec4
     return ImGui::GetStyleColorVec4( ImGuiCol_Text );
 }
 
+auto layout_row( const row_cells &cells, float width, const text_measure &measure ) -> row_layout
+{
+    row_layout layout;
+    layout.row_width = width;
+    float x = 0.0f;
+    const auto place = [&x, &measure]( std::string text ) -> row_text_span {
+        row_text_span span;
+        span.text = std::move( text );
+        span.x = x;
+        span.width = measured_width( span.text, measure );
+        x += span.width;
+        return span;
+    };
+    layout.letter = place( cells.letter );
+    layout.parent_marker = place( cells.parent_marker );
+    layout.selection_mark = place( cells.selection_mark );
+    layout.spacer = place( " " );
+    const float name_x = x;
+    if( !cells.suffix.empty() ) {
+        const float suffix_width = measured_width( cells.suffix, measure );
+        layout.suffix.text = cells.suffix;
+        layout.suffix.width = suffix_width;
+        layout.suffix.x = std::max( name_x, width - suffix_width );
+    } else {
+        layout.suffix.x = width;
+    }
+    const float detail_x = cells.suffix.empty() ? width : layout.suffix.x;
+    const float name_limit = std::max( 0.0f, detail_x - name_x );
+    layout.name.text = ellipsize_to_width( cells.name, name_limit, measure );
+    layout.name.width = measured_width( layout.name.text, measure );
+    layout.name.x = name_x;
+    layout.name_truncated = layout.name.text != cells.name;
+    return layout;
+}
+
 auto draw_row( int display, float width, bool focused, const row_cells &cells,
                const row_colors &colors ) -> row_event
 {
@@ -339,33 +473,48 @@ auto draw_row( int display, float width, bool focused, const row_cells &cells,
     } else if( ImGui::IsItemHovered() ) {
         event.hovered = true;
     }
+    const row_layout layout = layout_row( cells, width, &measure_imgui_text );
+    if( g_row_draw_observer != nullptr ) {
+        g_row_draw_observer( layout );
+    }
     // Colored segments keep the legacy cues: item color, hilited selected row,
     // parent marker state, picked mark and red theft `!`.
-    auto pos = row_pos;
-    const auto draw_segment = [&]( const ImVec4 &color, const std::string &text ) {
-        if( text.empty() ) {
+    const auto draw_list = ImGui::GetWindowDrawList();
+    const auto draw_segment = [&]( const ImVec4 &color, const row_text_span &span ) {
+        if( span.text.empty() ) {
             return;
         }
-        ImGui::GetWindowDrawList()->AddText(
-            pos, ImGui::ColorConvertFloat4ToU32( color ), text.c_str() );
-        pos.x += ImGui::CalcTextSize( text.c_str() ).x;
+        draw_list->AddText( ImVec2( row_pos.x + span.x, row_pos.y ),
+                            ImGui::ColorConvertFloat4ToU32( color ), span.text.c_str() );
     };
     const auto default_color = imgui_text_color();
     const auto letter_color = imgui_color( colors.letter );
-    draw_segment( letter_color, cells.letter );
+    draw_segment( letter_color, layout.letter );
     draw_segment( colors.parent_marker ? imgui_color( *colors.parent_marker ) :
-                  default_color, cells.parent_marker );
+                  default_color, layout.parent_marker );
     draw_segment( colors.selection_mark ? imgui_color( *colors.selection_mark ) :
-                  default_color, cells.selection_mark );
-    draw_segment( default_color, " " );
-    if( cells.name.starts_with( "! " ) ) {
-        draw_segment( imgui_color( c_light_red ), "! " );
-        draw_segment( letter_color, cells.name.substr( 2 ) );
+                  default_color, layout.selection_mark );
+    draw_segment( default_color, layout.spacer );
+    if( layout.name.text.starts_with( "! " ) ) {
+        const float bang_width = ImGui::CalcTextSize( "! " ).x;
+        draw_list->AddText( ImVec2( row_pos.x + layout.name.x, row_pos.y ),
+                            ImGui::ColorConvertFloat4ToU32( imgui_color( c_light_red ) ), "! " );
+        if( layout.name.text.size() > 2 ) {
+            draw_list->AddText( ImVec2( row_pos.x + layout.name.x + bang_width, row_pos.y ),
+                                ImGui::ColorConvertFloat4ToU32( letter_color ),
+                                layout.name.text.substr( 2 ).c_str() );
+        }
     } else {
-        draw_segment( letter_color, cells.name );
+        draw_segment( letter_color, layout.name );
     }
+    draw_segment( letter_color, layout.suffix );
     ImGui::PopID();
     return event;
+}
+
+void set_row_draw_observer_for_test( row_draw_observer observer )
+{
+    g_row_draw_observer = observer;
 }
 #endif
 

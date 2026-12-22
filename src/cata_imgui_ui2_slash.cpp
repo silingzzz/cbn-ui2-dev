@@ -42,6 +42,21 @@ bool g_status_error = false;
 std::string g_status = "勾选两栏物品后执行搬运；Esc 返回地图。";
 pane_state g_panes[2];
 void ( *g_legacy_opener )() = nullptr;
+ui2::slash::debug_render_state g_last_render;
+
+auto measure_imgui_text( const std::string &text ) -> float
+{
+    return ImGui::CalcTextSize( text.c_str() ).x;
+}
+
+auto joined_line_width( const std::vector<ui2::list::text_line> &lines ) -> float
+{
+    float width = 0.0f;
+    for( const ui2::list::text_line &line : lines ) {
+        width = std::max( width, line.width );
+    }
+    return width;
+}
 
 auto to_kg( units::mass m ) -> double
 {
@@ -281,6 +296,7 @@ void draw_pane( int index, const slash_snapshot &snap )
 {
     pane_state &pane = g_panes[index];
     avatar &you = get_avatar();
+    g_last_render.stats[index] = {};
     ImGui::PushID( index );
     if( ImGui::BeginChild( "pane", ImVec2( 0.0f, 0.0f ), true ) ) {
         // ---- source selector -------------------------------------------------
@@ -430,13 +446,57 @@ void draw_pane( int index, const slash_snapshot &snap )
         units::mass checked_weight = 0_gram;
         units::volume checked_volume = 0_ml;
         const int checked_rows = checked_totals( pane, snap, checked_weight, checked_volume );
-        ImGui::TextDisabled( "共 %d 项 ｜ %.2f kg ｜ %.2f L ｜ 勾选 %d 行",
-                             static_cast<int>( snap.rows.size() ), to_kg( snap.total_weight ),
-                             to_l( snap.total_volume ), checked_rows );
+        char summary_buffer[192];
+        std::snprintf( summary_buffer, sizeof( summary_buffer ),
+                       "共 %d 项 ｜ %.2f kg ｜ %.2f L ｜ 勾选 %d 行",
+                       static_cast<int>( snap.rows.size() ), to_kg( snap.total_weight ),
+                       to_l( snap.total_volume ), checked_rows );
+        char estimate_buffer[128] = {};
         if( checked_rows > 0 ) {
-            ImGui::SameLine();
-            ImGui::TextColored( ImVec4( 0.55f, 0.85f, 0.55f, 1.0f ), "预估 %.2f kg / %.2f L",
-                                to_kg( checked_weight ), to_l( checked_volume ) );
+            std::snprintf( estimate_buffer, sizeof( estimate_buffer ), "预估 %.2f kg / %.2f L",
+                           to_kg( checked_weight ), to_l( checked_volume ) );
+        }
+        const float stats_width = ImGui::GetContentRegionAvail().x;
+        const ui2::slash::stats_layout stats = ui2::slash::layout_stats_lines( {
+            .summary = summary_buffer,
+            .estimate = estimate_buffer,
+            .max_width = stats_width,
+            .gap = ImGui::GetStyle().ItemSpacing.x,
+            .measure = &measure_imgui_text,
+        } );
+        for( const ui2::list::text_line &line : stats.summary_lines ) {
+            ImGui::TextDisabled( "%s", line.text.c_str() );
+        }
+        const ImVec4 estimate_color( 0.55f, 0.85f, 0.55f, 1.0f );
+        if( !stats.estimate_lines.empty() ) {
+            if( stats.estimate_inline ) {
+                ImGui::SameLine();
+                ImGui::TextColored( estimate_color, "%s",
+                                    stats.estimate_lines.front().text.c_str() );
+            } else {
+                for( const ui2::list::text_line &line : stats.estimate_lines ) {
+                    ImGui::TextColored( estimate_color, "%s", line.text.c_str() );
+                }
+            }
+        }
+        ui2::slash::debug_render_state::pane_stats &captured = g_last_render.stats[index];
+        captured.summary = summary_buffer;
+        captured.estimate = estimate_buffer;
+        captured.estimate_inline = stats.estimate_inline;
+        captured.available_width = stats_width;
+        for( const ui2::list::text_line &line : stats.summary_lines ) {
+            captured.summary_lines.push_back( line.text );
+        }
+        for( const ui2::list::text_line &line : stats.estimate_lines ) {
+            captured.estimate_lines.push_back( line.text );
+        }
+        captured.max_line_width = joined_line_width( stats.summary_lines );
+        if( stats.estimate_inline ) {
+            captured.max_line_width += ImGui::GetStyle().ItemSpacing.x +
+                                       joined_line_width( stats.estimate_lines );
+        } else {
+            captured.max_line_width = std::max( captured.max_line_width,
+                                                joined_line_width( stats.estimate_lines ) );
         }
 
         ImGui::Separator();
@@ -520,15 +580,16 @@ void draw_pane( int index, const slash_snapshot &snap )
                     char suffix[192];
                     std::snprintf( suffix, sizeof( suffix ), " ×%d ｜ %.2f kg ｜ %.2f L",
                                    row.count, to_kg( row.weight ), to_l( row.volume ) );
-                    display_name += suffix;
+                    std::string detail = suffix;
                     if( !row.origin_label.empty() ) {
-                        display_name += "  [" + row.origin_label + "]";
+                        detail += "  [" + row.origin_label + "]";
                     }
                     const ui2::list::row_cells cells{
                         .letter = ui2::list::letter_cell( " " ),
                         .parent_marker = ui2::list::parent_marker( has_parent ),
                         .selection_mark = ui2::list::selection_mark( checked, false ),
                         .name = std::move( display_name ),
+                        .suffix = std::move( detail ),
                     };
                     const ui2::list::row_colors colors = ui2::list::colors_for(
                         focused, row.color, has_parent, parent_picked,
@@ -636,6 +697,12 @@ void set_debug_viewport_for_test( int pane, ui2::list::viewport viewport )
     }
 }
 
+void set_debug_status_for_test( std::string status, bool error )
+{
+    g_status = std::move( status );
+    g_status_error = error;
+}
+
 void debug_page_for_test( int pane, bool next, int total )
 {
     if( pane < 0 || pane >= 2 || total < 0 ) {
@@ -648,6 +715,32 @@ void debug_page_for_test( int pane, bool next, int total )
     }
 }
 
+auto layout_stats_lines( const stats_layout_options &opts ) -> stats_layout
+{
+    stats_layout layout;
+    const ui2::list::text_measure &measure = opts.measure;
+    if( opts.estimate.empty() ) {
+        layout.summary_lines = ui2::list::wrap_text_lines( opts.summary, opts.max_width, measure );
+        return layout;
+    }
+    const float summary_width = measure ? measure( opts.summary ) : 0.0f;
+    const float estimate_width = measure ? measure( opts.estimate ) : 0.0f;
+    if( summary_width + opts.gap + estimate_width <= opts.max_width ) {
+        layout.estimate_inline = true;
+        layout.summary_lines.push_back( { .text = opts.summary, .width = summary_width } );
+        layout.estimate_lines.push_back( { .text = opts.estimate, .width = estimate_width } );
+        return layout;
+    }
+    layout.summary_lines = ui2::list::wrap_text_lines( opts.summary, opts.max_width, measure );
+    layout.estimate_lines = ui2::list::wrap_text_lines( opts.estimate, opts.max_width, measure );
+    return layout;
+}
+
+auto debug_last_render_for_test() -> debug_render_state
+{
+    return g_last_render;
+}
+
 void reset_session()
 {
     g_open = false;
@@ -657,6 +750,7 @@ void reset_session()
     g_status_error = false;
     g_status = "勾选两栏物品后执行搬运；Esc 返回地图。";
     reset_panes();
+    g_last_render = {};
 }
 
 void draw()
@@ -684,10 +778,8 @@ void draw()
                       std::max( 8.0f, ( display.y - height ) * 0.5f - 24.0f ) );
     ImGui::SetNextWindowPos( pos, ImGuiCond_Always );
     ImGui::SetNextWindowSize( ImVec2( width, height ), ImGuiCond_Always );
-    // Keep the regular (12,10) WindowPadding: the footer needs 63px but only
-    // reserves 58px, so the 10px bottom padding is what keeps the status line
-    // inside the window. The 24px upward nudge alone puts the full-width
-    // fallback bar under the old click point.
+    // The 24px upward nudge puts the full-width fallback bar under the old
+    // click point without pushing the footer below the window.
     if( !ImGui::Begin( "高级整理（双栏）", &g_open ) ) {
         ImGui::End();
         return;
@@ -705,7 +797,24 @@ void draw()
                          pane_source_label( g_panes[1].source ).c_str() );
     ImGui::Separator();
 
-    const float footer_height = 58.0f;
+    // Reserve the footer from the actual wrapped notice height so a rejected
+    // move's "物品留在原位" suffix stays inside the window instead of falling
+    // below the old fixed 58px footer or past the right edge.
+    const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
+    const float status_width = ImGui::GetContentRegionAvail().x;
+    const std::vector<ui2::list::text_line> status_lines =
+        ui2::list::wrap_text_lines( g_status, status_width, &measure_imgui_text );
+    const float footer_height = 1.0f + spacing_y +
+                                ImGui::GetFrameHeight() + spacing_y +
+                                static_cast<float>( status_lines.size() ) *
+                                ImGui::GetTextLineHeightWithSpacing() + spacing_y;
+    g_last_render.status_lines.clear();
+    for( const ui2::list::text_line &line : status_lines ) {
+        g_last_render.status_lines.push_back( line.text );
+    }
+    g_last_render.status_max_line_width = joined_line_width( status_lines );
+    g_last_render.status_available_width = status_width;
+    g_last_render.footer_height = footer_height;
     if( ImGui::BeginChild( "body", ImVec2( 0.0f, -footer_height ), false ) ) {
         const float pane_width = ( ImGui::GetContentRegionAvail().x - 8.0f ) * 0.5f;
         ImGui::BeginChild( "left_host", ImVec2( pane_width, 0.0f ), false );
@@ -750,7 +859,9 @@ void draw()
 
     ImGui::PushStyleColor( ImGuiCol_Text, g_status_error ? ImVec4( 0.95f, 0.45f, 0.35f, 1.0f )
                            : ImVec4( 0.55f, 0.85f, 0.55f, 1.0f ) );
-    ImGui::TextWrapped( "%s", g_status.c_str() );
+    for( const ui2::list::text_line &line : status_lines ) {
+        ImGui::TextUnformatted( line.text.c_str() );
+    }
     ImGui::PopStyleColor();
 
     ImGui::End();

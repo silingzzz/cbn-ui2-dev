@@ -52,6 +52,43 @@ void set_debug_checked_for_test( int pane, std::vector<std::string> keys );
 void set_debug_viewport_for_test( int pane, ui2::list::viewport viewport );
 /// Test hook: run the exact page flip the list buttons use.
 void debug_page_for_test( int pane, bool next, int total );
+/// Test hook: replace the footer notice without executing a move.
+void set_debug_status_for_test( std::string status, bool error );
+
+/// Layout of the per-pane summary plus checked estimate. The estimate stays on
+/// the summary line when both fit, otherwise it moves to its own wrapped line.
+struct stats_layout_options {
+    std::string summary;
+    std::string estimate;
+    float max_width = 0.0f;
+    float gap = 0.0f;
+    ui2::list::text_measure measure;
+};
+struct stats_layout {
+    std::vector<ui2::list::text_line> summary_lines;
+    std::vector<ui2::list::text_line> estimate_lines;
+    bool estimate_inline = false;
+};
+auto layout_stats_lines( const stats_layout_options &opts ) -> stats_layout;
+
+/// The strings and geometry the last draw() submitted, for truncation tests.
+struct debug_render_state {
+    std::vector<std::string> status_lines;
+    float status_max_line_width = 0.0f;
+    float status_available_width = 0.0f;
+    float footer_height = 0.0f;
+    struct pane_stats {
+        std::string summary;
+        std::string estimate;
+        std::vector<std::string> summary_lines;
+        std::vector<std::string> estimate_lines;
+        bool estimate_inline = false;
+        float available_width = 0.0f;
+        float max_line_width = 0.0f;
+    };
+    pane_stats stats[2];
+};
+auto debug_last_render_for_test() -> debug_render_state;
 
 /// Clear selection/notice state on a new game session.
 void reset_session();
