@@ -117,7 +117,26 @@ struct row_cells {
     std::string selection_mark;
     /// Name with color tags already stripped.
     std::string name;
+    /// Optional trailing columns such as count/weight/volume. They are drawn
+    /// right-aligned and kept whole, so a long name is ellipsized instead of
+    /// pushing them past the row edge.
+    std::string suffix;
 };
+
+/// Pixel width of one rendered string. Production passes ImGui's font
+/// measurement; tests can pass a deterministic model.
+using text_measure = std::function<float( const std::string & )>;
+
+/// One rendered line produced by the shared wrapper.
+struct text_line {
+    std::string text;
+    float width = 0.0f;
+};
+
+/// Split `text` into lines whose measured width does not exceed `max_width`.
+/// UTF-8 code points are never split; joining the lines restores `text`.
+auto wrap_text_lines( const std::string &text, float max_width, const text_measure &measure )
+-> std::vector<text_line>;
 
 auto letter_cell( const std::string &label ) -> std::string;
 auto parent_marker( bool has_parent ) -> std::string;
@@ -138,6 +157,34 @@ auto colors_for( bool focused, nc_color item_color, bool has_parent,
                  bool picked ) -> row_colors;
 
 #if defined( TILES )
+/// One laid-out text span relative to the row's left edge.
+struct row_text_span {
+    std::string text;
+    float x = 0.0f;
+    float width = 0.0f;
+    auto right() const -> float {
+        return x + width;
+    }
+};
+
+/// The exact segments and geometry used to draw one row. `suffix` stays whole
+/// and right-aligned; `name` is shortened with an ellipsis when it would
+/// collide with it.
+struct row_layout {
+    row_text_span letter;
+    row_text_span parent_marker;
+    row_text_span selection_mark;
+    row_text_span spacer;
+    row_text_span name;
+    row_text_span suffix;
+    float row_width = 0.0f;
+    bool name_truncated = false;
+};
+
+/// Compute the row geometry before drawing. Exposed so tests can assert the
+/// full suffix text and that no span leaves the row.
+auto layout_row( const row_cells &cells, float width, const text_measure &measure ) -> row_layout;
+
 /// What the caller must do after drawing a row.
 struct row_event {
     bool clicked = false;
@@ -148,6 +195,10 @@ struct row_event {
 /// effect; this only reports it.
 auto draw_row( int display, float width, bool focused, const row_cells &cells,
                const row_colors &colors ) -> row_event;
+
+/// Test hook: observe the exact layout draw_row submits to the draw list.
+using row_draw_observer = void ( * )( const row_layout & );
+void set_row_draw_observer_for_test( row_draw_observer observer );
 
 /// Curses color mapped back to the RGB the legacy window would have shown.
 /// Shared by every ImGui list so the palette conversion lives in one place.
