@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -728,6 +729,304 @@ TEST_CASE( "slash move rejects two panes naming the same container",
     CHECK( report.moved == 0 );
     CHECK( bag->contents.all_items_top().size() == 1 );
 }
+
+TEST_CASE( "slash container snapshot layers nested containers as parent and child rows",
+           "[slash][container][ui][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *bag = wear_container( you, "backpack" );
+    REQUIRE( bag != nullptr );
+    insert_into( *bag, "bandages" );
+    item *inner = insert_into( *bag, "backpack" );
+    REQUIRE( inner != nullptr );
+    insert_into( *inner, "rock" );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *bag );
+    REQUIRE( ref );
+    const slash_source source = container_source( *ref );
+    const slash_snapshot snap = build_slash_snapshot( you, source );
+    REQUIRE( snap.available );
+    REQUIRE( snap.rows.size() == 3 );
+
+    const slash_row *loose = find_row( snap, "bandages" );
+    const slash_row *parent = find_row( snap, "backpack" );
+    const slash_row *child = find_row( snap, "rock" );
+    REQUIRE( loose != nullptr );
+    REQUIRE( parent != nullptr );
+    REQUIRE( child != nullptr );
+    CHECK( loose->depth == 0 );
+    CHECK( loose->parent_index == -1 );
+    CHECK( parent->depth == 0 );
+    CHECK( parent->parent_index == -1 );
+    CHECK( child->depth == 1 );
+    const int loose_index = static_cast<int>( loose - snap.rows.data() );
+    const int parent_index = static_cast<int>( parent - snap.rows.data() );
+    const int child_index = static_cast<int>( child - snap.rows.data() );
+    CHECK( child->parent_index == parent_index );
+    CHECK( child->parent_index != loose_index );
+    CHECK( parent->weight > child->weight );
+    CHECK( slash_row_key( *loose ) != slash_row_key( *parent ) );
+    CHECK( slash_row_key( *parent ) != slash_row_key( *child ) );
+    // The nested child is already inside its parent's weight; totals count
+    // only root rows so it is never double counted.
+    CHECK( snap.total_weight == loose->weight + parent->weight );
+    CHECK( snap.total_volume == loose->volume + parent->volume );
+
+    const auto all_rows = []( std::size_t ) {
+        return true;
+    };
+    const auto key_of = [&snap]( std::size_t index ) {
+        return slash_sort_key( snap.rows[index] );
+    };
+    const auto parent_of = [&snap]( std::size_t index ) {
+        return snap.rows[index].parent_index;
+    };
+    for( const ui2::list::sort_order order : { ui2::list::sort_order::name,
+            ui2::list::sort_order::weight, ui2::list::sort_order::volume,
+            ui2::list::sort_order::count } ) {
+        const std::vector<int> ordered = ui2::list::view_indices( snap.rows.size(), {
+            .keep = all_rows,
+            .key_of = key_of,
+            .order = order,
+            .parent_of = parent_of,
+        } );
+        REQUIRE( ordered.size() == 3 );
+        const auto parent_pos = std::ranges::find( ordered, parent_index );
+        REQUIRE( parent_pos != ordered.end() );
+        REQUIRE( parent_pos + 1 != ordered.end() );
+        CHECK( *( parent_pos + 1 ) == child_index );
+    }
+}
+
+TEST_CASE( "slash two container transfer leaves the item only in the target",
+           "[slash][container][ui][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *source_bag = wear_container( you, "backpack" );
+    item *target_bag = wear_container( you, "backpack" );
+    REQUIRE( source_bag != nullptr );
+    REQUIRE( target_bag != nullptr );
+    insert_into( *source_bag, "hammer" );
+    insert_into( *target_bag, "bandages" );
+
+    const std::optional<slash_container_ref> source_ref = slash_container_ref_of( you, *source_bag );
+    const std::optional<slash_container_ref> target_ref = slash_container_ref_of( you, *target_bag );
+    REQUIRE( source_ref );
+    REQUIRE( target_ref );
+    const slash_source from = container_source( *source_ref );
+    const slash_source to = container_source( *target_ref );
+    const slash_snapshot before = build_slash_snapshot( you, from );
+    const slash_row *hammer = find_row( before, "hammer" );
+    REQUIRE( hammer != nullptr );
+
+    const slash_move_report report =
+        slash_move_rows( you, from, to, { { slash_row_key( *hammer ) } } );
+    CHECK( report.status == slash_move_status::ok );
+    CHECK( report.moved == 1 );
+    CHECK( source_bag->contents.all_items_top().empty() );
+    CHECK( target_bag->contents.all_items_top().size() == 2 );
+    const slash_snapshot target_after = build_slash_snapshot( you, to );
+    CHECK( find_row( target_after, "hammer" ) != nullptr );
+    CHECK( find_row( target_after, "bandages" ) != nullptr );
+}
+
+TEST_CASE( "slash nested container child move updates parent weight and totals",
+           "[slash][container][ui][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *bag = wear_container( you, "backpack" );
+    REQUIRE( bag != nullptr );
+    item *inner = insert_into( *bag, "backpack" );
+    REQUIRE( inner != nullptr );
+    insert_into( *inner, "rock" );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *bag );
+    REQUIRE( ref );
+    const slash_source source = container_source( *ref );
+    const slash_snapshot before = build_slash_snapshot( you, source );
+    REQUIRE( before.available );
+    const slash_row *parent_before = find_row( before, "backpack" );
+    const slash_row *child = find_row( before, "rock" );
+    REQUIRE( parent_before != nullptr );
+    REQUIRE( child != nullptr );
+    const units::mass parent_weight_before = parent_before->weight;
+    const units::mass total_weight_before = before.total_weight;
+    const std::string child_key = slash_row_key( *child );
+
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_move_report out =
+        slash_move_rows( you, source, inventory, { { child_key } } );
+    CHECK( out.status == slash_move_status::ok );
+    CHECK( out.moved == 1 );
+    CHECK( inner->contents.all_items_top().empty() );
+    CHECK( bag->contents.all_items_top().size() == 1 );
+    CHECK( find_row( build_slash_snapshot( you, inventory ), "rock" ) != nullptr );
+
+    const slash_snapshot after = build_slash_snapshot( you, source );
+    REQUIRE( after.available );
+    CHECK( after.rows.size() == 1 );
+    CHECK( find_row( after, "rock" ) == nullptr );
+    const slash_row *parent_after = find_row( after, "backpack" );
+    REQUIRE( parent_after != nullptr );
+    CHECK( parent_after->depth == 0 );
+    CHECK( parent_after->parent_index == -1 );
+    CHECK( parent_after->weight < parent_weight_before );
+    CHECK( after.total_weight < total_weight_before );
+}
+
+TEST_CASE( "slash nested container parent move carries its child once",
+           "[slash][container][ui][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *bag = wear_container( you, "backpack" );
+    REQUIRE( bag != nullptr );
+    insert_into( *bag, "hammer" );
+    item *inner = insert_into( *bag, "backpack" );
+    REQUIRE( inner != nullptr );
+    insert_into( *inner, "rock" );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *bag );
+    REQUIRE( ref );
+    const slash_source source = container_source( *ref );
+    const slash_snapshot before = build_slash_snapshot( you, source );
+    const slash_row *parent = find_row( before, "backpack" );
+    const slash_row *child = find_row( before, "rock" );
+    REQUIRE( parent != nullptr );
+    REQUIRE( child != nullptr );
+
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const std::vector<slash_move_request> requests = {
+        { slash_row_key( *parent ) }, { slash_row_key( *child ) },
+    };
+    const slash_move_report out = slash_move_rows( you, source, inventory, requests );
+    CHECK( out.status == slash_move_status::ok );
+    CHECK( out.moved == 1 );
+    CHECK( inner->contents.all_items_top().size() == 1 );
+    CHECK( bag->contents.all_items_top().size() == 1 );
+    const slash_snapshot before_other = build_slash_snapshot( you, source );
+    REQUIRE( before_other.rows.size() == 1 );
+    CHECK( find_row( before_other, "hammer" ) != nullptr );
+
+    const slash_snapshot inv = build_slash_snapshot( you, inventory );
+    REQUIRE( inv.rows.size() == 1 );
+    CHECK( find_row( inv, "backpack" ) != nullptr );
+    CHECK( find_row( inv, "hammer" ) == nullptr );
+    CHECK( find_row( inv, "rock" ) == nullptr );
+}
+
+TEST_CASE( "slash move all moves a nested container subtree intact",
+           "[slash][container][ui][inventory]" )
+{
+    prepare_world( true );
+    avatar &you = get_avatar();
+    item *bag = wear_container( you, "backpack" );
+    REQUIRE( bag != nullptr );
+    insert_into( *bag, "hammer" );
+    item *inner = insert_into( *bag, "backpack" );
+    REQUIRE( inner != nullptr );
+    insert_into( *inner, "rock" );
+
+    const std::optional<slash_container_ref> ref = slash_container_ref_of( you, *bag );
+    REQUIRE( ref );
+    const slash_source source = container_source( *ref );
+    const slash_source inventory{ slash_source_kind::inventory, tripoint_rel_ms::zero() };
+    const slash_move_report out = slash_move_all( you, source, inventory );
+    CHECK( out.status == slash_move_status::ok );
+    CHECK( out.moved == 2 );
+    CHECK( bag->contents.all_items_top().empty() );
+    CHECK( inner->contents.all_items_top().size() == 1 );
+
+    const slash_snapshot inv = build_slash_snapshot( you, inventory );
+    REQUIRE( inv.rows.size() == 2 );
+    CHECK( find_row( inv, "backpack" ) != nullptr );
+    CHECK( find_row( inv, "hammer" ) != nullptr );
+    CHECK( find_row( inv, "rock" ) == nullptr );
+}
+
+TEST_CASE( "slash list projects rows through shared ui2 list filter and sort",
+           "[slash][ui][inventory]" )
+{
+    slash_snapshot snap;
+    const auto add_row = [&snap]( const char *category, const char *name, units::mass weight,
+    units::volume volume, int count ) {
+        slash_row row;
+        row.category_name = category;
+        row.name = name;
+        row.weight = weight;
+        row.volume = volume;
+        row.count = count;
+        snap.rows.push_back( row );
+    };
+    add_row( "x", "beta", 2_gram, 10_ml, 1 );
+    add_row( "x", "alpha", 2_gram, 20_ml, 3 );
+    add_row( "y", "gamma", 5_gram, 5_ml, 2 );
+
+    const auto all = []( std::size_t ) {
+        return true;
+    };
+    const auto key_of = [&snap]( std::size_t index ) {
+        return slash_sort_key( snap.rows[index] );
+    };
+    const auto view = [&]( ui2::list::sort_order order,
+    const std::function<bool( std::size_t )> &keep ) {
+        return ui2::list::view_indices( snap.rows.size(), {
+            .keep = keep, .key_of = key_of, .order = order,
+        } );
+    };
+    CHECK( view( ui2::list::sort_order::name, all ) == std::vector<int>{ 1, 0, 2 } );
+    CHECK( view( ui2::list::sort_order::weight, all ) == std::vector<int>{ 2, 1, 0 } );
+    CHECK( view( ui2::list::sort_order::volume, all ) == std::vector<int>{ 1, 0, 2 } );
+    CHECK( view( ui2::list::sort_order::count, all ) == std::vector<int>{ 1, 2, 0 } );
+
+    // Filtering is the shared list filter with the slash row predicate, not a
+    // second implementation: case-insensitive "PH" selects only alpha.
+    const auto filter_match = [&snap]( std::size_t index ) {
+        return slash_row_matches( snap.rows[index], "PH" );
+    };
+    CHECK( view( ui2::list::sort_order::name, filter_match ) == std::vector<int>{ 1 } );
+    CHECK( view( ui2::list::sort_order::weight, filter_match ) == std::vector<int>{ 1 } );
+}
+
+#if defined( TILES )
+TEST_CASE( "slash list paging keeps shared viewport focus and checked keys",
+           "[slash][ui][inventory]" )
+{
+    prepare_world();
+    ui2::slash::reset_session();
+    ui2::slash::set_open( true );
+
+    ui2::list::viewport view;
+    view.maxitems = 10;
+    ui2::slash::set_debug_viewport_for_test( 0, view );
+    ui2::slash::set_debug_checked_for_test( 0, { "cat|rock|12" } );
+
+    ui2::slash::debug_page_for_test( 0, true, 35 );
+    auto state = ui2::slash::debug_state_for_test();
+    CHECK( state.viewport[0].start == 10 );
+    CHECK( state.viewport[0].selected == 10 );
+    CHECK( state.viewport[0].visible_end( 35 ) == 20 );
+    CHECK( state.checked[0] == std::vector<std::string>{ "cat|rock|12" } );
+
+    ui2::slash::debug_page_for_test( 0, true, 35 );
+    ui2::slash::debug_page_for_test( 0, true, 35 );
+    state = ui2::slash::debug_state_for_test();
+    CHECK( state.viewport[0].start == 30 );
+    CHECK( state.viewport[0].selected == 30 );
+    CHECK( state.viewport[0].visible_end( 35 ) == 35 );
+    CHECK( state.checked[0] == std::vector<std::string>{ "cat|rock|12" } );
+
+    ui2::slash::debug_page_for_test( 0, false, 35 );
+    state = ui2::slash::debug_state_for_test();
+    CHECK( state.viewport[0].start == 20 );
+    CHECK( state.viewport[0].selected == 20 );
+    CHECK( state.checked[0] == std::vector<std::string>{ "cat|rock|12" } );
+    ui2::slash::reset_session();
+}
+#endif
 
 #if defined( TILES )
 namespace

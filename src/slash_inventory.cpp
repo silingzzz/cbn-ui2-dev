@@ -40,6 +40,11 @@ struct stack_origin {
     int vstor = -1;
     /// Container the stack lives in, for slash_source_kind::container.
     item *container = nullptr;
+    /// Display tree position for a container source: 0 for direct contents,
+    /// >0 for rows inside a nested container, and the flat stack index of the
+    /// enclosing container row (-1 at the root).
+    int depth = 0;
+    int parent_row = -1;
     /// Shown in the AIM_ALL list so an aggregated row still says which tile it
     /// comes from. Empty for single-location panes.
     std::string label;
@@ -218,6 +223,53 @@ void append_group( std::vector<std::vector<item *>> &stacks, item *it )
     stacks.push_back( { it } );
 }
 
+auto is_container_item( const item &it ) -> bool
+{
+    return it.is_container() || it.get_storage() > 0_ml;
+}
+
+auto has_nested_contents( const item &it ) -> bool
+{
+    return is_container_item( it ) && !it.contents.all_items_top().empty();
+}
+
+struct container_walk_options {
+    source_view &view;
+    item &container;
+    int depth = 0;
+    int parent_row = -1;
+};
+
+/// Append one container's contents depth-first. A nested container is its own
+/// parent row (never stacked with another container that has contents), and
+/// its contents become child rows whose origin names the immediate container.
+void add_container_stacks( const container_walk_options &opts )
+{
+    std::vector<std::vector<item *>> local;
+    for( item *it : opts.container.contents.all_items_top() ) {
+        if( it == nullptr ) {
+            continue;
+        }
+        if( has_nested_contents( *it ) ) {
+            local.push_back( { it } );
+        } else {
+            append_group( local, it );
+        }
+    }
+    for( std::vector<item *> &group : local ) {
+        item *front = group.empty() ? nullptr : group.front();
+        const int row_index = static_cast<int>( opts.view.stacks.size() );
+        opts.view.stacks.push_back( std::move( group ) );
+        opts.view.origins.push_back( { .kind = slash_source_kind::container,
+                                       .container = &opts.container, .depth = opts.depth,
+                                       .parent_row = opts.parent_row } );
+        if( front != nullptr && has_nested_contents( *front ) ) {
+            add_container_stacks( { .view = opts.view, .container = *front,
+                                    .depth = opts.depth + 1, .parent_row = row_index } );
+        }
+    }
+}
+
 /// Append the ground stacks of one tile. Groups never merge across tiles (each
 /// call starts with its own local list), so a later move always knows which
 /// tile to detach from.
@@ -318,15 +370,7 @@ auto resolve_source( Character &who, const slash_source &source ) -> source_view
                 break;
             }
             view.available = true;
-            std::vector<std::vector<item *>> local;
-            for( item *it : view.container->contents.all_items_top() ) {
-                append_group( local, it );
-            }
-            for( std::vector<item *> &group : local ) {
-                view.stacks.push_back( std::move( group ) );
-                view.origins.push_back( { .kind = slash_source_kind::container,
-                                          .container = view.container } );
-            }
+            add_container_stacks( { .view = view, .container = *view.container } );
             break;
         }
         case slash_source_kind::dragged_vehicle: {
@@ -381,6 +425,7 @@ auto make_row( const std::vector<item *> &group, int stack_index,
     row.category_name = first.get_category().name();
     row.type_id = first.typeId();
     row.by_charges = first.count_by_charges();
+    row.color = first.color_in_inventory();
 
     units::mass weight = 0_gram;
     units::volume volume = 0_ml;
@@ -406,14 +451,29 @@ auto snapshot_from_view( const source_view &view ) -> slash_snapshot
         return snap;
     }
     snap.rows.reserve( view.stacks.size() );
+    // Stack index -> snapshot row index so a child can name its parent row.
+    std::vector<int> row_of_stack( view.stacks.size(), -1 );
     for( std::size_t i = 0; i < view.stacks.size(); ++i ) {
         const std::string &origin_label = i < view.origins.size() ? view.origins[i].label : "";
-        const slash_row row = make_row( view.stacks[i], static_cast<int>( i ), origin_label );
+        slash_row row = make_row( view.stacks[i], static_cast<int>( i ), origin_label );
         if( row.count <= 0 ) {
             continue;
         }
-        snap.total_weight += row.weight;
-        snap.total_volume += row.volume;
+        if( i < view.origins.size() ) {
+            row.depth = view.origins[i].depth;
+            const int parent = view.origins[i].parent_row;
+            if( parent >= 0 && parent < static_cast<int>( row_of_stack.size() ) ) {
+                row.parent_index = row_of_stack[static_cast<std::size_t>( parent )];
+            }
+        }
+        row_of_stack[i] = static_cast<int>( snap.rows.size() );
+        // Nested rows are a breakdown of their parent container row, whose
+        // weight/volume already includes its contents. Count only the roots so
+        // totals never double count a nested container's contents.
+        if( row.depth == 0 ) {
+            snap.total_weight += row.weight;
+            snap.total_volume += row.volume;
+        }
         snap.rows.push_back( row );
     }
     return snap;
@@ -613,6 +673,12 @@ auto slash_row_key( const slash_row &row ) -> std::string
            std::to_string( row.stack_index );
 }
 
+auto slash_sort_key( const slash_row &row ) -> ui2::list::sort_key
+{
+    return { .category = row.category_name, .name = row.name,
+             .weight = row.weight, .volume = row.volume, .count = row.count };
+}
+
 auto slash_container_ref_of( Character &who, item &container )
 -> std::optional<slash_container_ref>
 {
@@ -693,49 +759,6 @@ auto slash_row_matches( const slash_row &row, const std::string &needle ) -> boo
         return true;
     }
     return lower_ascii( row.name ).find( lower_ascii( needle ) ) != std::string::npos;
-}
-
-auto slash_visible_rows( const slash_snapshot &snap, const std::string &needle,
-                         slash_sort order ) -> std::vector<std::size_t>
-{
-    const std::vector<int> kept = ui2::list::filtered_indices(
-                                       snap.rows.size(), [&snap, &needle]( std::size_t i ) {
-        return slash_row_matches( snap.rows[i], needle );
-    } );
-    std::vector<std::size_t> out;
-    out.reserve( kept.size() );
-    for( const int index : kept ) {
-        out.push_back( static_cast<std::size_t>( index ) );
-    }
-    std::stable_sort( out.begin(), out.end(),
-    [&snap, order]( std::size_t a, std::size_t b ) {
-        const slash_row &ra = snap.rows[a];
-        const slash_row &rb = snap.rows[b];
-        switch( order ) {
-            case slash_sort::weight:
-                if( ra.weight != rb.weight ) {
-                    return ra.weight > rb.weight;
-                }
-                break;
-            case slash_sort::volume:
-                if( ra.volume != rb.volume ) {
-                    return ra.volume > rb.volume;
-                }
-                break;
-            case slash_sort::count:
-                if( ra.count != rb.count ) {
-                    return ra.count > rb.count;
-                }
-                break;
-            case slash_sort::name:
-                break;
-        }
-        if( ra.category_name != rb.category_name ) {
-            return ra.category_name < rb.category_name;
-        }
-        return ra.name < rb.name;
-    } );
-    return out;
 }
 
 auto slash_move_rows( Character &who, const slash_source &from, const slash_source &to,
@@ -832,6 +855,19 @@ auto slash_move_rows( Character &who, const slash_source &from, const slash_sour
         report.message = "选中物品已在目标位置，无需搬运";
         return report;
     }
+    // Moving a container row carries its contents with it. Drop any selected
+    // descendant whose ancestor row is also selected so it is not detached a
+    // second time from the container that just moved.
+    const auto covered_by_selected_ancestor = [&from_view, &selected]( int group ) -> bool {
+        for( int parent = from_view.origins[static_cast<std::size_t>( group )].parent_row;
+             parent >= 0; parent = from_view.origins[static_cast<std::size_t>( parent )].parent_row ) {
+            if( std::ranges::find( selected, parent ) != selected.end() ) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::erase_if( selected, covered_by_selected_ancestor );
 
     units::mass total_weight = 0_gram;
     units::volume total_volume = 0_ml;

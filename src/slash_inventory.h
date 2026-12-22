@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "cata_imgui_ui2_list.h"
+#include "color.h"
 #include "coordinates.h"
 #include "type_id.h"
 #include "units.h"
@@ -30,13 +32,6 @@ enum class slash_source_kind {
     dragged_vehicle,
     /// One reachable item container (worn/wielded/backpack or nested).
     container,
-};
-
-enum class slash_sort {
-    name,
-    weight,
-    volume,
-    count,
 };
 
 /// Where a container's root item is carried. The key intentionally ignores the
@@ -103,6 +98,12 @@ struct slash_row {
     bool by_charges = false;
     units::mass weight = 0_gram;
     units::volume volume = 0_ml;
+    nc_color color = c_white;
+    /// 0 for a row directly inside the source; >0 for rows inside a nested
+    /// container. The UI uses the depth for indentation and the parent marker.
+    int depth = 0;
+    /// Snapshot row index of the enclosing container row, or -1.
+    int parent_index = -1;
 };
 
 struct slash_snapshot {
@@ -142,6 +143,9 @@ struct slash_move_report {
 /// Stable identity for a row inside one snapshot: category|type|stack slot.
 auto slash_row_key( const slash_row &row ) -> std::string;
 
+/// Project a snapshot row into the shared ui2::list sort key.
+auto slash_sort_key( const slash_row &row ) -> ui2::list::sort_key;
+
 /// Build a persistent container reference for a reachable container item.
 /// Returns nothing when the item is not carried or cannot be named uniquely.
 auto slash_container_ref_of( Character &who, item &container )
@@ -163,10 +167,6 @@ auto build_slash_snapshot( Character &who, const slash_source &source ) -> slash
 
 /// Case-insensitive substring match on the display name.
 auto slash_row_matches( const slash_row &row, const std::string &needle ) -> bool;
-
-/// Indices of rows to display after filtering and sorting.
-auto slash_visible_rows( const slash_snapshot &snap, const std::string &needle,
-                         slash_sort order ) -> std::vector<std::size_t>;
 
 /// Move the requested rows from `from` to `to` immediately.
 ///
