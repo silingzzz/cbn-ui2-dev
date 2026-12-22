@@ -8980,4 +8980,660 @@ TEST_CASE( "gear key bar and dispatch share one predicate", "[ui][gear]" )
     CHECK_FALSE( ui2::gear::all_bindings_pending() );
 }
 
+// ---------------------------------------------------------------------------
+// Item panel (i) right-click context menu, item 226 R1-R9.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+struct aim_context_menu_cleanup {
+    ~aim_context_menu_cleanup() {
+        ui2::aim::set_open( false );
+        ui2::aim::reset_session();
+    }
+};
+
+template<typename Frame>
+auto aim_context_right_click( ImGuiIO &io, float x, float y, Frame &&frame ) -> void
+{
+    io.AddMousePosEvent( x, y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+    frame();
+}
+
+template<typename Frame>
+auto aim_context_left_click( ImGuiIO &io, float x, float y, Frame &&frame ) -> void
+{
+    io.AddMousePosEvent( x, y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+}
+
+auto aim_context_row_rect( const aim_snapshot &snap, int row ) -> aim_rect
+{
+    if( row < 0 || row >= static_cast<int>( snap.rows.size() ) ) {
+        return {};
+    }
+    const std::string key = aim_row_key( snap.rows[static_cast<std::size_t>( row )] );
+    for( const aim_hit_row_rect &entry : ui2::aim::hit_table_for_test().rows ) {
+        if( entry.row_key == key ) {
+            return entry.rect;
+        }
+    }
+    return {};
+}
+
+auto aim_context_item_named( const ui2::aim::aim_context_menu_state &menu,
+                             const char *action_id ) -> const ui2::aim::aim_row_action_state *
+{
+    for( const ui2::aim::aim_row_action_state &item : menu.items ) {
+        if( item.action_id == action_id ) {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+auto aim_context_key( ImGuiIO &io, ImGuiKey key, auto &&frame ) -> void
+{
+    io.AddKeyEvent( key, true );
+    frame();
+    io.AddKeyEvent( key, false );
+    frame();
+}
+
+} // namespace
+
+TEST_CASE( "aim context menu shares the inline strip action list", "[aim][ui]" )
+{
+    aim_context_menu_cleanup cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "jeans" ), false ) );
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    REQUIRE( add_tagged_item( you, "rag", "context_target" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int rag_idx = aim_row_index_of( snap, "rag" );
+    REQUIRE( rag_idx >= 0 );
+    const aim_rect rag_rect = aim_context_row_rect( snap, rag_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( rag_rect ) );
+    const float click_x = ( rag_rect.x0 + rag_rect.x1 ) * 0.5f;
+    const float click_y = ( rag_rect.y0 + rag_rect.y1 ) * 0.5f;
+    aim_context_right_click( io, click_x, click_y, frame );
+
+    CHECK( ui2::aim::selected_index() == rag_idx );
+    const ui2::aim::aim_context_menu_state &menu =
+        ui2::aim::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    const std::string rag_key = aim_row_key( snap.rows[static_cast<std::size_t>( rag_idx )] );
+    CHECK( menu.row_key == rag_key );
+    CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+    CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+
+    const std::vector<ui2::aim::aim_row_action_state> strip =
+        ui2::aim::inline_row_actions_for_test( rag_key );
+    const char *expected_ids[] = { "use", "eat", "wear", "takeoff", "drop", "container" };
+    REQUIRE( strip.size() == std::size( expected_ids ) );
+    REQUIRE( menu.items.size() == strip.size() );
+    for( std::size_t i = 0; i < strip.size(); ++i ) {
+        INFO( "action index " << i );
+        CHECK( strip[i].action_id == expected_ids[i] );
+        CHECK( menu.items[i].action_id == strip[i].action_id );
+        CHECK( menu.items[i].label == strip[i].label );
+        CHECK( menu.items[i].enabled == strip[i].enabled );
+        CHECK( menu.items[i].reason == strip[i].reason );
+    }
+    CHECK( menu.cancel_visible );
+    const ui2::aim::aim_row_action_state *rag_container =
+        aim_context_item_named( menu, "container" );
+    REQUIRE( rag_container != nullptr );
+    CHECK( rag_container->enabled );
+
+    // Close the menu and repeat on a worn row: the disabled container item must
+    // stay present with the exact reason the inline strip reports.
+    aim_context_key( io, ImGuiKey_Escape, frame );
+    REQUIRE_FALSE( ui2::aim::context_menu_state_for_test().open );
+    const int jeans_idx = aim_row_index_of( snap, "jeans" );
+    REQUIRE( jeans_idx >= 0 );
+    const aim_rect jeans_rect = aim_context_row_rect( snap, jeans_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( jeans_rect ) );
+    aim_context_right_click( io, ( jeans_rect.x0 + jeans_rect.x1 ) * 0.5f,
+                             ( jeans_rect.y0 + jeans_rect.y1 ) * 0.5f, frame );
+    CHECK( ui2::aim::selected_index() == jeans_idx );
+    const ui2::aim::aim_context_menu_state &worn_menu =
+        ui2::aim::context_menu_state_for_test();
+    REQUIRE( worn_menu.open );
+    const std::string jeans_key =
+        aim_row_key( snap.rows[static_cast<std::size_t>( jeans_idx )] );
+    const std::vector<ui2::aim::aim_row_action_state> worn_strip =
+        ui2::aim::inline_row_actions_for_test( jeans_key );
+    REQUIRE( worn_strip.size() == std::size( expected_ids ) );
+    REQUIRE( worn_menu.items.size() == worn_strip.size() );
+    for( std::size_t i = 0; i < worn_strip.size(); ++i ) {
+        INFO( "worn action index " << i );
+        CHECK( worn_menu.items[i].action_id == worn_strip[i].action_id );
+        CHECK( worn_menu.items[i].enabled == worn_strip[i].enabled );
+        CHECK( worn_menu.items[i].reason == worn_strip[i].reason );
+    }
+    const ui2::aim::aim_row_action_state *worn_container =
+        aim_context_item_named( worn_menu, "container" );
+    REQUIRE( worn_container != nullptr );
+    CHECK_FALSE( worn_container->enabled );
+    CHECK_FALSE( worn_container->reason.empty() );
+    const std::vector<ui2::aim::aim_row_action_state> disabled_strip_items =
+        ui2::aim::inline_row_actions_for_test( jeans_key );
+    const auto strip_container = std::ranges::find(
+                                     disabled_strip_items, std::string( "container" ),
+                                     &ui2::aim::aim_row_action_state::action_id );
+    REQUIRE( strip_container != disabled_strip_items.end() );
+    CHECK_FALSE( strip_container->enabled );
+    CHECK( worn_container->reason == strip_container->reason );
+}
+
+TEST_CASE( "aim context menu container item opens the container picker", "[aim][ui]" )
+{
+    aim_context_menu_cleanup cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    item *container = nullptr;
+    for( item *worn : you.worn.as_vector() ) {
+        if( worn != nullptr && worn->typeId() == itype_id( "backpack" ) ) {
+            container = worn;
+            break;
+        }
+    }
+    REQUIRE( container != nullptr );
+    REQUIRE( add_tagged_item( you, "rag", "move_to_bag" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int rag_idx = aim_row_index_of( snap, "rag" );
+    REQUIRE( rag_idx >= 0 );
+    const aim_rect rag_rect = aim_context_row_rect( snap, rag_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( rag_rect ) );
+    aim_context_right_click( io, ( rag_rect.x0 + rag_rect.x1 ) * 0.5f,
+                             ( rag_rect.y0 + rag_rect.y1 ) * 0.5f, frame );
+    REQUIRE( ui2::aim::context_menu_state_for_test().open );
+    const ui2::aim::aim_row_action_state *container_item =
+        aim_context_item_named( ui2::aim::context_menu_state_for_test(), "container" );
+    REQUIRE( container_item != nullptr );
+    REQUIRE( container_item->enabled );
+    REQUIRE_FALSE( aim_rect_is_empty( container_item->rect ) );
+    aim_context_left_click( io, ( container_item->rect.x0 + container_item->rect.x1 ) * 0.5f,
+                            ( container_item->rect.y0 + container_item->rect.y1 ) * 0.5f, frame );
+    // The menu closes and the picker opens on the following frame.
+    frame();
+    CHECK_FALSE( ui2::aim::context_menu_state_for_test().open );
+    bool picker_open = false;
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    picker_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                      ImGuiPopupFlags_AnyPopupLevel );
+    ImGui::EndFrame();
+    REQUIRE( picker_open );
+
+    io.AddKeyEvent( ImGuiKey_Enter, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Enter, false );
+    frame();
+    REQUIRE( ui2::aim::has_deferred_action() );
+    REQUIRE( ui2::aim::take_deferred_action() );
+    finish_activity( you );
+    const std::vector<item *> contents = container->contents.all_items_top();
+    const bool moved = std::ranges::any_of( contents, []( const item *it ) {
+        return it != nullptr && it->typeId() == itype_id( "rag" );
+    } );
+    CHECK( moved );
+}
+
+TEST_CASE( "aim context menu drop item still asks for confirmation", "[aim][ui]" )
+{
+    aim_context_menu_cleanup cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "rag", "context_drop" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int rag_idx = aim_row_index_of( snap, "rag" );
+    REQUIRE( rag_idx >= 0 );
+    const aim_rect rag_rect = aim_context_row_rect( snap, rag_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( rag_rect ) );
+    aim_context_right_click( io, ( rag_rect.x0 + rag_rect.x1 ) * 0.5f,
+                             ( rag_rect.y0 + rag_rect.y1 ) * 0.5f, frame );
+    REQUIRE( ui2::aim::context_menu_state_for_test().open );
+    const ui2::aim::aim_row_action_state *drop_item =
+        aim_context_item_named( ui2::aim::context_menu_state_for_test(), "drop" );
+    REQUIRE( drop_item != nullptr );
+    REQUIRE( drop_item->enabled );
+    aim_context_left_click( io, ( drop_item->rect.x0 + drop_item->rect.x1 ) * 0.5f,
+                            ( drop_item->rect.y0 + drop_item->rect.y1 ) * 0.5f, frame );
+    frame();
+    CHECK_FALSE( ui2::aim::context_menu_state_for_test().open );
+    CHECK( ui2::aim::status_text().find( "请确认丢下" ) != std::string::npos );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( count_avatar_items( you, "rag" ) == 1 );
+    bool confirm_open = false;
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    confirm_open = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                       ImGuiPopupFlags_AnyPopupLevel );
+    ImGui::EndFrame();
+    REQUIRE( confirm_open );
+    CHECK( count_avatar_items( you, "rag" ) == 1 );
+    CHECK( ui2::aim::selected_index() == rag_idx );
+}
+
+TEST_CASE( "aim context menu escape closes it without an action", "[aim][ui]" )
+{
+    aim_context_menu_cleanup cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "rag", "esc_a" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "lighter", "esc_b" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int lighter_idx = aim_row_index_of( snap, "lighter" );
+    REQUIRE( lighter_idx >= 0 );
+    const aim_rect row_rect = aim_context_row_rect( snap, lighter_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( row_rect ) );
+    aim_context_right_click( io, ( row_rect.x0 + row_rect.x1 ) * 0.5f,
+                             ( row_rect.y0 + row_rect.y1 ) * 0.5f, frame );
+    REQUIRE( ui2::aim::context_menu_state_for_test().open );
+    REQUIRE( ui2::aim::selected_index() == lighter_idx );
+    const std::string selected_before = ui2::aim::selected_key();
+    const std::string status_before = ui2::aim::status_text();
+
+    aim_context_key( io, ImGuiKey_Escape, frame );
+    CHECK_FALSE( ui2::aim::context_menu_state_for_test().open );
+    CHECK( ui2::aim::selected_index() == lighter_idx );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK( ui2::aim::status_text() == status_before );
+    CHECK( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::none );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK( count_avatar_items( you, "rag" ) == 1 );
+    CHECK( count_avatar_items( you, "lighter" ) == 1 );
+    bool any_popup = false;
+    ImGui::NewFrame();
+    ui2::aim::draw();
+    any_popup = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                    ImGuiPopupFlags_AnyPopupLevel );
+    ImGui::EndFrame();
+    CHECK_FALSE( any_popup );
+
+    // Clicking outside the menu closes it without selecting or acting on the
+    // row under the pointer, even when the click goes through the panel's own
+    // SDL click queue too. (6, 6) is outside both the popup and the AIM window.
+    const aim_rect lighter_rect = aim_context_row_rect( snap, lighter_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( lighter_rect ) );
+    aim_context_right_click( io, ( lighter_rect.x0 + lighter_rect.x1 ) * 0.5f,
+                             ( lighter_rect.y0 + lighter_rect.y1 ) * 0.5f, frame );
+    REQUIRE( ui2::aim::context_menu_state_for_test().open );
+    const float outside_x = 6.0f;
+    const float outside_y = 6.0f;
+    ui2::aim::queue_mouse_button( true, outside_x, outside_y );
+    io.AddMousePosEvent( outside_x, outside_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    ui2::aim::queue_mouse_button( false, outside_x, outside_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::aim::context_menu_state_for_test().open );
+    CHECK( ui2::aim::selected_index() == lighter_idx );
+    CHECK( ui2::aim::selected_key() == selected_before );
+    CHECK_FALSE( ui2::aim::has_deferred_action() );
+    CHECK_FALSE( ui2::aim::status_text().empty() );
+    CHECK( count_avatar_items( you, "rag" ) == 1 );
+    CHECK( count_avatar_items( you, "lighter" ) == 1 );
+}
+
+TEST_CASE( "aim context menu blocks row hotkeys while open", "[aim][ui]" )
+{
+    aim_context_menu_cleanup cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    you.stomach.empty();
+    you.set_stored_kcal( 0 );
+    you.set_thirst( 0 );
+    REQUIRE_FALSE( you.wear_item( item::spawn( "backpack" ), false ) );
+    REQUIRE( add_tagged_item( you, "bread", "hotkey_row" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int bread_idx = aim_row_index_of( snap, "bread" );
+    REQUIRE( bread_idx >= 0 );
+    ImGuiWindow *list = aim_test_list_window();
+    REQUIRE( list != nullptr );
+    char row_label[32];
+    std::snprintf( row_label, sizeof( row_label ), "##aim_row%d", bread_idx );
+    const ImGuiID row_id = aim_test_item_id( row_label );
+    REQUIRE( row_id != 0 );
+    ImGui::SetFocusID( row_id, list );
+    ImGui::SetNavCursorVisible( true );
+    frame();
+    REQUIRE( aim_test_nav_id() == row_id );
+
+    // Control: W on the focused row reaches the dispatch path (disabled wear
+    // still records a hotkey event), proving the row really owns the letter.
+    aim_context_key( io, ImGuiKey_W, frame );
+    REQUIRE( ui2::aim::last_hotkey_event().hotkey == ui2::aim::row_hotkey::wear );
+    const ui2::aim::aim_hotkey_event hotkey_before = ui2::aim::last_hotkey_event();
+
+    const aim_rect row_rect = aim_context_row_rect( snap, bread_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( row_rect ) );
+    aim_context_right_click( io, ( row_rect.x0 + row_rect.x1 ) * 0.5f,
+                             ( row_rect.y0 + row_rect.y1 ) * 0.5f, frame );
+    REQUIRE( ui2::aim::context_menu_state_for_test().open );
+    REQUIRE( ui2::aim::selected_index() == bread_idx );
+    const std::string menu_status = ui2::aim::status_text();
+
+    for( const ImGuiKey key : { ImGuiKey_E, ImGuiKey_D, ImGuiKey_C, ImGuiKey_W,
+                                ImGuiKey_T } ) {
+        INFO( "key " << static_cast<int>( key ) );
+        aim_context_key( io, key, frame );
+        CHECK( ui2::aim::context_menu_state_for_test().open );
+        CHECK( ui2::aim::last_hotkey_event().hotkey == hotkey_before.hotkey );
+        CHECK( ui2::aim::last_hotkey_event().row_key == hotkey_before.row_key );
+        CHECK( ui2::aim::last_hotkey_event().accepted == hotkey_before.accepted );
+        CHECK( ui2::aim::status_text() == menu_status );
+        CHECK_FALSE( ui2::aim::has_deferred_action() );
+        CHECK( count_avatar_items( you, "bread" ) == 1 );
+    }
+}
+
+TEST_CASE( "aim context menu keeps checks and left-click selection", "[aim][ui]" )
+{
+    aim_context_menu_cleanup cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "bandages", "check_a" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "hammer", "check_b" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "rag", "unchecked" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "flashlight", "flash" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int bandages_idx = aim_row_index_of( snap, "bandages" );
+    const int hammer_idx = aim_row_index_of( snap, "hammer" );
+    const int rag_idx = aim_row_index_of( snap, "rag" );
+    const int flash_idx = aim_row_index_of( snap, "flashlight" );
+    REQUIRE( bandages_idx >= 0 );
+    REQUIRE( hammer_idx >= 0 );
+    REQUIRE( rag_idx >= 0 );
+    REQUIRE( flash_idx >= 0 );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, bandages_idx ) );
+    REQUIRE( ui2::aim::toggle_checked_row( snap, hammer_idx ) );
+    REQUIRE( ui2::aim::checked_count() == 2 );
+    const std::vector<std::string> checks_before = ui2::aim::checked_keys();
+
+    const aim_rect rag_rect = aim_context_row_rect( snap, rag_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( rag_rect ) );
+    aim_context_right_click( io, ( rag_rect.x0 + rag_rect.x1 ) * 0.5f,
+                             ( rag_rect.y0 + rag_rect.y1 ) * 0.5f, frame );
+    REQUIRE( ui2::aim::context_menu_state_for_test().open );
+    CHECK( ui2::aim::selected_index() == rag_idx );
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::checked_keys() == checks_before );
+    const std::string rag_key = aim_row_key( snap.rows[static_cast<std::size_t>( rag_idx )] );
+    CHECK( std::ranges::find( checks_before, rag_key ) == checks_before.end() );
+
+    aim_context_key( io, ImGuiKey_Escape, frame );
+    const aim_snapshot after = build_aim_snapshot( you );
+    const int flash_after = aim_row_index_of( after, "flashlight" );
+    REQUIRE( flash_after >= 0 );
+    const aim_rect flash_rect = aim_context_row_rect( after, flash_after );
+    REQUIRE_FALSE( aim_rect_is_empty( flash_rect ) );
+    const float click_x = ( flash_rect.x0 + flash_rect.x1 ) * 0.5f;
+    const float click_y = ( flash_rect.y0 + flash_rect.y1 ) * 0.5f;
+    // Left click goes through the panel's own click path (the SDL queue).
+    ui2::aim::queue_mouse_button( true, click_x, click_y );
+    frame();
+    ui2::aim::queue_mouse_button( false, click_x, click_y );
+    frame();
+    const aim_snapshot after_click = build_aim_snapshot( you );
+    CHECK( ui2::aim::selected_index() == flash_after );
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::checked_keys() == checks_before );
+
+    // Double click still runs the row default action (use) via the real ImGui
+    // double-click path; it does not touch the checks either. Re-read the row
+    // rect after the selection change re-laid the action strip.
+    const aim_rect flash_rect_after = aim_context_row_rect( after_click, flash_after );
+    REQUIRE_FALSE( aim_rect_is_empty( flash_rect_after ) );
+    const float double_x = ( flash_rect_after.x0 + flash_rect_after.x1 ) * 0.5f;
+    const float double_y = ( flash_rect_after.y0 + flash_rect_after.y1 ) * 0.5f;
+    io.AddMousePosEvent( double_x, double_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK( ui2::aim::checked_count() == 2 );
+    CHECK( ui2::aim::checked_keys() == checks_before );
+    CHECK( ui2::aim::has_deferred_action() );
+}
+
+TEST_CASE( "aim context menu stays inside the display at both resolutions", "[aim][ui]" )
+{
+    const ImVec2 displays[] = { ImVec2( 1920.0f, 1080.0f ), ImVec2( 1366.0f, 768.0f ) };
+    for( const ImVec2 display : displays ) {
+        aim_context_menu_cleanup cleanup;
+        aim_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = display;
+
+        clear_avatar();
+        ui2::aim::reset_session();
+        avatar &you = get_avatar();
+        for( int i = 0; i < 18; ++i ) {
+            REQUIRE( add_tagged_item( you, "rag", "bounds_" + std::to_string( i ) ) != nullptr );
+        }
+        ui2::aim::set_open( true );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            ui2::aim::draw();
+            ImGui::EndFrame();
+        };
+        frame();
+        frame();
+
+        const auto check_menu_inside = [&display]( const char *where ) {
+            INFO( where << " display " << display.x << "x" << display.y );
+            const ui2::aim::aim_context_menu_state &menu =
+                ui2::aim::context_menu_state_for_test();
+            REQUIRE( menu.open );
+            CHECK( menu.window.x0 >= 0.0f );
+            CHECK( menu.window.y0 >= 0.0f );
+            CHECK( menu.window.x1 <= display.x + 0.5f );
+            CHECK( menu.window.y1 <= display.y + 0.5f );
+        };
+
+        aim_snapshot snap = build_aim_snapshot( you );
+        const int first_idx = 0;
+        const aim_rect first_rect = aim_context_row_rect( snap, first_idx );
+        REQUIRE_FALSE( aim_rect_is_empty( first_rect ) );
+        // Rightmost point of the row: the menu must flip/clamp horizontally too.
+        aim_context_right_click( io, first_rect.x1 - 2.0f,
+                                 ( first_rect.y0 + first_rect.y1 ) * 0.5f, frame );
+        frame();
+        check_menu_inside( "first row" );
+        aim_context_key( io, ImGuiKey_Escape, frame );
+
+        REQUIRE( ui2::aim::handle_key( SDLK_END, false ) );
+        frame();
+        frame();
+        snap = build_aim_snapshot( you );
+        const int last_idx = static_cast<int>( snap.rows.size() ) - 1;
+        REQUIRE( last_idx > 0 );
+        REQUIRE( ui2::aim::selected_index() == last_idx );
+        const aim_rect last_rect = aim_context_row_rect( snap, last_idx );
+        REQUIRE_FALSE( aim_rect_is_empty( last_rect ) );
+        aim_context_right_click( io, last_rect.x1 - 2.0f,
+                                 ( last_rect.y0 + last_rect.y1 ) * 0.5f, frame );
+        frame();
+        check_menu_inside( "last row" );
+    }
+}
+
+TEST_CASE( "aim context menu leaves global bindings at the baseline", "[aim][ui]" )
+{
+    // Fixed expectations exported from the baseline keybinding data, never read
+    // back from the live table under test.
+    struct baseline_binding {
+        const char *action;
+        const char *key;
+    };
+    const baseline_binding baseline[] = {
+        { "HELP_KEYBINDINGS", "?" },
+        { "pause", "." },
+        { "open", "o" },
+        { "close", "c" },
+        { "smash", "s" },
+        { "examine", "e" },
+        { "pickup", "g" },
+        { "pickup_all", "," },
+        { "grab", "G" },
+        { "loot", "O" },
+        { "butcher", "B" },
+        { "inventory", "i" },
+        { "compare", "I" },
+        { "apply", "a" },
+        { "wear", "W" },
+        { "take_off", "T" },
+        { "eat", "E" },
+        { "fire", "f" },
+        { "drop", "d" },
+        { "map", "m" },
+        { "messages", "P" },
+        { "craft", "&" },
+        { "wait", "|" },
+        { "imgui_aim", "" },
+    };
+    const auto check_baseline = [&baseline]() {
+        const input_context default_mode( "DEFAULTMODE" );
+        for( const baseline_binding &entry : baseline ) {
+            INFO( "action " << entry.action );
+            CHECK( default_mode.key_bound_to( entry.action, 0, false ) == entry.key );
+        }
+        CHECK( inp_mngr.get_first_char_for_action( "imgui_aim", "DEFAULTMODE" ) == 0 );
+        CHECK( action_ident( ACTION_KEYBINDINGS ) == "HELP_KEYBINDINGS" );
+    };
+    check_baseline();
+
+    aim_context_menu_cleanup cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    clear_avatar();
+    ui2::aim::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "rag", "binding_row" ) != nullptr );
+    ui2::aim::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::aim::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    const aim_snapshot snap = build_aim_snapshot( you );
+    const int rag_idx = aim_row_index_of( snap, "rag" );
+    REQUIRE( rag_idx >= 0 );
+    const aim_rect rag_rect = aim_context_row_rect( snap, rag_idx );
+    REQUIRE_FALSE( aim_rect_is_empty( rag_rect ) );
+    aim_context_right_click( io, ( rag_rect.x0 + rag_rect.x1 ) * 0.5f,
+                             ( rag_rect.y0 + rag_rect.y1 ) * 0.5f, frame );
+    REQUIRE( ui2::aim::context_menu_state_for_test().open );
+    check_baseline();
+}
+
 #endif // TILES

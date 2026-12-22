@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -275,7 +276,10 @@ enum class aim_strip_action : std::uint8_t {
 struct aim_action_binding {
     std::string row_key;
     std::string action_id;
+    std::string label;
     aim_strip_action action = aim_strip_action::use;
+    bool enabled = false;
+    std::string reason;
 };
 
 /// Every row/button rectangle drawn this frame, rebuilt before the list loop.
@@ -366,6 +370,24 @@ int g_container_cursor = -1;
 // Set from draw() once the picker is on screen; the SDL event layer reads it to
 // route Up/Down to the picker instead of the item list behind it.
 bool g_container_picker_visible = false;
+
+// Item-row context menu. One popup id is shared by every row so the position,
+// open state and input gate cannot drift per row: a right click remembers the
+// row key and pointer position, and the menu is drawn after the list.
+bool g_row_menu_requested = false;
+bool g_row_menu_open = false;
+std::string g_row_menu_row_key;
+ImVec2 g_row_menu_pos( 0.0f, 0.0f );
+ui2::aim::aim_context_menu_state g_row_menu_state;
+
+void clear_row_context_menu()
+{
+    g_row_menu_requested = false;
+    g_row_menu_open = false;
+    g_row_menu_row_key.clear();
+    g_row_menu_pos = ImVec2( 0.0f, 0.0f );
+    g_row_menu_state = {};
+}
 
 auto to_kg( units::mass m ) -> double
 {
@@ -1720,6 +1742,7 @@ void toggle()
         g_hit_press = aim_hit_press{};
         g_mouse_clicks.clear();
         g_row_tooltip_timer = {};
+        clear_row_context_menu();
     }
     cata_imgui::trace_note( g_open ? "aim_toggle open=1" : "aim_toggle open=0" );
 }
@@ -1754,6 +1777,7 @@ void set_open( bool open )
         g_hit_press = aim_hit_press{};
         g_mouse_clicks.clear();
         g_row_tooltip_timer = {};
+        clear_row_context_menu();
     }
 }
 
@@ -2033,6 +2057,7 @@ void reset_session()
     g_last_hotkey = ui2::aim::aim_hotkey_event{};
     g_focus_search_pending = false;
     g_clear_search_focus_pending = false;
+    clear_row_context_menu();
 }
 
 void select_row( const aim_snapshot &snap, int index )
@@ -2098,6 +2123,29 @@ auto drawn_row_band_for_test( int row ) -> aim_row_band
 auto hit_table_for_test() -> const aim_hit_table &
 {
     return g_hit_table;
+}
+
+auto inline_row_actions_for_test( const std::string &row_key ) ->
+std::vector<aim_row_action_state>
+{
+    std::vector<aim_row_action_state> states;
+    for( const aim_action_binding &binding : g_action_bindings ) {
+        if( binding.row_key != row_key ) {
+            continue;
+        }
+        states.push_back( aim_row_action_state{
+            .action_id = binding.action_id,
+            .label = binding.label,
+            .enabled = binding.enabled,
+            .reason = binding.reason,
+        } );
+    }
+    return states;
+}
+
+auto context_menu_state_for_test() -> const aim_context_menu_state &
+{
+    return g_row_menu_state;
 }
 
 void revalidate_checks( const aim_snapshot &snap )
@@ -2247,6 +2295,116 @@ auto aim_row_action_offers( const aim_row_action_query &query ) -> aim_row_actio
     actions.container = can_container && idle_ok;
     actions.container_reason = busy_reason( can_container, actions.container_reason );
     return actions;
+}
+
+/// One entry of the shared row-action list. The inline strip and the
+/// right-click context menu iterate this exact vector, so id, label, enabled
+/// state and disabled reason come from one source instead of two copies.
+struct aim_row_action_item {
+    aim_strip_action action = aim_strip_action::use;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+};
+
+auto aim_strip_action_id( aim_strip_action action ) -> const char *
+{
+    switch( action ) {
+        case aim_strip_action::use:
+            return "use";
+        case aim_strip_action::eat:
+            return "eat";
+        case aim_strip_action::wear:
+            return "wear";
+        case aim_strip_action::takeoff:
+            return "takeoff";
+        case aim_strip_action::drop:
+            return "drop";
+        case aim_strip_action::container:
+            return "container";
+    }
+    return "use";
+}
+
+auto aim_strip_action_label( aim_strip_action action ) -> const char *
+{
+    switch( action ) {
+        case aim_strip_action::use:
+            return _( "使用" );
+        case aim_strip_action::eat:
+            return _( "吃" );
+        case aim_strip_action::wear:
+            return _( "穿" );
+        case aim_strip_action::takeoff:
+            return _( "脱" );
+        case aim_strip_action::drop:
+            return _( "丢下" );
+        case aim_strip_action::container:
+            return _( "放入容器" );
+    }
+    return "";
+}
+
+/// The fixed order both surfaces draw. Adding or removing a row action happens
+/// here once, never in the strip and the context menu separately.
+auto aim_row_action_items( const aim_row_actions &actions ) -> std::vector<aim_row_action_item>
+{
+    const aim_strip_action order[] = {
+        aim_strip_action::use, aim_strip_action::eat, aim_strip_action::wear,
+        aim_strip_action::takeoff, aim_strip_action::drop, aim_strip_action::container,
+    };
+    std::vector<aim_row_action_item> items;
+    items.reserve( std::size( order ) );
+    for( const aim_strip_action action : order ) {
+        aim_row_action_item item{
+            .action = action,
+            .action_id = aim_strip_action_id( action ),
+            .label = aim_strip_action_label( action ),
+        };
+        switch( action ) {
+            case aim_strip_action::use:
+                item.enabled = actions.use;
+                item.reason = actions.use_reason;
+                break;
+            case aim_strip_action::eat:
+                item.enabled = actions.eat;
+                item.reason = actions.eat_reason;
+                break;
+            case aim_strip_action::wear:
+                item.enabled = actions.wear;
+                item.reason = actions.wear_reason;
+                break;
+            case aim_strip_action::takeoff:
+                item.enabled = actions.takeoff;
+                item.reason = actions.takeoff_reason;
+                break;
+            case aim_strip_action::drop:
+                item.enabled = actions.drop;
+                item.reason = actions.drop_reason;
+                break;
+            case aim_strip_action::container:
+                item.enabled = actions.container;
+                item.reason = actions.container_reason;
+                break;
+        }
+        items.push_back( std::move( item ) );
+    }
+    return items;
+}
+
+/// Every action disabled with the same refusal (the row no longer resolves).
+auto aim_blocked_row_action_items( const std::string &reason ) ->
+std::vector<aim_row_action_item>
+{
+    aim_row_actions actions;
+    actions.use_reason = reason;
+    actions.eat_reason = reason;
+    actions.wear_reason = reason;
+    actions.takeoff_reason = reason;
+    actions.drop_reason = reason;
+    actions.container_reason = reason;
+    return aim_row_action_items( actions );
 }
 
 auto row_hotkey_enabled( const aim_row_actions &actions, row_hotkey hotkey ) -> bool
@@ -2690,7 +2848,7 @@ auto aim_keybar_context_now( const aim_snapshot &snap, bool focused_row,
         // A modal prompt, the key table or the notification history owns the
         // keys this frame, so the bar does not advertise row actions behind it.
         .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible ||
-                      g_notice_history_shown,
+                      g_notice_history_shown || g_row_menu_open,
         .help_open = g_help_shown,
         .container_picker_open = g_container_picker_visible,
         .window_focused = has_context &&
@@ -3000,6 +3158,7 @@ void draw()
         clear_notice_history_session();
         g_status_hold = {};
         g_status_shown.clear();
+        clear_row_context_menu();
         return;
     }
 
@@ -3326,7 +3485,8 @@ void draw()
         // controls may arm, so a click on the dimmed panel can never fire an
         // action underneath it.
         const bool popup_open = ImGui::IsPopupOpen(
-            "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+                                    "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ||
+                                g_row_menu_open;
         const bool own_window = !popup_open || ImGui::IsWindowFocused(
             ImGuiFocusedFlags_ChildWindows );
         if( enabled && inside && own_window && ImGui::IsMouseClicked( ImGuiMouseButton_Left ) ) {
@@ -3382,7 +3542,7 @@ void draw()
     // release are paired by row key + action id, never by a remembered index.
     auto strip_button = [&]( std::size_t idx, const std::string &action_row_key,
                              const char *action_id, aim_strip_action action, const char *label,
-                             bool enabled ) -> bool {
+                             bool enabled, const std::string &reason ) -> bool {
         char id[96];
         std::snprintf( id, sizeof( id ), "%s##aimact%zu", label, idx );
         ImGui::BeginDisabled( !enabled );
@@ -3408,15 +3568,47 @@ void draw()
                                                             .action_id = action_id,
                                                             .rect = rect,
                                                             .enabled = enabled } );
-        g_action_bindings.push_back( aim_action_binding{ .row_key = action_row_key,
-                                                         .action_id = action_id,
-                                                         .action = action } );
+        g_action_bindings.push_back( aim_action_binding{
+            .row_key = action_row_key,
+            .action_id = action_id,
+            .label = label,
+            .action = action,
+            .enabled = enabled,
+            .reason = reason } );
         // Keep the ruler dump; it still prints the button's real rectangle.
         g_strip_rects.push_back( aim_button_rect{ .label = label,
                                                   .row = static_cast<int>( idx ),
                                                   .x0 = mn.x, .y0 = mn.y, .x1 = mx.x,
                                                   .y1 = mx.y } );
         return nav_fire;
+    };
+
+    // One execution path for every row-action surface (strip button, mouse
+    // table, hotkey and context menu). The action enum comes from the shared
+    // list, so the menu can never run a different operation than the button.
+    auto perform_strip_action = []( const aim_row &row, item &it, aim_strip_action action,
+                                    const char *source ) -> void {
+        switch( action ) {
+            case aim_strip_action::use:
+                queue_row_action( row, row_action::use );
+                break;
+            case aim_strip_action::eat:
+                queue_row_action( row, row_action::eat );
+                break;
+            case aim_strip_action::wear:
+                queue_row_action( row, row_action::wear );
+                break;
+            case aim_strip_action::takeoff:
+                queue_row_action( row, row_action::takeoff );
+                break;
+            case aim_strip_action::drop:
+                request_drop( row, it, source );
+                break;
+            case aim_strip_action::container:
+                g_container_row_key = row_key( row );
+                g_open_container_popup = true;
+                break;
+        }
     };
 
     // Bottom of one row's button group this frame, read back from the rects the
@@ -3442,49 +3634,28 @@ void draw()
         const std::string action_row_key = row_key( row );
         const aim_row_actions actions = aim_row_action_offers(
             { .you = you, .row = row, .it = it, .busy = busy } );
+        const std::vector<aim_row_action_item> items = aim_row_action_items( actions );
 
         std::vector<std::string> disabled;
-        auto action_button = [&]( const char *action_id, aim_strip_action action, const char *label,
-        bool enabled, const std::string &reason, auto &&on_click ) {
+        for( const aim_row_action_item &item : items ) {
             // The button's rectangle goes into the frame's hit table inside
             // strip_button; the mouse click itself is resolved from that table
             // after the whole list has been drawn. Only the keyboard fires here.
-            const bool nav_fired = strip_button( idx, action_row_key, action_id, action, label,
-                                                 enabled );
+            const bool nav_fired = strip_button( idx, action_row_key, item.action_id.c_str(),
+                                                 item.action, item.label.c_str(), item.enabled,
+                                                 item.reason );
             if( nav_fired ) {
-                on_click();
+                perform_strip_action( row, it, item.action, "button" );
             }
-            if( !enabled && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
-                ImGui::SetTooltip( "%s", reason.c_str() );
+            if( !item.enabled &&
+                ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                ImGui::SetTooltip( "%s", item.reason.c_str() );
             }
-            if( !enabled ) {
-                disabled.push_back( std::string( label ) + "：" + reason );
+            if( !item.enabled ) {
+                disabled.push_back( item.label + "：" + item.reason );
             }
             ImGui::SameLine();
-        };
-
-        action_button( "use", aim_strip_action::use, "使用", actions.use, actions.use_reason, [&]() {
-            queue_row_action( row, row_action::use );
-        } );
-        action_button( "eat", aim_strip_action::eat, "吃", actions.eat, actions.eat_reason, [&]() {
-            queue_row_action( row, row_action::eat );
-        } );
-        action_button( "wear", aim_strip_action::wear, "穿", actions.wear, actions.wear_reason, [&]() {
-            queue_row_action( row, row_action::wear );
-        } );
-        action_button( "takeoff", aim_strip_action::takeoff, "脱", actions.takeoff,
-                       actions.takeoff_reason, [&]() {
-            queue_row_action( row, row_action::takeoff );
-        } );
-        action_button( "drop", aim_strip_action::drop, "丢下", actions.drop, actions.drop_reason,
-                       [&]() {
-            request_drop( row, it, "button" );
-        } );
-        action_button( "container", aim_strip_action::container, "放入容器", actions.container,
-                       actions.container_reason, [&]() {
-            g_container_row_key = row_key( row );
-            g_open_container_popup = true;
-        } );
+        }
         ImGui::NewLine();
 
         if( !disabled.empty() ) {
@@ -3510,14 +3681,15 @@ void draw()
     // ambiguous case look like a successful move/merge.
     auto draw_blocked_action_strip = [&]( std::size_t idx, const std::string &reason,
     aim_strip_extent &extent ) {
+        const std::vector<aim_row_action_item> items = aim_blocked_row_action_items( reason );
         ImGui::BeginDisabled();
-        for( const char *label : { "使用", "吃", "穿", "脱", "丢下", "放入容器" } ) {
+        for( const aim_row_action_item &item : items ) {
             char id[96];
-            std::snprintf( id, sizeof( id ), "%s##aimactblk%zu", label, idx );
+            std::snprintf( id, sizeof( id ), "%s##aimactblk%zu", item.label.c_str(), idx );
             ImGui::Button( id );
             const ImVec2 mn = ImGui::GetItemRectMin();
             const ImVec2 mx = ImGui::GetItemRectMax();
-            g_strip_rects.push_back( aim_button_rect{ .label = label,
+            g_strip_rects.push_back( aim_button_rect{ .label = item.label,
                                                       .row = static_cast<int>( idx ),
                                                       .x0 = mn.x, .y0 = mn.y, .x1 = mx.x,
                                                       .y1 = mx.y } );
@@ -3738,7 +3910,7 @@ void draw()
                     // A command Enter chord (Ctrl+Enter = move, Alt+Enter = game)
                     // is never a row activation; Ctrl/Alt+Space is still Space.
                     const bool row_use_key =
-                        !command_enter_down &&
+                        !command_enter_down && !g_row_menu_open &&
                         ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                           ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
                           ImGui::IsKeyPressed( ImGuiKey_Space, false ) );
@@ -3752,8 +3924,12 @@ void draw()
                 const bool row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
                 if( row_right_clicked ) {
                     select_row_at( idx, aim_select_origin::mouse );
+                    g_row_menu_row_key = key;
+                    g_row_menu_pos = ImGui::GetIO().MousePos;
+                    g_row_menu_requested = true;
                 }
-                if( row_hovered && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
+                if( row_hovered && !g_row_menu_open &&
+                    ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
                     const aim_row_resolution resolution = resolve_aim_row( you, row );
                     if( resolution.status == aim_row_resolve_status::ambiguous ) {
                         set_status_notice( resolve_refusal( resolution ) );
@@ -3802,8 +3978,9 @@ void draw()
                                                 ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ||
                                                 ImGui::IsKeyPressed( ImGuiKey_Space, false );
                     const bool checkbox_key = checkbox_focused && enter_or_space &&
-                                              !command_enter_down;
-                    if( !command_enter_down && ( checkbox_pressed || checkbox_key ) ) {
+                                              !command_enter_down && !g_row_menu_open;
+                    if( !command_enter_down && !g_row_menu_open &&
+                        ( checkbox_pressed || checkbox_key ) ) {
                         const bool now_checked = toggle_checked( snap, idx );
                         if( now_checked ) {
                             select_row_at( idx, aim_select_origin::mouse );
@@ -3829,56 +4006,6 @@ void draw()
                 const std::string row_text = badge + shown_name;
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted( row_text.c_str() );
-
-                char ctx_id[64];
-                std::snprintf( ctx_id, sizeof( ctx_id ), "aim_row_context##%zu", idx );
-                if( row_right_clicked ) {
-                    ImGui::OpenPopup( ctx_id );
-                }
-                if( ImGui::BeginPopup( ctx_id ) ) {
-                    const aim_row_resolution resolution = resolve_aim_row( you, row );
-                    const bool can_resolve = resolution.status == aim_row_resolve_status::ok;
-                    const bool can_use = can_resolve &&
-                                         examine_item_menu::rate_action_use( you, *resolution.live ) !=
-                                         examine_item_menu::hint_rating::cant;
-                    ImGui::BeginDisabled( busy || !can_use );
-                    if( ImGui::MenuItem( "使用" ) ) {
-                        queue_row_action( row, row_action::use );
-                    }
-                    ImGui::EndDisabled();
-                    // Drop only opens a confirmation, so it stays available
-                    // while an activity runs (same rule as the D key/button).
-                    ImGui::BeginDisabled( !can_resolve );
-                    if( ImGui::MenuItem( "丢下…" ) ) {
-                        request_drop( row, *resolution.live, "context_menu" );
-                    }
-                    ImGui::EndDisabled();
-                    ImGui::BeginDisabled( busy || !can_resolve );
-                    if( movable && ImGui::MenuItem( "放入容器…" ) ) {
-                        g_container_row_key = row_key( row );
-                        g_open_container_popup = true;
-                    }
-                    ImGui::EndDisabled();
-                    if( !can_resolve ) {
-                        ImGui::Separator();
-                        ImGui::TextWrapped( "%s", resolve_refusal( resolution ).c_str() );
-                    }
-                    ImGui::Separator();
-                    if( movable ) {
-                        char entry[160];
-                        std::snprintf( entry, sizeof( entry ), "移动 %d 件到%s", g_move_amount,
-                                       targets[g_dest_index].label );
-                        ImGui::BeginDisabled( g_move_pending );
-                        if( ImGui::MenuItem( entry ) ) {
-                            queue_move( row, g_move_amount, targets[g_dest_index] );
-                        }
-                        ImGui::EndDisabled();
-                        ImGui::MenuItem( "拖到右侧九宫格也可移动", nullptr, false, false );
-                    } else {
-                        ImGui::MenuItem( "穿戴/持握中的物品需先脱下/收起", nullptr, false, false );
-                    }
-                    ImGui::EndPopup();
-                }
 
                 ImGui::SameLine( 310.0f );
                 ImGui::TextDisabled( "x%d ｜ %.2f kg ｜ %.2f L", row.count, to_kg( row.weight ),
@@ -3980,7 +4107,8 @@ void draw()
         // lost, and always empties the buffer so no click outlives this frame.
         {
             const bool popup_open = ImGui::IsPopupOpen(
-                "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+                                        "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ||
+                                    g_row_menu_open;
             const std::vector<aim_mouse_click> frame_clicks =
                 aim_click_take_frame( g_mouse_clicks, true );
             auto trace_hit = [&]( const char *phase, const aim_hit_target &t,
@@ -4535,6 +4663,128 @@ void draw()
         g_drop_confirm_shown = drop_confirm_open;
     }
 
+    // Item-row context menu. One popup id serves every row: a right click
+    // remembers the row key and pointer position, and the menu is drawn here
+    // after the list so its geometry is not clipped by the aim_list child. The
+    // items come from the same shared row-action list the inline strip draws.
+    {
+        g_row_menu_state = {};
+        g_row_menu_state.pointer = {
+            .x0 = g_row_menu_pos.x, .y0 = g_row_menu_pos.y,
+            .x1 = g_row_menu_pos.x, .y1 = g_row_menu_pos.y,
+        };
+        const char *row_menu_id = "##aim_row_context";
+        if( g_row_menu_requested ) {
+            g_row_menu_requested = false;
+            if( !g_row_menu_row_key.empty() ) {
+                ImGui::OpenPopup( row_menu_id );
+            }
+        }
+        if( !g_row_menu_row_key.empty() ) {
+            const int row_idx = find_row_index( snap, g_row_menu_row_key );
+            const bool has_row = row_idx >= 0;
+            const aim_row_resolution resolution = has_row ?
+                                                  resolve_aim_row( you, snap.rows[static_cast<std::size_t>( row_idx )] ) :
+                                                  aim_row_resolution{};
+            std::vector<aim_row_action_item> menu_items;
+            if( has_row && resolution.status == aim_row_resolve_status::ok ) {
+                menu_items = aim_row_action_items( aim_row_action_offers(
+                { .you = you, .row = snap.rows[static_cast<std::size_t>( row_idx )],
+                  .it = *resolution.live, .busy = busy } ) );
+            } else {
+                const std::string refusal = has_row ? resolve_refusal( resolution ) :
+                                            _( "（物品已变化，请重新选择）" );
+                menu_items = aim_blocked_row_action_items( refusal );
+            }
+            const char *cancel_label = _( "取消" );
+            const ImGuiStyle &style = ImGui::GetStyle();
+            float text_width = ImGui::CalcTextSize( cancel_label ).x;
+            for( const aim_row_action_item &item : menu_items ) {
+                text_width = std::max( text_width,
+                                       ImGui::CalcTextSize( item.label.c_str() ).x );
+            }
+            // Conservative size estimate used only for clamping: the popup
+            // auto-sizes smaller, so the menu stays fully inside the display.
+            const ImVec2 estimate(
+                text_width + style.FramePadding.x * 2.0f + style.WindowPadding.x * 2.0f +
+                32.0f,
+                ( static_cast<float>( menu_items.size() ) + 1.0f ) *
+                ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
+                style.WindowPadding.y * 2.0f + 24.0f );
+            const ImVec2 display = ImGui::GetIO().DisplaySize;
+            ImVec2 menu_pos( g_row_menu_pos.x, g_row_menu_pos.y );
+            // Flip to the left/above the pointer when the menu would spill off
+            // that edge, then clamp to the display for the remaining corners.
+            if( menu_pos.x + estimate.x > display.x ) {
+                menu_pos.x = g_row_menu_pos.x - estimate.x;
+            }
+            if( menu_pos.y + estimate.y > display.y ) {
+                menu_pos.y = g_row_menu_pos.y - estimate.y;
+            }
+            menu_pos.x = std::clamp( menu_pos.x, 0.0f,
+                                     std::max( 0.0f, display.x - estimate.x ) );
+            menu_pos.y = std::clamp( menu_pos.y, 0.0f,
+                                     std::max( 0.0f, display.y - estimate.y ) );
+            ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
+            if( ImGui::BeginPopup( row_menu_id ) ) {
+                g_row_menu_state.valid = true;
+                g_row_menu_state.open = true;
+                g_row_menu_state.row_key = g_row_menu_row_key;
+                const ImVec2 win_pos = ImGui::GetWindowPos();
+                const ImVec2 win_size = ImGui::GetWindowSize();
+                g_row_menu_state.window = {
+                    .x0 = win_pos.x, .y0 = win_pos.y,
+                    .x1 = win_pos.x + win_size.x, .y1 = win_pos.y + win_size.y,
+                };
+                const bool escape_pressed = ImGui::IsKeyPressed( ImGuiKey_Escape, false );
+                for( const aim_row_action_item &item : menu_items ) {
+                    ImGui::BeginDisabled( !item.enabled );
+                    const bool chosen = ImGui::MenuItem( item.label.c_str() );
+                    if( !item.enabled &&
+                        ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                        ImGui::SetTooltip( "%s", item.reason.c_str() );
+                    }
+                    ImGui::EndDisabled();
+                    const ImVec2 item_min = ImGui::GetItemRectMin();
+                    const ImVec2 item_max = ImGui::GetItemRectMax();
+                    g_row_menu_state.items.push_back( aim_row_action_state{
+                        .action_id = item.action_id,
+                        .label = item.label,
+                        .enabled = item.enabled,
+                        .reason = item.reason,
+                        .rect = { .x0 = item_min.x, .y0 = item_min.y,
+                                  .x1 = item_max.x, .y1 = item_max.y },
+                    } );
+                    if( chosen && !escape_pressed && item.enabled && has_row &&
+                        resolution.status == aim_row_resolve_status::ok ) {
+                        perform_strip_action( snap.rows[static_cast<std::size_t>( row_idx )],
+                                              *resolution.live, item.action, "context_menu" );
+                        ImGui::CloseCurrentPopup();
+                    }
+                }
+                ImGui::Separator();
+                const bool cancel_chosen = ImGui::MenuItem( cancel_label );
+                const ImVec2 cancel_min = ImGui::GetItemRectMin();
+                const ImVec2 cancel_max = ImGui::GetItemRectMax();
+                g_row_menu_state.cancel_visible = true;
+                g_row_menu_state.cancel_rect = {
+                    .x0 = cancel_min.x, .y0 = cancel_min.y,
+                    .x1 = cancel_max.x, .y1 = cancel_max.y,
+                };
+                if( cancel_chosen || escape_pressed ) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            g_row_menu_open = ImGui::IsPopupOpen( row_menu_id );
+            if( !g_row_menu_open ) {
+                g_row_menu_row_key.clear();
+            }
+        } else {
+            g_row_menu_open = false;
+        }
+    }
+
     // F1 key table. The modal renders the same catalog the dispatch reads, so a
     // key listed here cannot be a key the panel stopped handling. Escape and F1
     // both close it; neither touches the selection, the checks or the scroll.
@@ -4544,7 +4794,7 @@ void draw()
     const aim_key_entry dismiss_key = aim_key_by_id( aim_key_id::dismiss );
     const aim_keybar_context help_context{
         .popup_open = g_help_shown || g_drop_confirm_shown || g_container_picker_visible ||
-                      g_notice_history_shown,
+                      g_notice_history_shown || g_row_menu_open,
         .help_open = g_help_shown,
     };
     bool help_opened_now = false;

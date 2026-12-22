@@ -171,6 +171,41 @@ auto status_geometry() -> aim_status_geometry;
 /// keep its omitted-count suffix whole.
 auto status_shown_text() -> std::string;
 
+/// One row action as offered by the shared row-action list. The inline action
+/// strip and the right-click context menu both iterate the same list, so
+/// `action_id`, `label`, `enabled` and `reason` are identical on both surfaces.
+struct aim_row_action_state {
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+    aim_rect rect;
+};
+
+/// Context-menu telemetry recorded while the popup is drawn. `items` are the
+/// row's inline actions in strip order (disabled ones included); the cancel
+/// entry is recorded separately because it is not a row action.
+struct aim_context_menu_state {
+    bool valid = false;
+    bool open = false;
+    std::string row_key;
+    aim_rect window;
+    aim_rect pointer;
+    std::vector<aim_row_action_state> items;
+    bool cancel_visible = false;
+    aim_rect cancel_rect;
+};
+
+/// Actions the inline strip drew for `row_key` in the last frame, in strip
+/// order. Test hook: a context-menu regression compares its items with this
+/// exact list instead of a separate expectation.
+auto inline_row_actions_for_test( const std::string &row_key ) ->
+std::vector<aim_row_action_state>;
+
+/// State of the item-row context menu from the last drawn frame. Test hook for
+/// the same-source, hit-rect and bounds assertions.
+auto context_menu_state_for_test() -> const aim_context_menu_state &;
+
 /// Drawn overlay frames an inline action's held footer line stays on screen
 /// before the next queued notice advances: long enough to read (about half a
 /// second at 60 fps), short enough that a refusal still appears quickly.
