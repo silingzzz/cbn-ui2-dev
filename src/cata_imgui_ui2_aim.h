@@ -319,6 +319,10 @@ enum class aim_key_id : std::uint8_t {
     batch_move,
     help_keys,
     dismiss,
+    /// The F1 table's notification-history row. It is not a key: it opens the
+    /// panel's notification history overlay, so the bar and dispatch never own
+    /// it. It sits immediately before `all_bindings`.
+    notice_history,
     /// The F1 table's last row. It is not a key: it opens the legacy global
     /// keybindings screen, so the bar and the dispatch never own it.
     all_bindings,
@@ -443,6 +447,9 @@ struct aim_key_table_geometry {
     /// which is what made the last entry invisible while it was still reachable
     /// with Tab.
     aim_rect footer;
+    /// Rect of the notification-history row drawn immediately above the footer.
+    /// Keeps the "all bindings is last" order checkable on the drawn table too.
+    aim_rect notice_history;
     /// Widest catalog row and the width the body leaves for a row. A row wider
     /// than `row_width` is cut at the right edge: the body has no horizontal
     /// scrollbar, so that tail is text the player cannot read.
@@ -480,6 +487,41 @@ auto all_bindings_pending() -> bool;
 /// (global table -> panel table -> panel). take_deferred_action() calls it; the
 /// tests use it to drive the layering without the legacy UI loop.
 auto reopen_key_table_after_all_bindings() -> void;
+
+/// The F1 table's row immediately before all bindings: a table-only entry
+/// (no key of its own) that opens the notification history overlay.
+/// aim_key_handles() is false for it, so the key bar and dispatch never list
+/// it. Its action is exactly "通知历史…".
+auto aim_key_table_notice_history() -> aim_key_entry;
+
+/// Activate the notification-history row: close the key table and open the
+/// notification history overlay on the next drawn frame. The drawn button
+/// calls it; tests use it to assert the state switch without a click.
+auto activate_key_table_notice_history() -> void;
+
+/// Raw notification texts kept for this panel session, newest first, capped
+/// at 50 entries. Repeats folded into an omitted count appear once per press,
+/// and notices dropped by the queue overflow still appear with their raw text.
+auto notice_history_entries() -> std::vector<std::string>;
+
+/// True once more than 50 notifications were emitted this session and the
+/// oldest were dropped; the history overlay then shows its top note.
+auto notice_history_truncated() -> bool;
+
+/// Whether the notification history overlay was open in the last drawn frame.
+auto notice_history_open() -> bool;
+
+/// The top note exactly as the last drawn frame rendered it ("仅保留最近 50 条"),
+/// or empty when nothing was dropped.
+auto notice_history_shown_note() -> std::string;
+
+/// The empty-state line exactly as the last drawn frame rendered it ("暂无通知"),
+/// or empty when the overlay showed entries instead.
+auto notice_history_shown_empty_text() -> std::string;
+
+/// Screen-space rectangle of the notification history popup in the last drawn
+/// frame; invalid when the overlay is closed.
+auto notice_history_window() -> aim_rect;
 
 /// Last key the panel actually dispatched, for the "bar text vs handled keys"
 /// regression. `dismiss` is a real key, so an explicit has_last_handled_key()
