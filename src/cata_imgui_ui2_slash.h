@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "cata_imgui_ui2_list.h"
+
 namespace ui2
 {
 namespace slash
@@ -41,10 +43,15 @@ struct debug_state {
     std::vector<std::string> checked[2];
     std::string status;
     bool status_error = false;
+    ui2::list::viewport viewport[2];
 };
 auto debug_state_for_test() -> debug_state;
 /// Test hook: seed a pane's selection without driving the ImGui overlay.
 void set_debug_checked_for_test( int pane, std::vector<std::string> keys );
+/// Test hook: seed the shared list viewport used by one pane.
+void set_debug_viewport_for_test( int pane, ui2::list::viewport viewport );
+/// Test hook: run the exact page flip the list buttons use.
+void debug_page_for_test( int pane, bool next, int total );
 
 /// Clear selection/notice state on a new game session.
 void reset_session();

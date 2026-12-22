@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <utility>
 
 #include "catacharset.h"
 #include "string_formatter.h"
@@ -144,6 +145,129 @@ auto reset_view( viewport &view ) -> void
 {
     view.selected = 0;
     view.start = 0;
+}
+
+auto clamp_view( viewport &view, size_t total ) -> void
+{
+    if( total == 0 ) {
+        view.selected = 0;
+        view.start = 0;
+        return;
+    }
+    const int count = static_cast<int>( total );
+    const int page = page_size( view.maxitems );
+    view.selected = std::clamp( view.selected, 0, count - 1 );
+    const int max_start = ( ( count - 1 ) / page ) * page;
+    view.start = std::clamp( view.start, 0, max_start );
+    if( view.selected < view.start || view.selected >= view.start + page ) {
+        view.start = ( view.selected / page ) * page;
+    }
+}
+
+auto ordered_before( const sort_key &lhs, const sort_key &rhs, sort_order order ) -> bool
+{
+    switch( order ) {
+        case sort_order::weight:
+            if( lhs.weight != rhs.weight ) {
+                return lhs.weight > rhs.weight;
+            }
+            break;
+        case sort_order::volume:
+            if( lhs.volume != rhs.volume ) {
+                return lhs.volume > rhs.volume;
+            }
+            break;
+        case sort_order::count:
+            if( lhs.count != rhs.count ) {
+                return lhs.count > rhs.count;
+            }
+            break;
+        case sort_order::name:
+            break;
+    }
+    if( lhs.category != rhs.category ) {
+        return lhs.category < rhs.category;
+    }
+    return lhs.name < rhs.name;
+}
+
+auto sorted_indices( std::vector<int> indices,
+                     const std::function<sort_key( int )> &key_of,
+                     sort_order order ) -> std::vector<int>
+{
+    if( !key_of || indices.size() < 2 ) {
+        return indices;
+    }
+    std::stable_sort( indices.begin(), indices.end(),
+    [&key_of, order]( int lhs, int rhs ) {
+        return ordered_before( key_of( lhs ), key_of( rhs ), order );
+    } );
+    return indices;
+}
+
+auto view_indices( size_t count, const view_query &query ) -> std::vector<int>
+{
+    std::vector<int> kept = filtered_indices( count, query.keep );
+    if( !query.key_of || kept.size() < 2 ) {
+        return kept;
+    }
+    const auto key_of_index = [&query]( int index ) {
+        return query.key_of( static_cast<size_t>( index ) );
+    };
+    if( !query.parent_of ) {
+        return sorted_indices( std::move( kept ), key_of_index, query.order );
+    }
+    // Tree order: sort siblings inside each parent subtree and keep every
+    // surviving parent ahead of its children. A child whose parent was filtered
+    // out is promoted to the root group instead of disappearing.
+    std::vector<int> parents( count, -1 );
+    for( const int kept_index : kept ) {
+        const auto index = static_cast<size_t>( kept_index );
+        if( index < count ) {
+            parents[index] = query.parent_of( index );
+        }
+    }
+    std::vector<int> position( count, -1 );
+    for( std::size_t pos = 0; pos < kept.size(); ++pos ) {
+        position[static_cast<size_t>( kept[pos] )] = static_cast<int>( pos );
+    }
+    std::vector<std::vector<int>> children( kept.size() );
+    std::vector<int> roots;
+    for( std::size_t pos = 0; pos < kept.size(); ++pos ) {
+        int parent = parents[static_cast<size_t>( kept[pos] )];
+        while( parent >= 0 ) {
+            if( parent < static_cast<int>( count ) &&
+                position[static_cast<size_t>( parent )] >= 0 ) {
+                children[static_cast<size_t>( position[static_cast<size_t>( parent )] )]
+                .push_back( static_cast<int>( pos ) );
+                break;
+            }
+            parent = parent < static_cast<int>( count ) ?
+                     parents[static_cast<size_t>( parent )] : -1;
+        }
+        if( parent < 0 ) {
+            roots.push_back( static_cast<int>( pos ) );
+        }
+    }
+    std::vector<int> ordered;
+    ordered.reserve( kept.size() );
+    std::function<void( std::vector<int> )> append_group =
+    [&]( std::vector<int> group ) {
+        std::stable_sort( group.begin(), group.end(),
+        [&]( int lhs, int rhs ) {
+            return ordered_before( key_of_index( kept[static_cast<std::size_t>( lhs )] ),
+                                   key_of_index( kept[static_cast<std::size_t>( rhs )] ),
+                                   query.order );
+        } );
+        for( const int pos : group ) {
+            ordered.push_back( kept[static_cast<std::size_t>( pos )] );
+            if( !children[static_cast<std::size_t>( pos )].empty() ) {
+                append_group( std::move( children[static_cast<std::size_t>( pos )] ) );
+            }
+        }
+    };
+    append_group( std::move( roots ) );
+    return ordered;
 }
 
 auto letter_cell( const std::string &label ) -> std::string

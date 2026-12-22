@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined( TILES )
@@ -170,6 +171,158 @@ TEST_CASE( "ui2 list viewport is safe with a zero page size", "[ui2_list]" )
     empty.move_up( 0 );
     CHECK( empty.selected == 0 );
     CHECK( empty.visible_end( 0 ) == 0 );
+}
+
+TEST_CASE( "ui2 list sorting frees weight volume and count by fixed order", "[ui2_list]" )
+{
+    // Fixed keys, not derived from any live snapshot: ties fall back to
+    // category then name and keep source order only for complete ties.
+    const std::vector<ui2::list::sort_key> keys = {
+        { .category = "a", .name = "b", .weight = 2_gram, .volume = 10_ml, .count = 1 },
+        { .category = "a", .name = "a", .weight = 2_gram, .volume = 20_ml, .count = 3 },
+        { .category = "b", .name = "c", .weight = 5_gram, .volume = 5_ml, .count = 2 },
+    };
+    const auto key_of = [&keys]( std::size_t index ) {
+        return keys[index];
+    };
+    const auto all = []( std::size_t ) {
+        return true;
+    };
+
+    const auto by_name = ui2::list::view_indices( keys.size(), {
+        .keep = all,
+        .key_of = key_of,
+        .order = ui2::list::sort_order::name,
+    } );
+    CHECK( by_name == std::vector<int>{ 1, 0, 2 } );
+
+    const auto by_weight = ui2::list::view_indices( keys.size(), {
+        .keep = all,
+        .key_of = key_of,
+        .order = ui2::list::sort_order::weight,
+    } );
+    CHECK( by_weight == std::vector<int>{ 2, 1, 0 } );
+
+    const auto by_volume = ui2::list::view_indices( keys.size(), {
+        .keep = all,
+        .key_of = key_of,
+        .order = ui2::list::sort_order::volume,
+    } );
+    CHECK( by_volume == std::vector<int>{ 1, 0, 2 } );
+
+    const auto by_count = ui2::list::view_indices( keys.size(), {
+        .keep = all,
+        .key_of = key_of,
+        .order = ui2::list::sort_order::count,
+    } );
+    CHECK( by_count == std::vector<int>{ 1, 2, 0 } );
+
+    // Filtering and name ordering share the same entry truly: an already
+    // name-ordered source returns the exact indices filtered_indices() keeps.
+    const auto keep_middle = []( std::size_t index ) {
+        return index == 0 || index == 2;
+    };
+    const auto filtered = ui2::list::filtered_indices( keys.size(), keep_middle );
+    CHECK( filtered == std::vector<int>{ 0, 2 } );
+    const auto shared = ui2::list::view_indices( keys.size(), {
+        .keep = keep_middle,
+        .key_of = key_of,
+        .order = ui2::list::sort_order::name,
+    } );
+    CHECK( shared == filtered );
+}
+
+TEST_CASE( "ui2 list tree sort keeps a parent ahead of its own children", "[ui2_list]" )
+{
+    // Rows are in storage pre-order: 0 and 3 are roots, 1/2 belong to 0 and
+    // 4 belongs to 3. Sorting by name must reorder sibling groups without
+    // separating a parent from its children.
+    const std::vector<std::pair<ui2::list::sort_key, int>> rows = {
+        { { .category = "c", .name = "b" }, -1 },
+        { { .category = "c", .name = "z" }, 0 },
+        { { .category = "c", .name = "a" }, 0 },
+        { { .category = "c", .name = "a" }, -1 },
+        { { .category = "c", .name = "m" }, 3 },
+        { { .category = "c", .name = "c" }, -1 },
+    };
+    const auto all = []( std::size_t ) {
+        return true;
+    };
+    const auto nonempty = [&rows]( std::size_t index ) {
+        return index < rows.size();
+    };
+    const auto key_of = [&rows]( std::size_t index ) {
+        return rows[index].first;
+    };
+    const auto parent_of = [&rows]( std::size_t index ) {
+        return rows[index].second;
+    };
+    const auto ordered = ui2::list::view_indices( rows.size(), {
+        .keep = all,
+        .key_of = key_of,
+        .order = ui2::list::sort_order::name,
+        .parent_of = parent_of,
+    } );
+    CHECK( ordered == std::vector<int>{ 3, 4, 0, 2, 1, 5 } );
+
+    // A child whose parent was filtered out is promoted to the root group,
+    // so filtering still finds the matching item instead of dropping it.
+    const auto keep_children = [&]( std::size_t index ) {
+        return nonempty( index ) && ( index == 1 || index == 2 );
+    };
+    const auto promoted = ui2::list::view_indices( rows.size(), {
+        .keep = keep_children,
+        .key_of = key_of,
+        .order = ui2::list::sort_order::name,
+        .parent_of = parent_of,
+    } );
+    CHECK( promoted == std::vector<int>{ 2, 1 } );
+}
+
+TEST_CASE( "ui2 list clamp keeps focus and page valid over thirty rows", "[ui2_list]" )
+{
+    ui2::list::viewport view;
+    view.maxitems = 10;
+    view.selected = 27;
+    view.start = 0;
+    ui2::list::clamp_view( view, 35 );
+    CHECK( view.selected == 27 );
+    CHECK( view.start == 20 );
+
+    // Shrinking the page keeps the selected row visible instead of resetting it.
+    view.maxitems = 20;
+    ui2::list::clamp_view( view, 35 );
+    CHECK( view.selected == 27 );
+    CHECK( view.start == 20 );
+
+    // Stale selection and start are clamped when the filtered view shrinks.
+    view.maxitems = 10;
+    view.selected = 27;
+    view.start = 20;
+    ui2::list::clamp_view( view, 12 );
+    CHECK( view.selected == 11 );
+    CHECK( view.start == 10 );
+
+    // Paging over 35 rows follows the shared wrap rules; the checked key is
+    // owned outside the viewport so flipping pages cannot clear it.
+    view.maxitems = 10;
+    view.selected = 0;
+    view.start = 0;
+    view.next_page( 35 );
+    CHECK( view.start == 10 );
+    CHECK( view.selected == 10 );
+    view.next_page( 35 );
+    CHECK( view.start == 20 );
+    view.next_page( 35 );
+    CHECK( view.start == 30 );
+    view.next_page( 35 );
+    CHECK( view.start == 0 );
+    view.prev_page( 35 );
+    CHECK( view.start == 30 );
+    CHECK( view.selected == 30 );
+    ui2::list::clamp_view( view, 0 );
+    CHECK( view.selected == 0 );
+    CHECK( view.start == 0 );
 }
 
 TEST_CASE( "ui2 list row colors follow focus, parent and pick state", "[ui2_list]" )

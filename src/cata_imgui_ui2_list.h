@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "color.h"
+#include "units.h"
 
 #if defined( TILES )
 // Only declared here: including imgui.h from this widely used header would put
@@ -60,6 +61,51 @@ auto true_index( const std::vector<int> &indices, int display ) -> int;
 
 /// Put the focus back on the first row after the view was rebuilt.
 auto reset_view( viewport &view ) -> void;
+
+/// Keep the focus and page inside `total` rows after a rebuild or resize.
+auto clamp_view( viewport &view, size_t total ) -> void;
+
+/// Sort vocabulary shared by every ui2 list.
+enum class sort_order {
+    name = 0,
+    weight,
+    volume,
+    count,
+};
+
+/// The comparable projection of one row into the shared list order. Only the
+/// primary field for `sort_order` is compared; ties fall back to category and
+/// name, and stable_sort keeps source order for complete ties.
+struct sort_key {
+    std::string category;
+    std::string name;
+    units::mass weight = 0_gram;
+    units::volume volume = 0_ml;
+    int count = 0;
+};
+
+/// Shared primary ordering: weight/volume/count descending, then category and
+/// name ascending. `sort_order::name` orders by category and name only.
+auto ordered_before( const sort_key &lhs, const sort_key &rhs, sort_order order ) -> bool;
+
+/// Stable-sort display positions source rows by the shared order.
+auto sorted_indices( std::vector<int> indices,
+                     const std::function<sort_key( int )> &key_of,
+                     sort_order order ) -> std::vector<int>;
+
+/// Filter + sort query consumed by every list panel.
+struct view_query {
+    std::function<bool( size_t )> keep;
+    std::function<sort_key( size_t )> key_of;
+    sort_order order = sort_order::name;
+    /// Optional containment: parent source row index, or -1 for a root row.
+    /// When set, siblings share one sorted group under their surviving parent
+    /// so a parent row always stays followed by its own children.
+    std::function<int( size_t )> parent_of;
+};
+
+/// The shared list entry: source rows kept by filter and ordered by sort order.
+auto view_indices( size_t count, const view_query &query ) -> std::vector<int>;
 
 /// The fixed cells of a row skeleton. The owner fills them from its own model.
 struct row_cells {

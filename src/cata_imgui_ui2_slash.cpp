@@ -16,7 +16,9 @@
 #include "avatar.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_gear.h"
+#include "cata_imgui_ui2_list.h"
 #include "item.h"
+#include "output.h"
 #include "slash_inventory.h"
 #include "uistate.h"
 #include "units.h"
@@ -26,10 +28,11 @@ namespace
 
 struct pane_state {
     slash_source source;
-    slash_sort sort = slash_sort::name;
+    ui2::list::sort_order sort = ui2::list::sort_order::name;
     char filter[64] = {};
     std::string last_filter;
     std::vector<std::string> checked;
+    ui2::list::viewport viewport;
 };
 
 bool g_open = false;
@@ -178,6 +181,7 @@ void prune_checks( pane_state &pane, const slash_snapshot &snap )
     if( filter_now != pane.last_filter ) {
         pane.checked.clear();
         pane.last_filter = filter_now;
+        ui2::list::reset_view( pane.viewport );
     }
     for( auto it = pane.checked.begin(); it != pane.checked.end(); ) {
         if( row_by_key( snap, *it ) == nullptr ) {
@@ -186,6 +190,19 @@ void prune_checks( pane_state &pane, const slash_snapshot &snap )
             ++it;
         }
     }
+}
+
+auto has_checked_ancestor( const pane_state &pane, const slash_snapshot &snap,
+                           const slash_row &row ) -> bool
+{
+    for( int parent = row.parent_index;
+         parent >= 0 && parent < static_cast<int>( snap.rows.size() );
+         parent = snap.rows[static_cast<std::size_t>( parent )].parent_index ) {
+        if( is_checked( pane, slash_row_key( snap.rows[static_cast<std::size_t>( parent )] ) ) ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 auto checked_totals( const pane_state &pane, const slash_snapshot &snap, units::mass &weight,
@@ -197,6 +214,11 @@ auto checked_totals( const pane_state &pane, const slash_snapshot &snap, units::
     for( const std::string &key : pane.checked ) {
         const slash_row *row = row_by_key( snap, key );
         if( row == nullptr ) {
+            continue;
+        }
+        // Selecting a container row already carries its contents; do not count
+        // or move checked children twice.
+        if( has_checked_ancestor( pane, snap, *row ) ) {
             continue;
         }
         ++rows;
@@ -292,6 +314,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                 if( ImGui::Selectable( label, pane.source.kind == kind ) ) {
                     pane.source.kind = kind;
                     pane.checked.clear();
+                    ui2::list::reset_view( pane.viewport );
                 }
             }
             // Container sources are listed directly instead of adding a second
@@ -315,6 +338,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                     pane.source.kind = slash_source_kind::container;
                     pane.source.container = *ref;
                     pane.checked.clear();
+                    ui2::list::reset_view( pane.viewport );
                 }
                 if( !ref ) {
                     ImGui::EndDisabled();
@@ -334,6 +358,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                                            offset_index == i ) ) {
                         pane.source.offset = aim_move_targets()[static_cast<std::size_t>( i )].offset;
                         pane.checked.clear();
+                        ui2::list::reset_view( pane.viewport );
                     }
                 }
                 ImGui::EndCombo();
@@ -347,7 +372,8 @@ void draw_pane( int index, const slash_snapshot &snap )
         if( ImGui::BeginCombo( "##sort", sort_labels[sort_index] ) ) {
             for( int i = 0; i < 4; ++i ) {
                 if( ImGui::Selectable( sort_labels[i], sort_index == i ) ) {
-                    pane.sort = static_cast<slash_sort>( i );
+                    pane.sort = static_cast<ui2::list::sort_order>( i );
+                    ui2::list::reset_view( pane.viewport );
                 }
             }
             ImGui::EndCombo();
@@ -387,6 +413,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                     pane.source.kind = slash_source_kind::container;
                     pane.source.container = *option.ref;
                     pane.checked.clear();
+                    ui2::list::reset_view( pane.viewport );
                 }
                 used_width += button_width;
             }
@@ -414,39 +441,106 @@ void draw_pane( int index, const slash_snapshot &snap )
 
         ImGui::Separator();
         if( ImGui::BeginChild( "list", ImVec2( 0.0f, 0.0f ), true ) ) {
-            const std::vector<std::size_t> visible =
-                slash_visible_rows( snap, pane.filter, pane.sort );
+            const ui2::list::view_query query{
+                .keep = [&snap, &pane]( std::size_t i ) {
+                    return slash_row_matches( snap.rows[i], pane.filter );
+                },
+                .key_of = [&snap]( std::size_t i ) {
+                    return slash_sort_key( snap.rows[i] );
+                },
+                .order = pane.sort,
+                .parent_of = [&snap]( std::size_t i ) {
+                    return snap.rows[i].parent_index;
+                },
+            };
+            const std::vector<int> visible = ui2::list::view_indices( snap.rows.size(), query );
             if( visible.empty() ) {
                 ImGui::Dummy( ImVec2( 0.0f, 24.0f ) );
                 ImGui::TextDisabled( snap.rows.empty() ? "（此位置没有物品）" : "（没有匹配的物品）" );
             } else {
+                const float row_height = std::max( 1.0f, ImGui::GetFrameHeightWithSpacing() );
+                const float footer_height = ImGui::GetFrameHeightWithSpacing();
+                pane.viewport.maxitems = std::max(
+                    1, static_cast<int>( ( ImGui::GetContentRegionAvail().y - footer_height ) /
+                                         row_height ) );
+                ui2::list::clamp_view( pane.viewport, visible.size() );
+                const int page = std::max( 1, pane.viewport.maxitems );
+                const int pages = ( static_cast<int>( visible.size() ) + page - 1 ) / page;
+                const int current_page = pane.viewport.start / page + 1;
+                if( ImGui::SmallButton( "上页##slash_prev" ) ) {
+                    pane.viewport.prev_page( visible.size() );
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled( "第 %d / %d 页 · %d 行", current_page, pages,
+                                     static_cast<int>( visible.size() ) );
+                ImGui::SameLine();
+                if( ImGui::SmallButton( "下页##slash_next" ) ) {
+                    pane.viewport.next_page( visible.size() );
+                }
+
+                const float list_width = ImGui::GetContentRegionAvail().x;
                 std::string last_category;
-                for( const std::size_t idx : visible ) {
-                    const slash_row &row = snap.rows[idx];
-                    if( pane.sort == slash_sort::name && row.category_name != last_category ) {
+                const int start = pane.viewport.start;
+                const int limit = pane.viewport.visible_end( visible.size() );
+                for( int display = start; display < limit; ++display ) {
+                    const int snapshot_index = ui2::list::true_index( visible, display );
+                    if( snapshot_index < 0 ) {
+                        continue;
+                    }
+                    const slash_row &row = snap.rows[static_cast<std::size_t>( snapshot_index )];
+                    if( pane.sort == ui2::list::sort_order::name && row.depth == 0 &&
+                        row.category_name != last_category ) {
                         last_category = row.category_name;
                         ImGui::Spacing();
                         ImGui::TextDisabled( "▸ %s", last_category.c_str() );
                     }
                     const std::string key = slash_row_key( row );
-                    bool checked = is_checked( pane, key );
-                    ImGui::PushID( static_cast<int>( idx ) );
-                    if( ImGui::Checkbox( "##check", &checked ) ) {
-                        toggle_checked( pane, key );
+                    const bool checked = is_checked( pane, key );
+                    const bool has_parent = row.depth > 0;
+                    auto parent_picked = false;
+                    auto parent_all_children_picked = false;
+                    if( has_parent && row.parent_index >= 0 &&
+                        row.parent_index < static_cast<int>( snap.rows.size() ) ) {
+                        const slash_row &parent =
+                            snap.rows[static_cast<std::size_t>( row.parent_index )];
+                        parent_picked = is_checked( pane, slash_row_key( parent ) );
+                        parent_all_children_picked = parent_picked;
+                        for( const slash_row &candidate : snap.rows ) {
+                            if( candidate.parent_index == row.parent_index &&
+                                !is_checked( pane, slash_row_key( candidate ) ) ) {
+                                parent_all_children_picked = false;
+                                break;
+                            }
+                        }
                     }
-                    ImGui::SameLine( 0.0f, 6.0f );
-                    char label[320];
-                    std::snprintf( label, sizeof( label ), "%s ×%d ｜ %.2f kg ｜ %.2f L",
-                                   row.name.c_str(), row.count, to_kg( row.weight ),
-                                   to_l( row.volume ) );
-                    if( ImGui::Selectable( label, checked ) ) {
-                        toggle_checked( pane, key );
-                    }
+                    const bool focused = display == pane.viewport.selected;
+                    std::string display_name =
+                        std::string( static_cast<std::size_t>( std::max( 0, row.depth ) ) * 2, ' ' ) +
+                        remove_color_tags( row.name );
+                    char suffix[192];
+                    std::snprintf( suffix, sizeof( suffix ), " ×%d ｜ %.2f kg ｜ %.2f L",
+                                   row.count, to_kg( row.weight ), to_l( row.volume ) );
+                    display_name += suffix;
                     if( !row.origin_label.empty() ) {
-                        ImGui::SameLine( 0.0f, 8.0f );
-                        ImGui::TextDisabled( "[%s]", row.origin_label.c_str() );
+                        display_name += "  [" + row.origin_label + "]";
                     }
-                    ImGui::PopID();
+                    const ui2::list::row_cells cells{
+                        .letter = ui2::list::letter_cell( " " ),
+                        .parent_marker = ui2::list::parent_marker( has_parent ),
+                        .selection_mark = ui2::list::selection_mark( checked, false ),
+                        .name = std::move( display_name ),
+                    };
+                    const ui2::list::row_colors colors = ui2::list::colors_for(
+                        focused, row.color, has_parent, parent_picked,
+                        parent_all_children_picked, checked );
+                    const ui2::list::row_event event = ui2::list::draw_row(
+                        display, list_width, focused, cells, colors );
+                    if( event.clicked ) {
+                        pane.viewport.selected = display;
+                        toggle_checked( pane, key );
+                    } else if( event.hovered ) {
+                        pane.viewport.selected = display;
+                    }
                 }
             }
         }
@@ -524,13 +618,33 @@ void set_legacy_opener_for_test( legacy_opener opener )
 auto debug_state_for_test() -> debug_state
 {
     return { .checked = { g_panes[0].checked, g_panes[1].checked },
-             .status = g_status, .status_error = g_status_error };
+             .status = g_status, .status_error = g_status_error,
+             .viewport = { g_panes[0].viewport, g_panes[1].viewport } };
 }
 
 void set_debug_checked_for_test( int pane, std::vector<std::string> keys )
 {
     if( pane >= 0 && pane < 2 ) {
         g_panes[pane].checked = std::move( keys );
+    }
+}
+
+void set_debug_viewport_for_test( int pane, ui2::list::viewport viewport )
+{
+    if( pane >= 0 && pane < 2 ) {
+        g_panes[pane].viewport = viewport;
+    }
+}
+
+void debug_page_for_test( int pane, bool next, int total )
+{
+    if( pane < 0 || pane >= 2 || total < 0 ) {
+        return;
+    }
+    if( next ) {
+        g_panes[pane].viewport.next_page( static_cast<std::size_t>( total ) );
+    } else {
+        g_panes[pane].viewport.prev_page( static_cast<std::size_t>( total ) );
     }
 }
 
