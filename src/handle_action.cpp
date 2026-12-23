@@ -1972,6 +1972,9 @@ bool game::handle_action()
         ui2::zone::run_map_select_flow();
         return false;
     }
+    if( ui2::zone::take_deferred_action() ) {
+        return false;
+    }
     if( ui2::aim::poll_activity_hold() ) {
         // The activity finished; the overlay was just restored. Do not feed the
         // synthetic wake event into an action.

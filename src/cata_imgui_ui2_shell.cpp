@@ -270,6 +270,12 @@ auto shell_escape_action( const escape_state &state ) -> escape_action
 
 auto handle_escape( bool text_input ) -> bool
 {
+    // Map rectangle selection is its own layer: one Escape cancels the framing
+    // and keeps the zone panel open; a second Escape closes the panel.
+    if( ui2::zone::is_selecting() ) {
+        ui2::zone::cancel_map_select();
+        return true;
+    }
     const bool has_context = ImGui::GetCurrentContext() != nullptr;
     const escape_action action = shell_escape_action( {
         .text_input = text_input,

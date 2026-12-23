@@ -29,6 +29,7 @@ void reset_session()
     ui2::slash::reset_session();
     ui2::craft::reset_session();
     ui2::messages::reset_session();
+    ui2::zone::reset_session();
     ui2::missions::reset_session();
     ui2::trade::reset_session();
     ui2::veh::reset_session();

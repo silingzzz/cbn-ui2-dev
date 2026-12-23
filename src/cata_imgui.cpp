@@ -31,6 +31,7 @@
 #include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_trade.h"
 #include "cata_imgui_ui2_world.h"
+#include "cata_imgui_ui2_zone.h"
 #include "avatar.h"
 #include "calendar.h"
 #include "debug.h"
@@ -1057,6 +1058,21 @@ auto process_event( const SDL_Event &event ) -> bool
                                             ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
                 return consume_key( "character_key" );
             }
+            // The zone panel layers its F1 table, confirmation, text inputs and
+            // list navigation here. While a map rectangle is being selected the
+            // panel declines every key except Escape-cancel, and the early
+            // passthrough below hands the rest of the keyboard to the map.
+            if( g_open && ui2::zone::is_open() &&
+                ui2::zone::handle_key( static_cast<int>( event.key.key ),
+                                       ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                       ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "zone_key" );
+            }
+            if( ui2::zone::is_selecting() ) {
+                key_owner_table[slot] = KEY_OWNER_GAME;
+                trace_key( event, "zone_map_select_passthrough" );
+                return false;
+            }
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::shell::handle_escape( io.WantTextInput ) ) {
                 return consume_key( "shell_escape" );
@@ -1146,6 +1162,9 @@ auto process_event( const SDL_Event &event ) -> bool
     switch( event.type ) {
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {
+            if( ui2::zone::is_selecting() ) {
+                return false;
+            }
             if( g_mouse_passthrough ) {
                 return pointer_over_interactive_window( event_mouse );
             }
@@ -1175,6 +1194,9 @@ auto process_event( const SDL_Event &event ) -> bool
         }
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_WHEEL:
+            if( ui2::zone::is_selecting() ) {
+                return false;
+            }
             if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::pickup_panel::is_open() ) {
                 ui2::pickup_panel::handle_wheel( event.wheel.y );
                 return true;
@@ -1399,6 +1421,11 @@ auto want_capture_mouse( bool pointer_over_interactive ) -> bool
 {
     // Geometric form: the caller already did the per-window hit test. The
     // no-argument overload feeds the live ImGui pointer through this one.
+    // During zone rectangle selection the map owns the mouse even over the
+    // shell bar rectangle.
+    if( ui2::zone::is_selecting() ) {
+        return false;
+    }
     return mouse_owned_by_overlay( g_open, pointer_over_interactive );
 }
 
@@ -1440,8 +1467,10 @@ auto want_capture_keyboard() -> bool
     // passive HUD, so the keyboard goes back to the world. Legacy popup scopes
     // hide the overlay first, so they never reach this predicate. The settings
     // overlay is modal too: walking the map behind it would hide the very
-    // setting the player is changing.
-    return g_open && ( ui2::shell::any_open() || ui2::settings::is_open() );
+    // setting the player is changing. While the zone panel is selecting a map
+    // rectangle its still-open logical panel must not keep the keyboard.
+    return g_open && ( ( ui2::shell::any_open() && !ui2::zone::is_selecting() ) ||
+                       ui2::settings::is_open() );
 }
 
 auto want_text_input() -> bool
