@@ -1937,4 +1937,162 @@ TEST_CASE( "trade empty list prompt wraps inside the left column", "[ui][trade]"
     ui2::shell::close_all();
     ui2::reset_session();
 }
+
+TEST_CASE( "trade row action catalog is shared by inline controls and context menu",
+           "[ui][trade]" )
+{
+    struct trade_row_action_cleanup {
+        ~trade_row_action_cleanup() {
+            ui2::trade::set_open( false );
+            ui2::shell::close_all();
+            ui2::reset_session();
+        }
+    } cleanup;
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_all_state();
+    ui2::reset_session();
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    for( int copy = 0; copy < 2; ++copy ) {
+        auto fresh = item::spawn( "paper" );
+        fresh->set_var( "trade_row_action_tag", "pair" );
+        fresh->set_owner( talker_npc );
+        talker_npc.i_add( std::move( fresh ) );
+    }
+    // Keep the list multi-row so the focused-row snapshot is tested against a
+    // non-last row, not just the loop's last iteration.
+    auto trailing = item::spawn( "rag" );
+    trailing->set_var( "trade_row_action_tag", "tail" );
+    trailing->set_owner( talker_npc );
+    talker_npc.i_add( std::move( trailing ) );
+
+    int pair_index = -1;
+    int pair_visible_index = -1;
+    int first_visible_index = -1;
+    int last_visible_index = -1;
+    int visible_before = 0;
+    const npc_trading::trade_state preview = ui2::trade::build_preview( talker_npc );
+    for( std::size_t i = 0; i < preview.theirs.size(); ++i ) {
+        const item_pricing &ip = preview.theirs[i];
+        const int max_qty = ip.charges > 0 ? ip.charges : std::max( ip.count, 1 );
+        if( max_qty >= 2 ) {
+            pair_index = static_cast<int>( i );
+            pair_visible_index = visible_before;
+        }
+        if( !ip.locs.empty() && ip.locs.front() != nullptr ) {
+            if( first_visible_index < 0 ) {
+                first_visible_index = static_cast<int>( i );
+            }
+            last_visible_index = static_cast<int>( i );
+            ++visible_before;
+        }
+    }
+    REQUIRE( pair_index >= 0 );
+    REQUIRE( pair_visible_index >= 0 );
+    REQUIRE( visible_before >= 2 );
+    REQUIRE( first_visible_index >= 0 );
+    REQUIRE( first_visible_index < last_visible_index );
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    const auto check_same_source = []( const std::vector<ui2::trade::row_action_item> &inline_items,
+    const std::vector<ui2::trade::row_action_item> &menu_items ) {
+        REQUIRE( inline_items.size() == menu_items.size() );
+        for( std::size_t i = 0; i < inline_items.size(); ++i ) {
+            INFO( "trade row action index " << i );
+            CHECK( inline_items[i].id == menu_items[i].id );
+            CHECK( inline_items[i].action_id == menu_items[i].action_id );
+            CHECK( inline_items[i].label == menu_items[i].label );
+            CHECK( inline_items[i].enabled == menu_items[i].enabled );
+            CHECK( inline_items[i].reason == menu_items[i].reason );
+        }
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::trade::selected_row() == 0 );
+    const ui2::trade::row_action_query first_query =
+        ui2::trade::inline_row_action_query_for_test();
+    REQUIRE( first_query.has_row );
+    CHECK( first_query.item_index == static_cast<std::size_t>( first_visible_index ) );
+    CHECK( first_query.item_index != static_cast<std::size_t>( last_visible_index ) );
+
+    for( int step = 0; step < pair_visible_index; ++step ) {
+        REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    }
+    frame();
+    REQUIRE( ui2::trade::selected_row() == pair_visible_index );
+    const ui2::trade::row_action_query zero_query =
+        ui2::trade::inline_row_action_query_for_test();
+    REQUIRE( zero_query.has_row );
+    CHECK( zero_query.item_index == static_cast<std::size_t>( pair_index ) );
+    REQUIRE( zero_query.max_quantity >= 2 );
+    REQUIRE( zero_query.quantity == 0 );
+    const std::vector<ui2::trade::row_action_item> zero_inline =
+        ui2::trade::inline_row_actions_for_test();
+    const std::vector<ui2::trade::row_action_item> zero_menu =
+        ui2::trade::context_menu_row_actions( zero_query );
+    check_same_source( zero_inline, zero_menu );
+    REQUIRE( zero_inline.size() == 3 );
+    CHECK( zero_inline[0].id == ui2::trade::row_action_id::item_toggle );
+    CHECK( zero_inline[0].action_id == "item_toggle" );
+    CHECK( zero_inline[0].enabled );
+    CHECK( zero_inline[1].id == ui2::trade::row_action_id::qty_minus );
+    CHECK( zero_inline[1].label == "-" );
+    CHECK_FALSE( zero_inline[1].enabled );
+    CHECK_FALSE( zero_inline[1].reason.empty() );
+    CHECK( zero_inline[2].id == ui2::trade::row_action_id::qty_plus );
+    CHECK( zero_inline[2].label == "+" );
+    CHECK( zero_inline[2].enabled );
+
+    REQUIRE( ui2::trade::handle_key( SDLK_SPACE, false, false ) );
+    frame();
+    const ui2::trade::row_action_query max_query =
+        ui2::trade::inline_row_action_query_for_test();
+    REQUIRE( max_query.quantity == max_query.max_quantity );
+    const std::vector<ui2::trade::row_action_item> max_inline =
+        ui2::trade::inline_row_actions_for_test();
+    const std::vector<ui2::trade::row_action_item> max_menu =
+        ui2::trade::context_menu_row_actions( max_query );
+    check_same_source( max_inline, max_menu );
+    CHECK( max_inline[1].enabled );
+    CHECK_FALSE( max_inline[2].enabled );
+    CHECK_FALSE( max_inline[2].reason.empty() );
+
+    // The same activation API used by inline controls changes the selection
+    // exactly like the old buttons did.
+    npc_trading::trade_state state = ui2::trade::build_preview( talker_npc );
+    const auto make_query = [&]() {
+        return ui2::trade::make_row_action_query( {
+            .state = &state,
+            .target = &talker_npc,
+            .is_theirs = true,
+            .item_index = static_cast<std::size_t>( pair_index ),
+        } );
+    };
+    const ui2::trade::row_action_query fresh = make_query();
+    REQUIRE( fresh.has_row );
+    REQUIRE( fresh.quantity == 0 );
+    REQUIRE( ui2::trade::activate_row_action( fresh,
+            ui2::trade::row_action_id::item_toggle ) );
+    const ui2::trade::row_action_query selected = make_query();
+    CHECK( selected.quantity == selected.max_quantity );
+    REQUIRE( ui2::trade::activate_row_action( selected,
+            ui2::trade::row_action_id::qty_minus ) );
+    const ui2::trade::row_action_query decreased = make_query();
+    CHECK( decreased.quantity == selected.quantity - 1 );
+    REQUIRE( ui2::trade::activate_row_action( decreased,
+            ui2::trade::row_action_id::qty_plus ) );
+    const ui2::trade::row_action_query restored = make_query();
+    CHECK( restored.quantity == selected.quantity );
+}
 #endif

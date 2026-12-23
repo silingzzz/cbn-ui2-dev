@@ -107,6 +107,72 @@ auto apply_two_chars( panel_state &state, char first, char second ) -> effect;
 /// Rebuild `matches` from a filter. Returns false when nothing matched.
 auto apply_filter( panel_state &state, const std::string &text ) -> bool;
 
+/// One executable row action offered by the pickup panel. The inline action
+/// buttons and the future right-click menu read this one list, so action id,
+/// label, availability and refusal reason cannot diverge between surfaces.
+enum class row_action_id : std::uint8_t {
+    mark,
+    unmark,
+    wear,
+    wield,
+};
+
+struct row_action_availability {
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Availability and refusal text for every row action, keyed by action.
+struct row_action_states {
+    row_action_availability mark;
+    row_action_availability unmark;
+    row_action_availability wear;
+    row_action_availability wield;
+};
+
+/// Named inputs a row action's availability depends on. `has_selected_row`
+/// names a valid selected row; `selected_picked` is its pick state.
+struct row_action_query {
+    bool has_rows = false;
+    bool has_selected_row = false;
+    bool selected_picked = false;
+    bool help_open = false;
+};
+
+/// One entry of the shared row-action list. The inline action bar and the
+/// future right-click menu both consume this exact record.
+struct row_action_item {
+    row_action_id id = row_action_id::mark;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Evaluate every row action against `query`.
+auto row_action_offers( const row_action_query &query ) -> row_action_states;
+
+/// The fixed order the inline action bar and the right-click menu both draw.
+auto row_action_items( const row_action_states &states ) -> std::vector<row_action_item>;
+
+/// Query the action list a right-click row menu will show. It is the same
+/// source as the inline action bar: both call row_action_items().
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>;
+
+/// Build the query from the live panel state and selection.
+auto row_action_query_of( const panel_state &state ) -> row_action_query;
+
+/// Run one row action through the panel's existing dispatch path. Returns the
+/// effect the same key or inline button would produce.
+auto activate_row_action( const row_action_query &query, panel_state &state,
+                          row_action_id id ) -> effect;
+
+/// Test hook: action list and query the last drawn frame's inline action bar
+/// read.
+auto inline_row_actions_for_test() -> std::vector<row_action_item>;
+auto inline_row_action_query_for_test() -> row_action_query;
+
 /// Groups keep the key bar's order fixed (navigation, row actions, batch,
 /// panel). A context change only adds or removes entries inside a group, so the
 /// line never re-shuffles under the player's eyes.

@@ -9636,4 +9636,96 @@ TEST_CASE( "aim context menu leaves global bindings at the baseline", "[aim][ui]
     check_baseline();
 }
 
+TEST_CASE( "gear row action catalog is shared by inline buttons and context menu",
+           "[ui][gear]" )
+{
+    struct gear_row_action_cleanup {
+        ~gear_row_action_cleanup() {
+            ui2::gear::set_open( false );
+            ui2::gear::reset_session();
+            clear_avatar();
+        }
+    } cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_avatar();
+    ui2::gear::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "jeans", "gear_action_target" ) != nullptr );
+    ui2::gear::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::gear::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::gear::selected_index() == 0 );
+
+    const ui2::gear::row_action_query query =
+        ui2::gear::inline_row_action_query_for_test();
+    REQUIRE( query.subject != nullptr );
+    REQUIRE( query.parent == nullptr );
+    REQUIRE( query.source == aim_row_source::backpack );
+    const std::vector<ui2::gear::row_action_item> inline_items =
+        ui2::gear::inline_row_actions_for_test();
+    const std::vector<ui2::gear::row_action_item> menu_items =
+        ui2::gear::context_menu_row_actions( query );
+    REQUIRE( inline_items.size() == menu_items.size() );
+    for( std::size_t i = 0; i < inline_items.size(); ++i ) {
+        INFO( "gear row action index " << i );
+        CHECK( inline_items[i].id == menu_items[i].id );
+        CHECK( inline_items[i].action_id == menu_items[i].action_id );
+        CHECK( inline_items[i].label == menu_items[i].label );
+        CHECK( inline_items[i].enabled == menu_items[i].enabled );
+        CHECK( inline_items[i].reason == menu_items[i].reason );
+    }
+
+    const ui2::gear::row_action_id expected_ids[] = {
+        ui2::gear::row_action_id::wield,
+        ui2::gear::row_action_id::unwield,
+        ui2::gear::row_action_id::takeoff,
+        ui2::gear::row_action_id::wear,
+        ui2::gear::row_action_id::use,
+        ui2::gear::row_action_id::drop,
+        ui2::gear::row_action_id::take_child,
+    };
+    REQUIRE( inline_items.size() == std::size( expected_ids ) );
+    for( std::size_t i = 0; i < inline_items.size(); ++i ) {
+        CHECK( inline_items[i].id == expected_ids[i] );
+    }
+    CHECK( inline_items[0].enabled );
+    CHECK_FALSE( inline_items[1].enabled );
+    CHECK_FALSE( inline_items[1].reason.empty() );
+    CHECK_FALSE( inline_items[2].enabled );
+    CHECK_FALSE( inline_items[2].reason.empty() );
+    CHECK( inline_items[3].enabled );
+    CHECK( inline_items[4].enabled );
+    CHECK( inline_items[5].enabled );
+    CHECK_FALSE( inline_items[6].enabled );
+    CHECK_FALSE( inline_items[6].reason.empty() );
+
+    // A worn slot offers take-off instead of wear and refuses drop, with the
+    // same record through both the inline source and the menu query.
+    ui2::gear::row_action_query worn_query = query;
+    worn_query.source = aim_row_source::worn;
+    const std::vector<ui2::gear::row_action_item> worn_inline =
+        ui2::gear::row_action_items( ui2::gear::row_action_offers( worn_query ) );
+    const std::vector<ui2::gear::row_action_item> worn_menu =
+        ui2::gear::context_menu_row_actions( worn_query );
+    REQUIRE( worn_inline.size() == worn_menu.size() );
+    for( std::size_t i = 0; i < worn_inline.size(); ++i ) {
+        CHECK( worn_inline[i].id == worn_menu[i].id );
+        CHECK( worn_inline[i].action_id == worn_menu[i].action_id );
+        CHECK( worn_inline[i].label == worn_menu[i].label );
+        CHECK( worn_inline[i].enabled == worn_menu[i].enabled );
+        CHECK( worn_inline[i].reason == worn_menu[i].reason );
+    }
+    CHECK( worn_inline[2].enabled );
+    CHECK_FALSE( worn_inline[3].enabled );
+    CHECK( worn_inline[4].enabled );
+    CHECK_FALSE( worn_inline[5].enabled );
+}
+
 #endif // TILES

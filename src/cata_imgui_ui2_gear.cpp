@@ -143,6 +143,11 @@ bool g_scroll_to_selection = false;
 // Recorded inside the gear list child for the F1 regression: opening and
 // closing the table must not move it.
 float g_list_scroll_y = 0.0f;
+// The row-action list and query the inline detail buttons read in the last
+// drawn frame. Kept for the same-source regression against the future
+// right-click menu entry point.
+std::vector<ui2::gear::row_action_item> g_inline_row_actions;
+ui2::gear::row_action_query g_inline_row_action_query;
 
 struct gear_drag_payload {
     item *subject = nullptr;
@@ -624,6 +629,205 @@ bool can_add_to_inventory( const Character &you, const item &it )
            you.can_pick_volume( it );
 }
 
+namespace
+{
+
+auto gear_row_action_id_text( row_action_id id ) -> const char *
+{
+    switch( id ) {
+        case row_action_id::wield:
+            return "wield";
+        case row_action_id::unwield:
+            return "unwield";
+        case row_action_id::takeoff:
+            return "takeoff";
+        case row_action_id::wear:
+            return "wear";
+        case row_action_id::use:
+            return "use";
+        case row_action_id::drop:
+            return "drop";
+        case row_action_id::take_child:
+            return "take_child";
+    }
+    return "wield";
+}
+
+auto gear_row_action_label( row_action_id id ) -> const char *
+{
+    switch( id ) {
+        case row_action_id::wield:
+            return "持握";
+        case row_action_id::unwield:
+            return "收起（放回背包）";
+        case row_action_id::takeoff:
+            return "卸下（放回背包）";
+        case row_action_id::wear:
+            return "穿上";
+        case row_action_id::use:
+            return "使用";
+        case row_action_id::drop:
+            return "丢下到地面";
+        case row_action_id::take_child:
+            return "取出到背包";
+    }
+    return "";
+}
+
+auto gear_row_action_availability( const row_action_states &states, row_action_id id ) ->
+const row_action_availability & // *NOPAD*
+{
+    switch( id ) {
+        case row_action_id::wield:
+            return states.wield;
+        case row_action_id::unwield:
+            return states.unwield;
+        case row_action_id::takeoff:
+            return states.takeoff;
+        case row_action_id::wear:
+            return states.wear;
+        case row_action_id::use:
+            return states.use;
+        case row_action_id::drop:
+            return states.drop;
+        case row_action_id::take_child:
+            return states.take_child;
+    }
+    return states.wield;
+}
+
+auto gear_row_action_item( const std::vector<row_action_item> &items, row_action_id id ) ->
+const row_action_item * // *NOPAD*
+{
+    const auto found = std::ranges::find( items, id, &row_action_item::id );
+    return found == items.end() ? nullptr : &*found;
+}
+
+} // namespace
+
+auto row_action_offers( const row_action_query &query ) -> row_action_states
+{
+    row_action_states states;
+    const item *it = query.subject;
+    if( it == nullptr ) {
+        states.wield.reason = "未选中物品";
+        states.unwield.reason = "未选中物品";
+        states.takeoff.reason = "未选中物品";
+        states.wear.reason = "未选中物品";
+        states.use.reason = "未选中物品";
+        states.drop.reason = "未选中物品";
+        states.take_child.reason = "未选中物品";
+        return states;
+    }
+    const bool parented = query.parent != nullptr;
+    if( parented ) {
+        states.wield.reason = "需在装备栏顶层（先取出）";
+        states.unwield.reason = "需在装备栏顶层（先取出）";
+        states.takeoff.reason = "需在装备栏顶层（先取出）";
+        states.wear.reason = "需在装备栏顶层（先取出）";
+        states.use.reason = "需在装备栏顶层（先取出）";
+        states.drop.reason = "需在装备栏顶层（先取出）";
+        const bool liquid = it->made_of( LIQUID );
+        states.take_child = { .enabled = !liquid,
+                              .reason = liquid ? "液体需倒入合适容器，不能直接取出到背包。" : "" };
+        return states;
+    }
+    const bool wielded = query.source == aim_row_source::wielded;
+    const bool worn = query.source == aim_row_source::worn;
+    const bool backpack = query.source == aim_row_source::backpack;
+    states.wield = { .enabled = !wielded, .reason = wielded ? "已持握" : "" };
+    states.unwield = { .enabled = wielded, .reason = wielded ? "" : "未持握" };
+    states.takeoff = { .enabled = worn, .reason = worn ? "" : "未穿戴" };
+    const bool armor = it->is_armor();
+    states.wear = { .enabled = armor && !worn,
+                    .reason = worn ? "已穿戴" : ( armor ? "" : "不是可穿戴物品" ) };
+    states.use = { .enabled = true };
+    states.drop = { .enabled = backpack,
+                    .reason = backpack ? "" : "需在背包中（先脱下/收起）" };
+    states.take_child = { .enabled = false, .reason = "仅容器内子物品" };
+    return states;
+}
+
+auto row_action_items( const row_action_states &states ) -> std::vector<row_action_item>
+{
+    const row_action_id order[] = {
+        row_action_id::wield, row_action_id::unwield, row_action_id::takeoff,
+        row_action_id::wear, row_action_id::use, row_action_id::drop,
+        row_action_id::take_child,
+    };
+    std::vector<row_action_item> items;
+    items.reserve( std::size( order ) );
+    for( const row_action_id id : order ) {
+        const row_action_availability &availability = gear_row_action_availability( states, id );
+        items.push_back( {
+            .id = id,
+            .action_id = gear_row_action_id_text( id ),
+            .label = gear_row_action_label( id ),
+            .enabled = availability.enabled,
+            .reason = availability.reason,
+        } );
+    }
+    return items;
+}
+
+auto context_menu_row_actions( const row_action_query &query ) -> std::vector<row_action_item>
+{
+    return row_action_items( row_action_offers( query ) );
+}
+
+auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool
+{
+    if( query.subject == nullptr ) {
+        return false;
+    }
+    const row_action_states states = row_action_offers( query );
+    if( !gear_row_action_availability( states, id ).enabled ) {
+        return false;
+    }
+    item *it = query.subject;
+    switch( id ) {
+        case row_action_id::wield:
+            g_pending = { pending_kind::wield, it, nullptr, nullptr };
+            return true;
+        case row_action_id::unwield:
+            g_pending = { pending_kind::unwield, it, nullptr, nullptr };
+            return true;
+        case row_action_id::takeoff:
+            g_pending = { pending_kind::takeoff, it, nullptr, nullptr };
+            return true;
+        case row_action_id::wear:
+            g_pending = { pending_kind::wear, it, nullptr, nullptr };
+            return true;
+        case row_action_id::use:
+            g_pending = { pending_kind::use, it, nullptr, nullptr };
+            return true;
+        case row_action_id::drop:
+            if( g_confirm_drop == it ) {
+                g_pending = { pending_kind::drop, it, nullptr, nullptr };
+                g_confirm_drop = nullptr;
+            } else if( it->is_favorite || it->is_active() ) {
+                g_confirm_drop = it;
+            } else {
+                g_pending = { pending_kind::drop, it, nullptr, nullptr };
+            }
+            return true;
+        case row_action_id::take_child:
+            g_pending = { pending_kind::take_child, it, query.parent, nullptr };
+            return true;
+    }
+    return false;
+}
+
+auto inline_row_actions_for_test() -> std::vector<row_action_item>
+{
+    return g_inline_row_actions;
+}
+
+auto inline_row_action_query_for_test() -> row_action_query
+{
+    return g_inline_row_action_query;
+}
+
 auto container_targets( Character &you ) -> std::vector<container_target>
 {
     std::vector<container_target> out;
@@ -970,6 +1174,8 @@ void set_open( bool open )
         g_help_shown = false;
         g_keybar_shown.clear();
         g_scroll_to_selection = false;
+        g_inline_row_actions.clear();
+        g_inline_row_action_query = {};
     }
 }
 
@@ -1007,6 +1213,8 @@ void reset_session()
     g_keybar_shown.clear();
     g_scroll_to_selection = false;
     g_list_scroll_y = 0.0f;
+    g_inline_row_actions.clear();
+    g_inline_row_action_query = {};
 }
 
 void draw()
@@ -1147,15 +1355,26 @@ void draw()
             if( g_selected_parent != nullptr ) {
                 ImGui::TextDisabled( "位于：%s", plain_name( *g_selected_parent ).c_str() );
                 ImGui::Separator();
-                if( it.made_of( LIQUID ) ) {
+                const row_action_query action_query{
+                    .subject = &it,
+                    .parent = g_selected_parent,
+                };
+                g_inline_row_action_query = action_query;
+                g_inline_row_actions = row_action_items( row_action_offers( action_query ) );
+                const row_action_item *take_item =
+                    gear_row_action_item( g_inline_row_actions, row_action_id::take_child );
+                const bool take_enabled = take_item != nullptr && take_item->enabled;
+                if( !take_enabled ) {
                     ImGui::BeginDisabled();
                 }
-                if( ImGui::Button( "取出到背包", ImVec2( 130.0f, 0.0f ) ) ) {
-                    g_pending = { pending_kind::take_child, &it, g_selected_parent, nullptr };
+                if( ImGui::Button( take_item != nullptr ? take_item->label.c_str() : "",
+                                   ImVec2( 130.0f, 0.0f ) ) ) {
+                    activate_row_action( action_query, row_action_id::take_child );
                 }
-                if( it.made_of( LIQUID ) ) {
+                if( !take_enabled ) {
                     ImGui::EndDisabled();
-                    ImGui::TextDisabled( "液体需倒入合适容器，不能直接取出到背包。" );
+                    ImGui::TextDisabled( "%s",
+                                         take_item != nullptr ? take_item->reason.c_str() : "" );
                 } else {
                     ImGui::SameLine();
                 }
@@ -1165,57 +1384,78 @@ void draw()
                 if( top_row_index >= 0 ) {
                     const std::string slot = rows[top_row_index].slot;
                     const bool wielded = slot == "持握";
+                    const row_action_query action_query{
+                        .subject = &it,
+                        .parent = nullptr,
+                        .source = rows[top_row_index].source,
+                    };
+                    g_inline_row_action_query = action_query;
+                    g_inline_row_actions = row_action_items( row_action_offers( action_query ) );
+                    const row_action_item *wield_item =
+                        gear_row_action_item( g_inline_row_actions, row_action_id::wield );
+                    const row_action_item *unwield_item =
+                        gear_row_action_item( g_inline_row_actions, row_action_id::unwield );
+                    const row_action_item *takeoff_item =
+                        gear_row_action_item( g_inline_row_actions, row_action_id::takeoff );
+                    const row_action_item *wear_item =
+                        gear_row_action_item( g_inline_row_actions, row_action_id::wear );
+                    const row_action_item *use_item =
+                        gear_row_action_item( g_inline_row_actions, row_action_id::use );
+                    const row_action_item *drop_item =
+                        gear_row_action_item( g_inline_row_actions, row_action_id::drop );
                     ImGui::Separator();
-                    if( wielded ) {
-                        if( ImGui::Button( "收起（放回背包）", ImVec2( 170.0f, 0.0f ) ) ) {
-                            g_pending = { pending_kind::unwield, &it, nullptr, nullptr };
+                    if( wield_item != nullptr && wield_item->enabled ) {
+                        if( ImGui::Button( wield_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
+                            activate_row_action( action_query, wield_item->id );
                         }
-                    } else {
-                        if( ImGui::Button( "持握", ImVec2( 90.0f, 0.0f ) ) ) {
-                            g_pending = { pending_kind::wield, &it, nullptr, nullptr };
+                    } else if( unwield_item != nullptr ) {
+                        if( ImGui::Button( unwield_item->label.c_str(),
+                                           ImVec2( 170.0f, 0.0f ) ) ) {
+                            activate_row_action( action_query, unwield_item->id );
                         }
+                    }
+                    if( wield_item != nullptr && wield_item->enabled ) {
                         ImGui::SameLine();
-                        if( slot == "穿戴" ) {
-                            if( ImGui::Button( "卸下（放回背包）", ImVec2( 170.0f, 0.0f ) ) ) {
-                                g_pending = { pending_kind::takeoff, &it, nullptr, nullptr };
+                        if( takeoff_item != nullptr && takeoff_item->enabled ) {
+                            if( ImGui::Button( takeoff_item->label.c_str(),
+                                               ImVec2( 170.0f, 0.0f ) ) ) {
+                                activate_row_action( action_query, takeoff_item->id );
                             }
                         }
                     }
-                    if( it.is_armor() && slot != "穿戴" ) {
+                    if( wear_item != nullptr && wear_item->enabled ) {
                         if( wielded ) {
                             ImGui::SameLine();
                         }
-                        if( ImGui::Button( "穿上", ImVec2( 90.0f, 0.0f ) ) ) {
-                            g_pending = { pending_kind::wear, &it, nullptr, nullptr };
+                        if( ImGui::Button( wear_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
+                            activate_row_action( action_query, wear_item->id );
                         }
                     }
                     ImGui::Spacing();
-                    if( ImGui::Button( "使用", ImVec2( 90.0f, 0.0f ) ) ) {
-                        g_pending = { pending_kind::use, &it, nullptr, nullptr };
+                    if( use_item != nullptr && use_item->enabled ) {
+                        if( ImGui::Button( use_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
+                            activate_row_action( action_query, use_item->id );
+                        }
+                        if( ImGui::IsItemHovered() ) {
+                            ImGui::SetTooltip( "暂让覆盖层给游戏原有使用界面，完成后自动恢复。" );
+                        }
                     }
-                    if( ImGui::IsItemHovered() ) {
-                        ImGui::SetTooltip( "暂让覆盖层给游戏原有使用界面，完成后自动恢复。" );
-                    }
-                    if( slot == "背包" ) {
+                    if( drop_item != nullptr && drop_item->enabled ) {
                         draw_move_combo();
                         ImGui::Spacing();
                         if( g_confirm_drop == &it ) {
                             ImGui::TextColored( ImVec4( 0.95f, 0.45f, 0.35f, 1.0f ),
                                                 "危险丢弃：%s 已收藏或正在使用。", plain_name( it ).c_str() );
                             if( ImGui::Button( "确认丢下", ImVec2( 100.0f, 0.0f ) ) ) {
-                                g_pending = { pending_kind::drop, &it, nullptr, nullptr };
-                                g_confirm_drop = nullptr;
+                                activate_row_action( action_query, drop_item->id );
                             }
                             ImGui::SameLine();
                             if( ImGui::Button( "取消", ImVec2( 80.0f, 0.0f ) ) ) {
                                 g_confirm_drop = nullptr;
                             }
-                        } else if( ImGui::Button( "丢下到地面", ImVec2( 130.0f, 0.0f ) ) ) {
-                            if( it.is_favorite || it.is_active() ) {
-                                g_confirm_drop = &it;
-                            } else {
-                                g_pending = { pending_kind::drop, &it, nullptr, nullptr };
-                            }
+                        } else if( ImGui::Button( drop_item->label.c_str(),
+                                            ImVec2( 130.0f, 0.0f ) ) ) {
+                            activate_row_action( action_query, drop_item->id );
                         }
                         if( ImGui::IsItemHovered() ) {
                             ImGui::SetTooltip( "在当前位置丢下；面板保持打开，由游戏原有掉落动作结算。" );

@@ -77,6 +77,72 @@ auto wear_from_backpack( Character &you, item &it ) -> bool;
 /// falling back to the map. Mirrors the checks used by i_add_or_drop().
 bool can_add_to_inventory( const Character &you, const item &it );
 
+/// One executable row action offered by the gear panel. The inline detail
+/// buttons and the future right-click menu read this one list, so action id,
+/// label, availability and refusal reason cannot diverge between surfaces.
+enum class row_action_id : std::uint8_t {
+    wield,
+    unwield,
+    takeoff,
+    wear,
+    use,
+    drop,
+    take_child,
+};
+
+struct row_action_availability {
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Availability and refusal text for every row action, keyed by action.
+struct row_action_states {
+    row_action_availability wield;
+    row_action_availability unwield;
+    row_action_availability takeoff;
+    row_action_availability wear;
+    row_action_availability use;
+    row_action_availability drop;
+    row_action_availability take_child;
+};
+
+/// Named inputs a row action's availability depends on. A parented child only
+/// exposes take_child; a top-level row uses its `source` slot.
+struct row_action_query {
+    item *subject = nullptr;
+    item *parent = nullptr;
+    aim_row_source source = aim_row_source::backpack;
+};
+
+/// One entry of the shared row-action list. The inline detail buttons and the
+/// future right-click menu both consume this exact record.
+struct row_action_item {
+    row_action_id id = row_action_id::wield;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Evaluate every row action against `query`.
+auto row_action_offers( const row_action_query &query ) -> row_action_states;
+
+/// The fixed order the inline detail buttons and the right-click menu draw.
+auto row_action_items( const row_action_states &states ) -> std::vector<row_action_item>;
+
+/// Query the action list a right-click row menu will show. It is the same
+/// source as the inline detail buttons: both call row_action_items().
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>;
+
+/// Queue one row action through the same pending path the inline buttons use.
+/// Returns false when the action is unavailable for `query`.
+auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool;
+
+/// Test hooks: action list and query the last drawn frame's inline buttons read.
+auto inline_row_actions_for_test() -> std::vector<row_action_item>;
+auto inline_row_action_query_for_test() -> row_action_query;
+
 /// Groups keep the key bar's order fixed (navigation, row actions, panel). A
 /// context change only adds or removes entries inside a group, so the line never
 /// re-shuffles under the player's eyes.

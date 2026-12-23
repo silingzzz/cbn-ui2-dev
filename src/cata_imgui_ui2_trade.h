@@ -181,6 +181,79 @@ auto selected_row() -> int;
 /// Quantity currently selected on the active tab's selected row, or 0.
 auto selected_quantity() -> int;
 
+/// One executable row action offered by the trade panel. The inline row
+/// controls and the future right-click menu read this one list, so action id,
+/// label, availability and refusal reason cannot diverge between surfaces.
+enum class row_action_id : std::uint8_t {
+    item_toggle,
+    qty_minus,
+    qty_plus,
+};
+
+struct row_action_availability {
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Availability and refusal text for every row action, keyed by action.
+struct row_action_states {
+    row_action_availability item_toggle;
+    row_action_availability qty_minus;
+    row_action_availability qty_plus;
+};
+
+/// Named inputs a row action's availability depends on. The pointers and index
+/// are only needed to activate the action; offers/items read the quantities.
+struct row_action_query {
+    bool has_row = false;
+    int quantity = 0;
+    int max_quantity = 0;
+    npc_trading::trade_state *state = nullptr;
+    const npc *target = nullptr;
+    bool is_theirs = false;
+    std::size_t item_index = 0;
+};
+
+/// Build the query for one pricing row from the live preview state.
+struct row_action_query_options {
+    npc_trading::trade_state *state = nullptr;
+    const npc *target = nullptr;
+    bool is_theirs = false;
+    std::size_t item_index = 0;
+};
+auto make_row_action_query( const row_action_query_options &options ) -> row_action_query;
+
+/// One entry of the shared row-action list. The inline row controls and the
+/// future right-click menu both consume this exact record.
+struct row_action_item {
+    row_action_id id = row_action_id::item_toggle;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Evaluate every row action against `query`.
+auto row_action_offers( const row_action_query &query ) -> row_action_states;
+
+/// The fixed order the inline row controls and the right-click menu draw.
+auto row_action_items( const row_action_states &states ) -> std::vector<row_action_item>;
+
+/// Query the action list a right-click row menu will show. It is the same
+/// source as the inline row controls: both call row_action_items().
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>;
+
+/// Run one row action against the live preview state, using the same
+/// set_item_selection path as the inline controls. Returns true when the
+/// selection changed.
+auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool;
+
+/// Test hooks: action list and query the last drawn frame's inline row controls
+/// read.
+auto inline_row_actions_for_test() -> std::vector<row_action_item>;
+auto inline_row_action_query_for_test() -> row_action_query;
+
 /// Y scroll of the trade detail/list child in the last drawn frame. The F1
 /// modal must not move it.
 auto list_scroll_y() -> float;
