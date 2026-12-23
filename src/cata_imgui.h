@@ -4,12 +4,38 @@
 
 #if defined( TILES )
 
+#include <array>
+#include <cstddef>
+
 struct SDL_Window;
 struct SDL_Renderer;
 union SDL_Event;
 
 namespace cata_imgui
 {
+
+/// Tracks physical key presses so the repeat/release tail of a key that
+/// dismissed a layer can be swallowed until KEY_UP. A fresh press of the same
+/// key after release is never affected. One slot per SDL scancode.
+struct key_repeat_guard {
+    static constexpr std::size_t slot_count = 512;
+    std::array<bool, slot_count> held{};
+    std::array<bool, slot_count> armed{};
+
+    /// Record a KEY_DOWN. Returns true when this event is the guarded tail of
+    /// an earlier press (the repeat or a duplicate down) and must be consumed.
+    auto on_down( int scancode ) -> bool;
+    /// Record a KEY_UP. Returns true when this release belongs to a guarded
+    /// press and must be consumed too, so the world sees neither half.
+    auto on_up( int scancode ) -> bool;
+    /// Consume all later repeats of `scancode` until its KEY_UP.
+    void arm( int scancode );
+    /// Arm every key currently held (used when a layer closes or a legacy
+    /// popup returns while the dismissing key is still down).
+    void arm_held();
+    /// Reset all state after focus loss or shutdown.
+    void clear();
+};
 
 /// One pointer position in the coordinate space ImGui draws in.
 struct pointer_pos {

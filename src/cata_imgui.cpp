@@ -68,6 +68,10 @@ bool g_clear_text_focus = false;
 // a position the frame was never drawn at.
 ImVec2 g_draw_mouse = ImVec2( 0.0f, 0.0f );
 bool g_has_draw_mouse = false;
+// Same pointer in SDL window coordinates. render() re-converts this through the
+// current window/draw size pair every frame, so shrinking the window cannot
+// leave a previously converted position pointing at the old draw space.
+ImVec2 g_window_mouse = ImVec2( 0.0f, 0.0f );
 SDL_Window *g_window = nullptr;
 SDL_Renderer *g_renderer = nullptr;
 // Text input is enabled only while the game (or an ImGui text widget) actually
@@ -367,10 +371,46 @@ enum key_owner : int8_t {
 };
 static int8_t key_owner_table[SDL_SCANCODE_COUNT] = {};
 
-auto key_slot( SDL_Scancode sc ) -> size_t
+// Physical state is tracked for every SDL key event, including while the
+// overlay is hidden behind a legacy popup. That lets a key that dismisses a
+// layer be held until its KEY_UP: its repeats must not reach a panel, the
+// shell, or the world after the layer it closed has gone.
+cata_imgui::key_repeat_guard g_key_repeat_guard;
+
+auto key_slot( int sc ) -> size_t
 {
-    const int idx = static_cast<int>( sc );
-    return ( idx >= 0 && idx < SDL_SCANCODE_COUNT ) ? static_cast<size_t>( idx ) : 0;
+    return ( sc >= 0 && sc < SDL_SCANCODE_COUNT ) ? static_cast<size_t>( sc ) : 0;
+}
+
+auto key_needs_repeat_guard( int sdl_key ) -> bool
+{
+    // Boundary keys can close a layer or submit a deferred action. Their
+    // repeats after that close used to leak to the next layer (Esc) or the
+    // world (Enter). Other keys (arrows, text, Backspace) keep normal repeat.
+    return sdl_key == SDLK_ESCAPE || sdl_key == SDLK_RETURN ||
+           sdl_key == SDLK_KP_ENTER || sdl_key == SDLK_F1;
+}
+
+void arm_repeat_guard_for_scancode( int sc )
+{
+    g_key_repeat_guard.arm( sc );
+}
+
+void arm_repeat_guard_for_held_keys()
+{
+    g_key_repeat_guard.arm_held();
+}
+
+void clear_key_owners_preserving_presses()
+{
+    for( int8_t &owner : key_owner_table ) {
+        owner = KEY_OWNER_NONE;
+    }
+    // A press whose release never arrives (focus loss) must not keep the next
+    // click latched to the old owner.
+    for( bool &owned : g_mouse_press_owned ) {
+        owned = false;
+    }
 }
 
 auto load_cjk_font() -> void
@@ -481,6 +521,48 @@ auto pointer_over_interactive_window( const ImVec2 &mouse ) -> bool
 
 namespace cata_imgui
 {
+
+auto key_repeat_guard::on_down( int scancode ) -> bool
+{
+    const size_t slot = static_cast<size_t>( scancode ) < slot_count ?
+                        static_cast<size_t>( scancode ) : 0;
+    held[slot] = true;
+    return armed[slot];
+}
+
+auto key_repeat_guard::on_up( int scancode ) -> bool
+{
+    const size_t slot = static_cast<size_t>( scancode ) < slot_count ?
+                        static_cast<size_t>( scancode ) : 0;
+    held[slot] = false;
+    if( armed[slot] ) {
+        armed[slot] = false;
+        return true;
+    }
+    return false;
+}
+
+void key_repeat_guard::arm( int scancode )
+{
+    if( scancode >= 0 && static_cast<size_t>( scancode ) < slot_count ) {
+        armed[static_cast<size_t>( scancode )] = true;
+    }
+}
+
+void key_repeat_guard::arm_held()
+{
+    for( size_t slot = 0; slot < slot_count; ++slot ) {
+        if( held[slot] ) {
+            armed[slot] = true;
+        }
+    }
+}
+
+void key_repeat_guard::clear()
+{
+    held.fill( false );
+    armed.fill( false );
+}
 
 namespace
 {
@@ -609,7 +691,10 @@ void toggle()
         // overlay is gone; the input manager has no other way to drop that focus.
         g_clear_text_focus = true;
         // Keys pressed while the overlay was open must not keep it as their owner.
-        forget_key_ownership();
+        // The same physical keys stay guarded until KEY_UP so their repeats cannot
+        // fall through to the world or reopen another layer.
+        arm_repeat_guard_for_held_keys();
+        clear_key_owners_preserving_presses();
     }
 }
 
@@ -696,11 +781,13 @@ void shutdown()
     g_open = false;
     g_mouse_passthrough = false;
     g_has_draw_mouse = false;
+    g_window_mouse = ImVec2( 0.0f, 0.0f );
     g_legacy_popup_depth = 0;
     g_legacy_restore_overlay = false;
     for( bool &owned : g_mouse_press_owned ) {
         owned = false;
     }
+    g_key_repeat_guard.clear();
 }
 
 auto process_event( const SDL_Event &event ) -> bool
@@ -712,6 +799,25 @@ auto process_event( const SDL_Event &event ) -> bool
     trace_event( event );
     if( trace_on() ) {
         ++g_trace.process_calls;
+    }
+
+    const bool key_down = event.type == SDL_EVENT_KEY_DOWN;
+    const bool key_up = event.type == SDL_EVENT_KEY_UP;
+    if( key_down || key_up ) {
+        const size_t slot = key_slot( event.key.scancode );
+        if( key_down ) {
+            if( g_key_repeat_guard.on_down( event.key.scancode ) ) {
+                // Any remainder of a press that already closed a layer is
+                // swallowed, including a repeat arriving after the panel or
+                // overlay disappeared.
+                trace_key( event, event.key.repeat ? "repeat_guard" : "key_guard" );
+                return true;
+            }
+        } else if( g_key_repeat_guard.on_up( event.key.scancode ) ) {
+            key_owner_table[slot] = KEY_OWNER_NONE;
+            trace_key( event, "repeat_guard_release" );
+            return true;
+        }
     }
 
     // Mouse coordinates arrive in *window* space, while ImGui draws in the
@@ -759,6 +865,7 @@ auto process_event( const SDL_Event &event ) -> bool
         // conversion can move a pointer at all.
         g_dpi_win_w = static_cast<int>( draw.w );
         g_dpi_win_h = static_cast<int>( draw.h );
+        g_window_mouse = ImVec2( wx, wy );
         converted = event;
         if( event.type == SDL_EVENT_MOUSE_WHEEL ) {
             converted.wheel.mouse_x = hit.x;
@@ -835,18 +942,24 @@ auto process_event( const SDL_Event &event ) -> bool
     switch( event.type ) {
         case SDL_EVENT_KEY_DOWN: {
             const size_t slot = key_slot( event.key.scancode );
+            const auto consume_key = [&]( const char *route ) -> bool {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( key_needs_repeat_guard( static_cast<int>( event.key.key ) ) ) {
+                    arm_repeat_guard_for_scancode( event.key.scancode );
+                }
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, route );
+                return true;
+            };
             // The pickup panel is a modal re-skin of a legacy screen: every key
             // belongs to it, including letters that arrive as TEXT_INPUT later.
             if( g_open && ui2::pickup_panel::is_open() &&
                 ui2::pickup_panel::handle_key( static_cast<int>( event.key.key ),
                                                ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
                                                ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "pickup_key" );
-                return true;
+                return consume_key( "pickup_key" );
             }
             // The gear panel is a shell panel: its F1 table and row keys are
             // consumed here so a tap released between two frames still counts.
@@ -856,12 +969,7 @@ auto process_event( const SDL_Event &event ) -> bool
                 ui2::gear::handle_key( static_cast<int>( event.key.key ),
                                        ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
                                        ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "gear_key" );
-                return true;
+                return consume_key( "gear_key" );
             }
             // The trade panel is a shell panel too: its F1 table and row/trade
             // keys are consumed here so a tap released between two frames still
@@ -872,12 +980,7 @@ auto process_event( const SDL_Event &event ) -> bool
                 ui2::trade::handle_key( static_cast<int>( event.key.key ),
                                         ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
                                         ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "trade_key" );
-                return true;
+                return consume_key( "trade_key" );
             }
             // Escape is layered at the event layer, in arrival order with the
             // shell hotkeys below. Drawing-time handling made `Esc` then `i`
@@ -888,12 +991,7 @@ auto process_event( const SDL_Event &event ) -> bool
             // Escape and closes only itself; the panel below is untouched.
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::settings::handle_escape( io.WantTextInput ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "settings_escape" );
-                return true;
+                return consume_key( "settings_escape" );
             }
             // The craft panel is a standalone-capable panel: its F1 table,
             // confirmation layer, list navigation and Tab focus cycle are
@@ -904,33 +1002,18 @@ auto process_event( const SDL_Event &event ) -> bool
                 ui2::craft::handle_key( static_cast<int>( event.key.key ),
                                         ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
                                         ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "craft_key" );
-                return true;
+                return consume_key( "craft_key" );
             }
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::shell::handle_escape( io.WantTextInput ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "shell_escape" );
-                return true;
+                return consume_key( "shell_escape" );
             }
             // World-panel shortcuts must be consumed at the event layer: the
             // game also polls SDL keyboard state, so ImGui alone cannot stop
             // E/G/O/C/W from falling through to the legacy bindings.
             if( ui2::world::handle_key( static_cast<int>( event.key.key ),
                                         ( event.key.mod & SDL_KMOD_SHIFT ) != 0 ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "world_hotkey" );
-                return true;
+                return consume_key( "world_hotkey" );
             }
             // The shell bar is part of the modal overlay, so the game's direct
             // panel hotkeys never reach game::handle_action while it is visible.
@@ -944,12 +1027,7 @@ auto process_event( const SDL_Event &event ) -> bool
                 .ctrl = ( event.key.mod & SDL_KMOD_CTRL ) != 0,
                 .alt = ( event.key.mod & SDL_KMOD_ALT ) != 0,
             } ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "shell_hotkey" );
-                return true;
+                return consume_key( "shell_hotkey" );
             }
             // Arrow/Page keys drive the AIM list from the event layer, not from
             // a poll inside draw(): a synthetic press that is released before
@@ -958,12 +1036,7 @@ auto process_event( const SDL_Event &event ) -> bool
             // movement.
             if( g_open && ui2::aim::handle_key( static_cast<int>( event.key.key ),
                                                 io.WantTextInput ) ) {
-                key_owner_table[slot] = KEY_OWNER_IMGUI;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                trace_key( event, "aim_nav" );
-                return true;
+                return consume_key( "aim_nav" );
             }
             // While a business panel is open the UI 2.0 overlay is modal: the
             // game must not act on keys that ImGui did not route to a text
@@ -972,12 +1045,12 @@ auto process_event( const SDL_Event &event ) -> bool
             // bar (every panel closed) does not own the keyboard: Esc there is
             // the "return to map" state, so movement keys must reach the world.
             const bool captured = want_capture_keyboard();
-            key_owner_table[slot] = captured ? KEY_OWNER_IMGUI : KEY_OWNER_GAME;
-            if( trace_on() && captured ) {
-                ++g_trace.key_ui;
+            if( captured ) {
+                return consume_key( "overlay_capture" );
             }
-            trace_key( event, captured ? "overlay_capture" : "game_passthrough" );
-            return captured;
+            key_owner_table[slot] = KEY_OWNER_GAME;
+            trace_key( event, "game_passthrough" );
+            return false;
         }
         case SDL_EVENT_KEY_UP: {
             const size_t slot = key_slot( event.key.scancode );
@@ -1072,14 +1145,10 @@ void clear_widget_focus()
 
 void forget_key_ownership()
 {
-    for( int8_t &owner : key_owner_table ) {
-        owner = KEY_OWNER_NONE;
-    }
-    // A press whose release never arrives (focus loss) must not keep the next
-    // click latched to the old owner.
-    for( bool &owned : g_mouse_press_owned ) {
-        owned = false;
-    }
+    clear_key_owners_preserving_presses();
+    // Focus loss can swallow the KEY_UP, so drop both the physical-held state
+    // and the repeat guard instead of swallowing the next fresh press.
+    g_key_repeat_guard.clear();
 }
 
 void begin_legacy_popup()
@@ -1099,7 +1168,7 @@ void begin_legacy_popup()
         // Route through the one text-input predicate instead of hard-coding
         // true, so this cannot drift from the rest of the ownership logic.
         sync_text_input( want_text_input() );
-        forget_key_ownership();
+        clear_key_owners_preserving_presses();
     }
 }
 
@@ -1118,6 +1187,9 @@ void end_legacy_popup()
         g_mouse_passthrough = ui2::world::is_open();
         g_redraw_pending = true;
         g_resume_guard_frames = 1;
+        // The key that dismissed the legacy screen may still be held; consume
+        // its repeats/release before the restored panel can see them.
+        arm_repeat_guard_for_held_keys();
     }
 }
 
@@ -1139,6 +1211,20 @@ auto render( SDL_Renderer *renderer ) -> void
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    ImGuiIO &io = ImGui::GetIO();
+    // ImGui draws into the renderer's *logical* coordinate space, which differs
+    // from the window's pixel size whenever SCALING_FACTOR > 1 sets up logical
+    // presentation (see SDL_SetRenderLogicalPresentation in sdltiles.cpp).
+    // Never trust the backend default here: it reports output (pixel) size.
+    // current_draw_size() is also what process_event() scales the pointer with,
+    // so this assignment is the single definition of the hit-test space.
+    const draw_size draw = current_draw_size( renderer );
+    if( draw.w > 0.0f && draw.h > 0.0f ) {
+        io.DisplaySize = ImVec2( draw.w, draw.h );
+        g_dpi_win_w = static_cast<int>( draw.w );
+        g_dpi_win_h = static_cast<int>( draw.h );
+    }
+    io.DisplayFramebufferScale = ImVec2( 1.0f, 1.0f );
     // Keep exactly one writer of the pointer position. The SDL3 backend queues
     // an un-converted fallback position from ImGui_ImplSDL3_NewFrame() whenever
     // the OS window is not hovered, and that event arrives after every event we
@@ -1147,24 +1233,24 @@ auto render( SDL_Renderer *renderer ) -> void
     // backend's raw position was then processed last, so the release frame of a
     // click (e.g. at 1366x768) was hit-tested at the real cursor instead of the
     // button. Always append the converted position last while we have one.
+    // Convert from the last window-space position through *this* frame's size
+    // pair, so a window resize without a fresh motion event re-maps the cached
+    // pointer into the same draw space as the frame.
     if( draw_mouse_must_override_backend( g_has_draw_mouse ) ) {
-        ImGuiIO &io = ImGui::GetIO();
-        io.AddMousePosEvent( g_draw_mouse.x, g_draw_mouse.y );
-    }
-
-    // ImGui draws into the renderer's *logical* coordinate space, which differs
-    // from the window's pixel size whenever SCALING_FACTOR > 1 sets up logical
-    // presentation (see SDL_SetRenderLogicalPresentation in sdltiles.cpp).
-    // Never trust the backend default here: it reports output (pixel) size.
-    // current_draw_size() is also what process_event() scales the pointer with,
-    // so this assignment is the single definition of the hit-test space.
-    {
-        ImGuiIO &io = ImGui::GetIO();
-        const draw_size size = current_draw_size( renderer );
-        if( size.w > 0.0f && size.h > 0.0f ) {
-            io.DisplaySize = ImVec2( size.w, size.h );
+        ImVec2 draw_mouse = g_draw_mouse;
+        int window_w = 0;
+        int window_h = 0;
+        if( g_window != nullptr && draw.w > 0.0f && draw.h > 0.0f &&
+            SDL_GetWindowSize( g_window, &window_w, &window_h ) &&
+            window_w > 0 && window_h > 0 ) {
+            const pointer_pos mapped = pointer_to_draw_space(
+                                           g_window_mouse.x, g_window_mouse.y,
+                                           static_cast<float>( window_w ), static_cast<float>( window_h ),
+                                           draw.w, draw.h );
+            draw_mouse = ImVec2( mapped.x, mapped.y );
+            g_draw_mouse = draw_mouse;
         }
-        io.DisplayFramebufferScale = ImVec2( 1.0f, 1.0f );
+        io.AddMousePosEvent( draw_mouse.x, draw_mouse.y );
     }
 
     ImGui::NewFrame();

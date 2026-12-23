@@ -9,6 +9,13 @@
 #include "calendar.h"
 #if defined( TILES )
 #include <SDL3/SDL.h>
+// This project's DebugLog() macro collides with ImGui's internal DebugLog()
+// declaration on imgui.h's debug-tools section; shield just these includes.
+#pragma push_macro("DebugLog")
+#undef DebugLog
+#include <imgui.h>
+#include <imgui_internal.h>
+#pragma pop_macro("DebugLog")
 #include "action.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
@@ -1363,6 +1370,45 @@ auto select_ui2_craftable_recipe() -> bool
     return false;
 }
 
+/// Throwaway ImGui context for tests that draw the real craft panel and click
+/// the real widgets. Same fixture contract as aim_snapshot_test's context.
+struct craft_imgui_test_context {
+    ImGuiContext *previous = ImGui::GetCurrentContext();
+    ImGuiContext *context = ImGui::CreateContext();
+    unsigned char *font_pixels = nullptr;
+
+    craft_imgui_test_context() {
+        if( context == nullptr ) {
+            return;
+        }
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+        io.DeltaTime = 1.0f / 60.0f;
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        int atlas_width = 0;
+        int atlas_height = 0;
+        io.Fonts->GetTexDataAsRGBA32( &font_pixels, &atlas_width, &atlas_height );
+        io.Fonts->SetTexID( static_cast<ImTextureID>( 1 ) );
+    }
+
+    ~craft_imgui_test_context() {
+        if( context != nullptr ) {
+            ImGui::DestroyContext( context );
+        }
+        if( previous != nullptr ) {
+            ImGui::SetCurrentContext( previous );
+        }
+    }
+
+    craft_imgui_test_context( const craft_imgui_test_context & ) = delete;
+    auto operator=( const craft_imgui_test_context & ) -> craft_imgui_test_context & = delete;
+
+    auto valid() const -> bool {
+        return context != nullptr && font_pixels != nullptr;
+    }
+};
+
 } // namespace
 
 TEST_CASE( "ui2 craft key bar and dispatch share one predicate", "[craft][ui]" )
@@ -1954,5 +2000,310 @@ TEST_CASE( "ui2 craft layout reserves queue rows on default displays", "[craft][
 
     CHECK( cata_imgui::draw_mouse_must_override_backend( true ) );
     CHECK_FALSE( cata_imgui::draw_mouse_must_override_backend( false ) );
+}
+
+TEST_CASE( "ui2 craft confirm popup mouse hover and single clicks",
+           "[craft][ui][overlay_kb]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+    const bool was_imgui_open = cata_imgui::is_open();
+    const bool was_bar_visible = ui2::shell::is_shell_bar_visible();
+    craft_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const auto restore_ui = on_out_of_scope( [&]() {
+        ui2::shell::close_all();
+        ui2::reset_session();
+        ui2::shell::set_shell_bar_visible( was_bar_visible );
+        if( cata_imgui::is_open() != was_imgui_open ) {
+            cata_imgui::toggle();
+        }
+        clear_all_state();
+    } );
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    c::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        c::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( c::is_open() );
+    REQUIRE( select_ui2_craftable_recipe() );
+    frame();
+
+    // Open the draw-driven confirm layer.
+    REQUIRE( c::request_start( 1 ) );
+    frame();
+    frame();
+    REQUIRE( c::confirm_start_open() );
+    const c::screen_rect yes = c::confirm_button_rect( true );
+    const c::screen_rect no = c::confirm_button_rect( false );
+    REQUIRE_FALSE( yes.empty() );
+    REQUIRE_FALSE( no.empty() );
+    // The drawn hit target is tall enough for a normal click, including just
+    // above/below the text baseline where the old one-line rect missed.
+    CHECK( yes.y1 - yes.y0 >= 28.0f );
+    CHECK( no.y1 - no.y0 >= 28.0f );
+
+    // Hovering the drawn cancel button produces a real ImGui hover target in
+    // the modal popup, so the button receives its hover highlight.
+    const float no_x = ( no.x0 + no.x1 ) * 0.5f;
+    const float no_y = ( no.y0 + no.y1 ) * 0.5f;
+    io.AddMousePosEvent( no_x, no_y );
+    frame();
+    ImGuiContext &g = *ImGui::GetCurrentContext();
+    REQUIRE( g.HoveredWindow != nullptr );
+    CHECK( ( g.HoveredWindow->Flags & ImGuiWindowFlags_Popup ) != 0 );
+    CHECK( g.HoveredId != 0 );
+
+    // One click on cancel closes only the confirm popup; the craft panel stays
+    // open and no start is queued.
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::is_open() );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+    CHECK( c::queue_count() == 0 );
+
+    // A single click on confirm submits after release (not on press), queues
+    // the deferred start exactly once, and leaves the panel for the caller to
+    // finish through take_deferred_action().
+    REQUIRE( c::request_start( 1 ) );
+    frame();
+    frame();
+    REQUIRE( c::confirm_start_open() );
+    const c::screen_rect yes_now = c::confirm_button_rect( true );
+    REQUIRE_FALSE( yes_now.empty() );
+    const float yes_x = ( yes_now.x0 + yes_now.x1 ) * 0.5f;
+    const float yes_y = ( yes_now.y0 + yes_now.y1 ) * 0.5f;
+    io.AddMousePosEvent( yes_x, yes_y );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::is_open() );
+    CHECK( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+    REQUIRE( c::take_deferred_action() );
+    REQUIRE( you.activity );
+    CHECK( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+    CHECK_FALSE( c::is_open() );
+    you.cancel_activity();
+}
+
+TEST_CASE( "ui2 craft enqueue keeps queue rows and never auto-starts while idle",
+           "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+    craft_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const bool was_imgui_open = cata_imgui::is_open();
+    const bool was_bar_visible = ui2::shell::is_shell_bar_visible();
+    const auto restore_ui = on_out_of_scope( [&]() {
+        ui2::shell::close_all();
+        ui2::reset_session();
+        ui2::shell::set_shell_bar_visible( was_bar_visible );
+        if( cata_imgui::is_open() != was_imgui_open ) {
+            cata_imgui::toggle();
+        }
+        clear_all_state();
+    } );
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    c::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        c::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( select_ui2_craftable_recipe() );
+    frame();
+
+    // Q enqueues through the event layer and must not wake the game loop with
+    // an idle-queue deferred action that would start and close the panel.
+    REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+    CHECK( c::queue_count() == 1 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK( c::is_open() );
+    CHECK_FALSE( you.activity );
+    REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+    CHECK( c::queue_count() == 2 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK( c::is_open() );
+
+    // Clicking the drawn enqueue button has the same retain-only effect.
+    frame();
+    const c::screen_rect enqueue = c::queue_add_button_rect();
+    REQUIRE_FALSE( enqueue.empty() );
+    const float ex = ( enqueue.x0 + enqueue.x1 ) * 0.5f;
+    const float ey = ( enqueue.y0 + enqueue.y1 ) * 0.5f;
+    io.AddMousePosEvent( ex, ey );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK( c::queue_count() == 3 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK( c::is_open() );
+    CHECK_FALSE( you.activity );
+
+    // Row editing is operable while the queued entries remain in the panel.
+    c::queue_move_up( 2 );
+    CHECK( c::queue_count() == 3 );
+    c::queue_move_to_front( 2 );
+    CHECK( c::queue_count() == 3 );
+    c::queue_remove( 0 );
+    CHECK( c::queue_count() == 2 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK( c::is_open() );
+    CHECK_FALSE( you.activity );
+}
+
+TEST_CASE( "ui2 craft Escape unwinds one layer per press",
+           "[craft][ui][overlay_kb]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    c::set_open( true );
+    REQUIRE( select_ui2_craftable_recipe() );
+    const int selected = c::selected_row();
+    REQUIRE( selected >= 0 );
+
+    // Confirm layer: Escape closes only the popup and keeps panel + selection.
+    REQUIRE( c::request_start( 1 ) );
+    REQUIRE( c::confirm_start_open() );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::is_open() );
+    CHECK( c::selected_row() == selected );
+
+    // F1 table: Escape closes only the table.
+    REQUIRE( c::handle_key( SDLK_F1, false, false ) );
+    REQUIRE( c::keys_help_open() );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( c::is_open() );
+    CHECK( c::selected_row() == selected );
+
+    // Global bindings handoff returns to the F1 table; the next Escape closes
+    // that table, and a later Escape still closes the panel separately.
+    REQUIRE( c::handle_key( SDLK_F1, false, false ) );
+    REQUIRE( c::keys_help_open() );
+    c::activate_key_table_all_bindings();
+    CHECK( c::all_bindings_pending() );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( c::is_open() );
+    c::reopen_key_table_after_all_bindings();
+    REQUIRE( c::keys_help_open() );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( c::is_open() );
+    CHECK( c::selected_row() == selected );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::is_open() );
+    c::reset_session();
+    clear_all_state();
+}
+
+TEST_CASE( "ui2 key repeat guard swallows repeats and release until key up",
+           "[craft][ui][overlay_kb]" )
+{
+    cata_imgui::key_repeat_guard guard;
+    // A fresh Enter press is delivered; after the action closes the panel the
+    // remainder of the same physical press is swallowed until KEY_UP.
+    CHECK_FALSE( guard.on_down( SDL_SCANCODE_RETURN ) );
+    guard.arm( SDL_SCANCODE_RETURN );
+    CHECK( guard.on_down( SDL_SCANCODE_RETURN ) );
+    CHECK( guard.on_down( SDL_SCANCODE_RETURN ) );
+    CHECK( guard.on_up( SDL_SCANCODE_RETURN ) );
+    // The next fresh press after release works normally.
+    CHECK_FALSE( guard.on_down( SDL_SCANCODE_RETURN ) );
+    CHECK_FALSE( guard.on_up( SDL_SCANCODE_RETURN ) );
+
+    // Escape held down when the layer closes: every repeat and the release are
+    // consumed so they cannot close the next layer or open the main menu.
+    CHECK_FALSE( guard.on_down( SDL_SCANCODE_ESCAPE ) );
+    guard.arm_held();
+    CHECK( guard.on_down( SDL_SCANCODE_ESCAPE ) );
+    CHECK( guard.on_up( SDL_SCANCODE_ESCAPE ) );
+    CHECK_FALSE( guard.on_down( SDL_SCANCODE_ESCAPE ) );
+    CHECK_FALSE( guard.on_up( SDL_SCANCODE_ESCAPE ) );
+
+    // Focus loss clears the guard, otherwise the next fresh F1 press would be
+    // swallowed forever after a lost KEY_UP.
+    guard.arm( SDL_SCANCODE_F1 );
+    guard.clear();
+    CHECK_FALSE( guard.on_down( SDL_SCANCODE_F1 ) );
+    CHECK_FALSE( guard.on_up( SDL_SCANCODE_F1 ) );
+}
+
+TEST_CASE( "ui2 craft panel clamps to the draw space after a window resize",
+           "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    craft_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const bool was_imgui_open = cata_imgui::is_open();
+    const bool was_bar_visible = ui2::shell::is_shell_bar_visible();
+    const auto restore_ui = on_out_of_scope( [&]() {
+        ui2::shell::close_all();
+        ui2::reset_session();
+        ui2::shell::set_shell_bar_visible( was_bar_visible );
+        if( cata_imgui::is_open() != was_imgui_open ) {
+            cata_imgui::toggle();
+        }
+        clear_all_state();
+    } );
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    c::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        c::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    ImGuiWindow *panel = ImGui::FindWindowByName( "制作" );
+    REQUIRE( panel != nullptr );
+    CHECK( panel->Size.x == Approx( 1180.0f ).margin( 1.0f ) );
+    CHECK( panel->Size.y == Approx( 820.0f ).margin( 1.0f ) );
+
+    // Shrinking the window to 1366x768 must re-clamp the existing panel (not
+    // keep its old FirstUseEver 1180x820 height past the bottom edge).
+    io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+    frame();
+    frame();
+    panel = ImGui::FindWindowByName( "制作" );
+    REQUIRE( panel != nullptr );
+    const c::panel_size small = c::preferred_panel_size( 1366.0f, 768.0f );
+    CHECK( panel->Size.x == Approx( small.width ).margin( 1.0f ) );
+    CHECK( panel->Size.y == Approx( small.height ).margin( 1.0f ) );
+    CHECK( panel->Pos.y + panel->Size.y <= 768.0f );
+    CHECK( panel->Pos.x + panel->Size.x <= 1366.0f );
 }
 #endif

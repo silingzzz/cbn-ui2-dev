@@ -92,6 +92,30 @@ struct queue_entry {
 };
 std::vector<queue_entry> g_queue;
 bool g_queue_blocked = false;
+// Set when the player explicitly resumes a paused queue; enqueuing alone never
+// wakes the game loop or drains the queue out from under the panel.
+bool g_queue_resume_pending = false;
+// Panel dimensions are re-clamped whenever the draw-space viewport changes, so
+// shrinking the window with SetWindowPos cannot leave a 1180x820 panel clipped
+// past the bottom edge and its controls misaligned with hit testing.
+bool g_panel_display_initialized = false;
+float g_panel_display_w = 0.0f;
+float g_panel_display_h = 0.0f;
+// ImGui popup IDs recorded when each popup is opened. The event-layer Escape
+// guard checks the real ImGui popup state through these IDs as well as the
+// logical flags, so a desynced flag can never let one Escape unwind two layers.
+ImGuiID g_confirm_popup_id = 0;
+ImGuiID g_help_popup_id = 0;
+ui2::craft::screen_rect g_queue_add_rect;
+ui2::craft::screen_rect g_confirm_yes_rect;
+ui2::craft::screen_rect g_confirm_no_rect;
+
+auto current_item_rect() -> ui2::craft::screen_rect
+{
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImVec2 max = ImGui::GetItemRectMax();
+    return ui2::craft::screen_rect{ .x0 = min.x, .y0 = min.y, .x1 = max.x, .y1 = max.y };
+}
 
 auto plain_text( const std::string &raw ) -> std::string
 {
@@ -111,6 +135,32 @@ auto plain_text( const std::string &raw ) -> std::string
         pos = close + 1;
     }
     return out;
+}
+
+auto confirm_title() -> std::string
+{
+    return std::string( _( "确认制作" ) ) + "##craft_confirm";
+}
+
+auto help_title() -> std::string
+{
+    return std::string( _( "键位表" ) ) + "##craft";
+}
+
+auto popup_open_by_id( ImGuiID id ) -> bool
+{
+    return id != 0 && ImGui::GetCurrentContext() != nullptr &&
+           ImGui::IsPopupOpen( id, ImGuiPopupFlags_AnyPopupLevel );
+}
+
+auto confirm_layer_open() -> bool
+{
+    return g_confirm_open || popup_open_by_id( g_confirm_popup_id );
+}
+
+auto help_layer_open() -> bool
+{
+    return g_help_open || popup_open_by_id( g_help_popup_id );
 }
 
 auto lower_copy( std::string text ) -> std::string
@@ -255,8 +305,8 @@ auto build_keybar_context() -> ui2::craft::keybar_context
     context.has_rows = !g_matches.empty();
     context.has_selection = g_selected != nullptr;
     context.is_crafting = current_is_crafting();
-    context.confirm_open = g_confirm_open;
-    context.help_open = g_help_open;
+    context.confirm_open = confirm_layer_open();
+    context.help_open = help_layer_open();
     context.text_input_focused = g_focus == ui2::craft::focus_slot::search ||
                                  g_focus == ui2::craft::focus_slot::batch;
     context.search_focused = g_focus == ui2::craft::focus_slot::search;
@@ -313,6 +363,7 @@ void clear_queue_state_when_empty()
 {
     if( g_queue.empty() ) {
         clear_queue_pause_state();
+        g_queue_resume_pending = false;
     }
 }
 
@@ -378,13 +429,17 @@ void set_open( bool open )
 {
     g_open = open;
     if( !open ) {
+        if( confirm_layer_open() ) {
+            g_confirm_close_requested = true;
+        }
+        if( help_layer_open() ) {
+            g_help_close_requested = true;
+        }
         g_help_open = false;
         g_help_open_requested = false;
-        g_help_close_requested = false;
         g_confirm_open = false;
         g_confirm_recipe = nullptr;
         g_confirm_open_requested = false;
-        g_confirm_close_requested = false;
         g_keybar_shown.clear();
         g_focus_sync = false;
     } else {
@@ -398,10 +453,16 @@ bool has_deferred_action()
     if( ui2::all_bindings::is_pending() ) {
         return true;
     }
-    if( g_pending_cancel || g_pending_start || g_legacy_pending ) {
+    if( g_pending_cancel || g_pending_start || g_legacy_pending ||
+        g_queue_resume_pending ) {
         return true;
     }
-    return g_open && !g_queue_blocked && !get_avatar().activity && !g_queue.empty();
+    // Enqueuing a recipe is a panel edit, not a wake request: only an explicit
+    // resume (or a start/cancel/legacy handoff) drains the queue. Reporting an
+    // idle non-empty queue here made the input wait fabricate a wake click on
+    // the very same tick as Q/"加入队列", immediately starting and closing the
+    // panel with an empty queue.
+    return false;
 }
 
 void request_cancel()
@@ -456,6 +517,15 @@ void reset_session()
     g_last_craft_result_charges = 0;
     g_queue.clear();
     g_queue_blocked = false;
+    g_queue_resume_pending = false;
+    g_panel_display_initialized = false;
+    g_panel_display_w = 0.0f;
+    g_panel_display_h = 0.0f;
+    g_confirm_popup_id = 0;
+    g_help_popup_id = 0;
+    g_queue_add_rect = {};
+    g_confirm_yes_rect = {};
+    g_confirm_no_rect = {};
     g_candidates.clear();
     g_matches.clear();
     ui2::list::reset_view( g_viewport );
@@ -494,6 +564,7 @@ bool take_deferred_action()
     Character &you = get_avatar();
     if( g_pending_start ) {
         g_pending_start = false;
+        g_queue_resume_pending = false;
         const recipe *rec = g_pending_recipe;
         g_pending_recipe = nullptr;
         if( rec == nullptr ) {
@@ -506,6 +577,7 @@ bool take_deferred_action()
         return true;
     }
     if( g_open && !g_queue_blocked && !you.activity && !g_queue.empty() ) {
+        g_queue_resume_pending = false;
         const queue_entry entry = g_queue.front();
         const inventory &inv = you.crafting_inventory();
         if( entry.rec != nullptr && entry.rec->deduped_requirements().can_make_with_inventory(
@@ -964,9 +1036,12 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
         return false;
     }
     refresh_model();
-    if( g_confirm_open &&
+    if( confirm_layer_open() &&
         ( sdl_key == SDLK_RETURN || sdl_key == SDLK_KP_ENTER ) ) {
-        return accept_confirm_start();
+        if( g_confirm_open ) {
+            accept_confirm_start();
+        }
+        return true;
     }
     const keybar_context context = build_keybar_context();
     const std::optional<key_id> mapped = key_for_key( sdl_key, shift, context );
@@ -992,11 +1067,11 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
             }
             return true;
         case key_effect::dismiss:
-            if( g_confirm_open ) {
+            if( confirm_layer_open() ) {
                 close_confirm();
                 return true;
             }
-            if( g_help_open ) {
+            if( help_layer_open() ) {
                 g_help_open = false;
                 g_help_close_requested = true;
                 return true;
@@ -1116,6 +1191,16 @@ auto selected_recipe_name() -> std::string
     return g_selected == nullptr ? std::string() : plain_text( g_selected->result_name() );
 }
 
+auto confirm_button_rect( bool confirm ) -> screen_rect
+{
+    return confirm ? g_confirm_yes_rect : g_confirm_no_rect;
+}
+
+auto queue_add_button_rect() -> screen_rect
+{
+    return g_queue_add_rect;
+}
+
 void draw()
 {
     if( !g_open ) {
@@ -1152,14 +1237,32 @@ void draw()
     }
     g_was_crafting = now_crafting;
 
-    const panel_size panel = preferred_panel_size( ImGui::GetIO().DisplaySize.x,
-                              ImGui::GetIO().DisplaySize.y );
+    const ImVec2 display_size = ImGui::GetIO().DisplaySize;
+    const panel_size panel = preferred_panel_size( display_size.x, display_size.y );
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
-    ImGui::SetNextWindowSize( ImVec2( panel.width, panel.height ), ImGuiCond_FirstUseEver );
+    const bool display_changed = !g_panel_display_initialized ||
+                                 g_panel_display_w != display_size.x ||
+                                 g_panel_display_h != display_size.y;
+    if( display_changed ) {
+        // First use and every viewport change (e.g. SetWindowPos shrinking the
+        // window to 1366x768) apply the clamped preferred size. Keeping
+        // FirstUseEver here left the 1180x820 panel larger than the new screen
+        // after a resize, pushing the lower controls outside and out of sync
+        // with the draw space the pointer is converted into.
+        ImGui::SetNextWindowSize( ImVec2( panel.width, panel.height ), ImGuiCond_Always );
+        g_panel_display_initialized = true;
+        g_panel_display_w = display_size.x;
+        g_panel_display_h = display_size.y;
+    }
     if( !ImGui::Begin( "制作", &g_open, ImGuiWindowFlags_NoNavInputs ) ) {
+        if( confirm_layer_open() ) {
+            g_confirm_close_requested = true;
+        }
+        if( help_layer_open() ) {
+            g_help_close_requested = true;
+        }
         g_help_open = false;
         g_help_open_requested = false;
-        g_help_close_requested = false;
         g_confirm_open = false;
         g_confirm_recipe = nullptr;
         g_keybar_shown.clear();
@@ -1204,6 +1307,7 @@ void draw()
     if( ImGui::Button( "加入队列（当前配方 ×N）" ) ) {
         queue_current();
     }
+    g_queue_add_rect = current_item_rect();
     if( ImGui::IsItemClicked() ) {
         g_focus = focus_slot::queue_selected;
     }
@@ -1226,6 +1330,7 @@ void draw()
         ImGui::SameLine();
         if( ImGui::Button( "继续队列", ImVec2( 160.0f, 0.0f ) ) ) {
             clear_queue_pause_state();
+            g_queue_resume_pending = true;
         }
         ImGui::SameLine();
         ImGui::TextDisabled( "队列已暂停；继续后会尝试下一项。" );
@@ -1398,7 +1503,7 @@ void draw()
                 if( is_crafting ) {
                     ImGui::TextDisabled( "制作进行中；进度与剩余步数见上，可用顶部按钮取消。" );
                 } else {
-                    ImGui::TextDisabled( "空闲时加入队列会自动开始下一项。" );
+                    ImGui::TextDisabled( "加入队列会保留配方；可置顶 / 上移 / 移除。" );
                 }
             }
         }
@@ -1448,99 +1553,122 @@ void draw()
     // Start confirmation layer. Starting by keyboard or mouse always lands
     // here first; Escape closes only this modal and leaves the selected recipe
     // untouched.
-    const std::string confirm_title = std::string( _( "确认制作" ) ) + "##craft_confirm";
+    const std::string confirm_popup_title = confirm_title();
     if( g_confirm_open && g_confirm_open_requested ) {
-        ImGui::OpenPopup( confirm_title.c_str() );
+        g_confirm_popup_id = ImGui::GetCurrentWindow()->GetID( confirm_popup_title.c_str() );
+        ImGui::OpenPopup( confirm_popup_title.c_str() );
         g_confirm_open_requested = false;
     }
-    ImGui::SetNextWindowPos( ImVec2( ImGui::GetIO().DisplaySize.x * 0.5f,
-                                     ImGui::GetIO().DisplaySize.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    if( ImGui::BeginPopupModal( confirm_title.c_str(), nullptr,
-                                ImGuiWindowFlags_NoSavedSettings |
-                                ImGuiWindowFlags_AlwaysAutoResize ) ) {
-        if( g_confirm_recipe != nullptr ) {
-            ImGui::Text( "确认开始制作：%s ×%d",
-                         plain_text( g_confirm_recipe->result_name() ).c_str(),
-                         g_confirm_batch );
+    if( confirm_layer_open() ) {
+        ImGui::SetNextWindowPos( ImVec2( ImGui::GetIO().DisplaySize.x * 0.5f,
+                                         ImGui::GetIO().DisplaySize.y * 0.5f ),
+                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+        if( ImGui::BeginPopupModal( confirm_popup_title.c_str(), nullptr,
+                                    ImGuiWindowFlags_NoSavedSettings |
+                                    ImGuiWindowFlags_AlwaysAutoResize ) ) {
+            if( g_confirm_recipe != nullptr ) {
+                ImGui::Text( "确认开始制作：%s ×%d",
+                             plain_text( g_confirm_recipe->result_name() ).c_str(),
+                             g_confirm_batch );
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled( "开始制作会预扣组件并进入耗时活动；Esc 仅关闭本确认。" );
+            ImGui::Spacing();
+            // Generous fixed targets so the whole drawn button is clickable and
+            // the hover colour is not confined to a one-line-tall strip.
+            if( ImGui::Button( "确认开始##craft_confirm_yes", ImVec2( 160.0f, 30.0f ) ) ) {
+                accept_confirm_start();
+            }
+            g_confirm_yes_rect = current_item_rect();
+            ImGui::SameLine();
+            if( ImGui::Button( "取消##craft_confirm_no", ImVec2( 120.0f, 30.0f ) ) ) {
+                close_confirm();
+            }
+            g_confirm_no_rect = current_item_rect();
+            if( g_confirm_close_requested ) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
         }
-        ImGui::Separator();
-        ImGui::TextDisabled( "开始制作会预扣组件并进入耗时活动；Esc 仅关闭本确认。" );
-        ImGui::Spacing();
-        if( ImGui::Button( "确认开始##craft_confirm_yes", ImVec2( 140.0f, 0.0f ) ) ) {
-            accept_confirm_start();
-        }
-        ImGui::SameLine();
-        if( ImGui::Button( "取消##craft_confirm_no", ImVec2( 100.0f, 0.0f ) ) ) {
-            close_confirm();
-        }
-        if( g_confirm_close_requested ) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
     }
     g_confirm_close_requested = false;
+    if( g_confirm_popup_id != 0 && !popup_open_by_id( g_confirm_popup_id ) ) {
+        // ImGui closed the popup itself (e.g. an outside dismissal or a failed
+        // open): resync the logical layer so the next Escape is not swallowed.
+        g_confirm_open = false;
+        g_confirm_recipe = nullptr;
+        g_confirm_open_requested = false;
+        g_confirm_popup_id = 0;
+    }
 
     // F1 key table. It renders the same catalog the dispatch gate reads, so a
     // listed key cannot be a key the panel stopped handling. Escape or F1
     // closes it and neither touches the selected recipe, search or scroll.
-    const std::string help_title = std::string( _( "键位表" ) ) + "##craft";
+    const std::string help_popup_title = help_title();
     if( g_help_open && g_help_open_requested ) {
-        ImGui::OpenPopup( help_title.c_str() );
+        g_help_popup_id = ImGui::GetCurrentWindow()->GetID( help_popup_title.c_str() );
+        ImGui::OpenPopup( help_popup_title.c_str() );
         g_help_open_requested = false;
     }
     const ImVec2 help_display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize(
-        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
-        ImGuiCond_Always );
-    if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
-                                ImGuiWindowFlags_NoSavedSettings ) ) {
-        ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开制作面板" ) );
-        const std::pair<key_group, const char *> groups[] = {
-            { key_group::nav, _( "导航" ) },
-            { key_group::list, _( "列表与焦点" ) },
-            { key_group::craft, _( "制作" ) },
-            { key_group::panel, _( "面板" ) },
-        };
-        if( ImGui::BeginChild( "##craft_keytable",
-                               ImVec2( 0.0f, -layout::key_table_footer_height( 1, 1 ) ),
-                               false ) ) {
-            // The table is the same predicate as the bar/dispatch: list only
-            // the keys this panel really handles in the current context (with
-            // the table's own layer ignored so opening it does not hide rows).
-            keybar_context table_context = build_keybar_context();
-            table_context.help_open = false;
-            table_context.confirm_open = false;
-            for( const auto &[group, title] : groups ) {
-                ImGui::Spacing();
-                ImGui::SeparatorText( title );
-                for( const key_entry &entry : key_catalog() ) {
-                    if( entry.id != key_id::all_bindings && entry.group == group &&
-                        key_handles( entry.id, table_context ) ) {
-                        ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+    if( help_layer_open() ) {
+        ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
+                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+        ImGui::SetNextWindowSize(
+            layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+            ImGuiCond_Always );
+        if( ImGui::BeginPopupModal( help_popup_title.c_str(), nullptr,
+                                    ImGuiWindowFlags_NoSavedSettings ) ) {
+            ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开制作面板" ) );
+            const std::pair<key_group, const char *> groups[] = {
+                { key_group::nav, _( "导航" ) },
+                { key_group::list, _( "列表与焦点" ) },
+                { key_group::craft, _( "制作" ) },
+                { key_group::panel, _( "面板" ) },
+            };
+            if( ImGui::BeginChild( "##craft_keytable",
+                                   ImVec2( 0.0f, -layout::key_table_footer_height( 1, 1 ) ),
+                                   false ) ) {
+                // The table is the same predicate as the bar/dispatch: list only
+                // the keys this panel really handles in the current context (with
+                // the table's own layer ignored so opening it does not hide rows).
+                keybar_context table_context = build_keybar_context();
+                table_context.help_open = false;
+                table_context.confirm_open = false;
+                for( const auto &[group, title] : groups ) {
+                    ImGui::Spacing();
+                    ImGui::SeparatorText( title );
+                    for( const key_entry &entry : key_catalog() ) {
+                        if( entry.id != key_id::all_bindings && entry.group == group &&
+                            key_handles( entry.id, table_context ) ) {
+                            ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+                        }
                     }
                 }
             }
+            ImGui::EndChild();
+            ImGui::Separator();
+            ImGui::TextDisabled( "%s", _( "关闭后选中配方、搜索与滚动位置保持不变。" ) );
+            const key_entry footer = key_table_all_bindings();
+            const std::string footer_button =
+                std::string( footer.action ) + "##craft_all_bindings";
+            if( ImGui::Button( footer_button.c_str() ) ) {
+                activate_key_table_all_bindings();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled( "%s", footer.hint.c_str() );
+            if( g_help_close_requested ) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
         }
-        ImGui::EndChild();
-        ImGui::Separator();
-        ImGui::TextDisabled( "%s", _( "关闭后选中配方、搜索与滚动位置保持不变。" ) );
-        const key_entry footer = key_table_all_bindings();
-        const std::string footer_button =
-            std::string( footer.action ) + "##craft_all_bindings";
-        if( ImGui::Button( footer_button.c_str() ) ) {
-            activate_key_table_all_bindings();
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled( "%s", footer.hint.c_str() );
-        if( g_help_close_requested ) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
     }
     g_help_close_requested = false;
+    if( g_help_popup_id != 0 && !popup_open_by_id( g_help_popup_id ) ) {
+        g_help_open = false;
+        g_help_open_requested = false;
+        g_help_popup_id = 0;
+    }
 
     const keybar_context key_context = build_keybar_context();
     g_keybar_shown.clear();

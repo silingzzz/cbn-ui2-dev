@@ -210,6 +210,24 @@ struct panel_size {
 };
 auto preferred_panel_size( float display_w, float display_h ) -> panel_size;
 
+/// Screen-space rectangle recorded by the last drawn craft frame.
+struct screen_rect {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    auto empty() const -> bool {
+        return x1 <= x0 || y1 <= y0;
+    }
+};
+
+/// Last drawn confirm button rectangle (yes = "确认开始", false = "取消"),
+/// used by mouse-routing tests to click the same rect the player sees.
+auto confirm_button_rect( bool confirm ) -> screen_rect;
+
+/// Last drawn "加入队列（当前配方 ×N）" button rectangle.
+auto queue_add_button_rect() -> screen_rect;
+
 /// Height the right column keeps free above its scrolling detail body for the
 /// queue title, separator and three queue rows.
 auto queue_reserved_height( float text_line_height, float frame_height, float item_spacing ) -> float;
