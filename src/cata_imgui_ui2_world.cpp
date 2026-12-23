@@ -1,9 +1,9 @@
+#if defined( TILES )
+
 #include <imgui.h>
 #include <SDL3/SDL_keycode.h>
 
 #include "cata_imgui_ui2_world.h"
-
-#if defined( TILES )
 
 #include <algorithm>
 #include <optional>

@@ -1,3 +1,5 @@
+#if defined( TILES )
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -40,8 +42,6 @@
 #include "string_input_popup.h"
 #include "translations.h"
 #include "units_utility.h"
-
-#if defined( TILES )
 
 namespace ui2
 {

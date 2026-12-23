@@ -1,3 +1,5 @@
+#if defined( TILES )
+
 #include "cata_imgui.h"
 
 #include <imgui.h>
@@ -5,8 +7,6 @@
 #include "cata_imgui_ui2_map.h"
 #include "cata_imgui_ui2_text.h"
 #include "cata_imgui_ui2_world.h"
-
-#if defined( TILES )
 
 #include "clzones.h"
 #include "creature.h"

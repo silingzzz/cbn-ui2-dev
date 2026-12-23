@@ -1,17 +1,30 @@
 #ifndef CATA_SRC_CATA_IMGUI_UI2_GEAR_H
 #define CATA_SRC_CATA_IMGUI_UI2_GEAR_H
 
+#include <string>
+
+class item;
+
+namespace ui2
+{
+namespace gear
+{
+
+/// Empty when `child` fits into `dest`; otherwise a player-facing reason.
+auto container_rejection( const item &dest, const item &child ) -> std::string;
+
+} // namespace gear
+} // namespace ui2
+
 #if defined( TILES )
 
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <vector>
 
 #include "aim_snapshot.h"
 
 class Character;
-class item;
 
 namespace ui2
 {
@@ -49,9 +62,6 @@ auto container_targets( Character &you ) -> std::vector<container_target>;
 /// reachable container.
 auto find_container_target( Character &you, const container_key &key ) ->
 std::optional<container_target>;
-
-/// Empty when `child` fits into `dest`; otherwise a player-facing reason.
-auto container_rejection( const item &dest, const item &child ) -> std::string;
 
 /// Move `child` into `dest` immediately. On failure adds the reason to messages
 /// and returns false. Container/self/capacity checks run first.

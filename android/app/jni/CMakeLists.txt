@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.22)
 
 project(CataclysmBNAndroid C CXX)
 
+include(FetchContent)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -76,6 +78,28 @@ auto_import_prebuilt_library(SDL3_image "SDL3_image" "libSDL3_image.so")
 auto_import_prebuilt_library(SDL3_mixer "SDL3_mixer" "libSDL3_mixer.so")
 auto_import_prebuilt_library(SDL3_ttf "SDL3_ttf" "libSDL3_ttf.so")
 
+FetchContent_Declare(
+    imgui
+    URL https://github.com/ocornut/imgui/archive/refs/tags/v1.93.0.tar.gz
+    EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(imgui)
+
+add_library(imgui STATIC
+    "${imgui_SOURCE_DIR}/imgui.cpp"
+    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp")
+target_include_directories(imgui SYSTEM PUBLIC
+    "${imgui_SOURCE_DIR}"
+    "${imgui_SOURCE_DIR}/backends"
+    "${CMAKE_CURRENT_SOURCE_DIR}/SDL3/include")
+target_compile_options(imgui PRIVATE -w)
+set_target_properties(imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(imgui PUBLIC SDL3)
+
 add_library(main SHARED ${CATACLYSM_BN_SOURCES} ${LUA_SOURCES})
 
 target_include_directories(main PUBLIC
@@ -102,6 +126,7 @@ target_compile_options(main PRIVATE
     -ffast-math)
 target_link_options(main PRIVATE -fuse-ld=lld)
 target_link_libraries(main PRIVATE
+    imgui
     hidapi
     SDL3
     SDL3_image

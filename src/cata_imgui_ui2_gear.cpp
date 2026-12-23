@@ -1,5 +1,80 @@
+#if defined( TILES )
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#endif
+
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_shell.h"
+
+#include <string>
+
+#include "cata_imgui_ui2_text.h"
+#include "item.h"
+#include "item_contents.h"
+#include "units.h"
+
+namespace
+{
+
+bool can_store_items( const item &it )
+{
+    return it.is_container() || it.get_storage() > 0_ml;
+}
+
+bool can_accept( const item &dest, const item &child )
+{
+    if( dest.is_container() ) {
+        return dest.can_contain( child );
+    }
+    // Wearable storage in this codebase is separate from type->container.
+    // Keep liquids in proper liquid containers rather than clothing storage.
+    return dest.get_storage() > 0_ml && !child.made_of( LIQUID );
+}
+
+auto plain_name( const item &it ) -> std::string
+{
+    return ui2::plain_text( it.tname() );
+}
+
+bool contains_item( const item &root, const item *needle )
+{
+    if( &root == needle ) {
+        return true;
+    }
+    for( const item *kid : root.contents.all_items_top() ) {
+        if( kid != nullptr && contains_item( *kid, needle ) ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+namespace ui2
+{
+namespace gear
+{
+
+auto container_rejection( const item &dest, const item &child ) -> std::string
+{
+    if( !can_store_items( dest ) ) {
+        return plain_name( dest ) + " 不是容器。";
+    }
+    if( child.parent_item() == &dest || contains_item( child, &dest ) ) {
+        return "不能把物品移入自身或它自己的子容器。";
+    }
+    if( !can_accept( dest, child ) ) {
+        return plain_name( dest ) + " 不能收纳 " + plain_name( child ) + "。";
+    }
+    if( dest.contents.item_size_modifier() + child.volume() > dest.get_total_capacity() ) {
+        return plain_name( dest ) + " 装不下 " + plain_name( child ) + "。";
+    }
+    return {};
+}
+
+} // namespace gear
+} // namespace ui2
 
 #if defined( TILES )
 
@@ -7,25 +82,17 @@
 #include <cstdio>
 #include <optional>
 #include <ranges>
-#include <string>
 #include <vector>
-
-#include <SDL3/SDL.h>
-#include <imgui.h>
 
 #include "avatar.h"
 #include "avatar_action.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_layout.h"
-#include "cata_imgui_ui2_text.h"
 #include "character.h"
 #include "inventory.h"
-#include "item.h"
-#include "item_contents.h"
 #include "options.h"
 #include "translations.h"
-#include "units.h"
 
 namespace
 {
@@ -231,39 +298,6 @@ void apply_selected_key( ui2::gear::key_id id )
 auto contents_of( item &it ) -> std::vector<item *>
 {
     return it.contents.all_items_top();
-}
-
-bool can_store_items( const item &it )
-{
-    return it.is_container() || it.get_storage() > 0_ml;
-}
-
-bool can_accept( const item &dest, const item &child )
-{
-    if( dest.is_container() ) {
-        return dest.can_contain( child );
-    }
-    // Wearable storage in this codebase is separate from type->container.
-    // Keep liquids in proper liquid containers rather than clothing storage.
-    return dest.get_storage() > 0_ml && !child.made_of( LIQUID );
-}
-
-auto plain_name( const item &it ) -> std::string
-{
-    return ui2::plain_text( it.tname() );
-}
-
-bool contains_item( const item &root, const item *needle )
-{
-    if( &root == needle ) {
-        return true;
-    }
-    for( const item *kid : root.contents.all_items_top() ) {
-        if( kid != nullptr && contains_item( *kid, needle ) ) {
-            return true;
-        }
-    }
-    return false;
 }
 
 void collect_containers( item &root, const container_key &base,
@@ -616,23 +650,6 @@ std::optional<container_target>
         return std::nullopt;
     }
     return matches.front();
-}
-
-auto container_rejection( const item &dest, const item &child ) -> std::string
-{
-    if( !can_store_items( dest ) ) {
-        return plain_name( dest ) + " 不是容器。";
-    }
-    if( child.parent_item() == &dest || contains_item( child, &dest ) ) {
-        return "不能把物品移入自身或它自己的子容器。";
-    }
-    if( !can_accept( dest, child ) ) {
-        return plain_name( dest ) + " 不能收纳 " + plain_name( child ) + "。";
-    }
-    if( dest.contents.item_size_modifier() + child.volume() > dest.get_total_capacity() ) {
-        return plain_name( dest ) + " 装不下 " + plain_name( child ) + "。";
-    }
-    return {};
 }
 
 auto move_item_to_container( Character &you, item &child, item &dest ) -> bool

@@ -2,6 +2,8 @@
 #ifndef CATA_SRC_CATA_IMGUI_UI2_LAYOUT_H
 #define CATA_SRC_CATA_IMGUI_UI2_LAYOUT_H
 
+#if defined( TILES )
+
 #include <algorithm>
 
 #include <imgui.h>
@@ -78,5 +80,7 @@ inline auto key_table_footer_height( int buttons, int texts ) -> float
 
 } // namespace layout
 } // namespace ui2
+
+#endif // TILES
 
 #endif // CATA_SRC_CATA_IMGUI_UI2_LAYOUT_H

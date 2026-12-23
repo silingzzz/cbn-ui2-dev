@@ -249,7 +249,9 @@ if (TILES)
     target_sources(cataclysm-bn-tiles PRIVATE ${CMAKE_SOURCE_DIR}/src/input_event_dispatch.cpp)
 
     # Tiles-specific setup, applied identically to every part.
-    find_package(imgui CONFIG REQUIRED)
+    if (NOT TARGET imgui::imgui)
+        find_package(imgui CONFIG REQUIRED)
+    endif ()
     foreach(cata_part IN LISTS CATA_TILES_PARTS)
         cata_setup_tiles_part(${cata_part})
     endforeach()

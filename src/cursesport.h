@@ -1,13 +1,14 @@
 #pragma once
 
 #include <utility>
+
+#include "point.h"
+
 #if defined(TILES) || defined(_WIN32)
 
 #include <array>
 #include <string>
 #include <vector>
-
-#include "point.h"
 
 namespace catacurses
 {
@@ -85,6 +86,8 @@ bool handle_resize( int w, int h );
 void resize_term( int cell_w, int cell_h );
 int get_scaling_factor();
 
+#endif
+
 #if defined( TILES )
 /// Convert a mouse position in screen pixels into terminal cells.
 /// input_event::mouse_pos is raw SDL pixels while window geometry is in cells,
@@ -95,8 +98,6 @@ inline auto mouse_pixel_to_cell( const point &pixel ) -> point
 {
     return pixel;
 }
-#endif
-
 #endif
 
 
