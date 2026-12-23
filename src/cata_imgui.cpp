@@ -18,6 +18,8 @@
 #include <imgui_impl_sdlrenderer3.h>
 
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_all_bindings.h"
+#include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_interaction.h"
 #include "cata_imgui_ui2_pickup.h"
@@ -886,6 +888,22 @@ auto process_event( const SDL_Event &event ) -> bool
                     ++g_trace.key_ui;
                 }
                 trace_key( event, "settings_escape" );
+                return true;
+            }
+            // The craft panel is a standalone-capable panel: its F1 table,
+            // confirmation layer, list navigation and Tab focus cycle are
+            // consumed here so a tap released between two overlay frames still
+            // counts. Escape unwinds its own layers first and otherwise closes
+            // the panel through the shell inside handle_key().
+            if( g_open && ui2::craft::is_open() &&
+                ui2::craft::handle_key( static_cast<int>( event.key.key ),
+                                        ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                        ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                key_owner_table[slot] = KEY_OWNER_IMGUI;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                trace_key( event, "craft_key" );
                 return true;
             }
             if( g_open && event.key.key == SDLK_ESCAPE &&

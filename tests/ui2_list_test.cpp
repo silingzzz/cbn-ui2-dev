@@ -157,6 +157,91 @@ TEST_CASE( "ui2 list row cells keep the legacy fixed layout", "[ui2_list]" )
     CHECK( ui2::list::selection_mark( false, false ) == "- " );
 }
 
+TEST_CASE( "ui2 list meta column keeps fixed geometry and leaves suffix callers untouched",
+           "[ui2_list]" )
+{
+    // Fixed pixel model: ASCII 9px, CJK/fullwidth 18px. These expectations are
+    // literal geometry, not a snapshot derived from the implementation.
+    const ui2::list::row_cells craft_cells{
+        .letter = ui2::list::letter_cell( " " ),
+        .parent_marker = ui2::list::parent_marker( false ),
+        .selection_mark = ui2::list::selection_mark( false, false ),
+        .name = "绷带",
+        .meta = "难度 2 ｜ 3 步",
+    };
+    const auto craft_layout =
+        ui2::list::layout_row( craft_cells, 300.0f, &fixed_text_width );
+    CHECK( craft_layout.letter.text == "   " );
+    CHECK( craft_layout.letter.width == 27.0f );
+    CHECK( craft_layout.name.x == 63.0f );
+    CHECK( craft_layout.name.text == "绷带" );
+    CHECK( craft_layout.name.width == 36.0f );
+    CHECK_FALSE( craft_layout.name_truncated );
+    CHECK( craft_layout.name.right() == 99.0f );
+    CHECK( craft_layout.meta.text == "难度 2 ｜ 3 步" );
+    CHECK( craft_layout.meta.width == 126.0f );
+    CHECK( craft_layout.meta.x == 174.0f );
+    CHECK( craft_layout.meta.right() == 300.0f );
+    CHECK( craft_layout.suffix.text.empty() );
+    CHECK( craft_layout.suffix.x == 300.0f );
+
+    // A long name yields with an ellipsis to the fixed meta block.
+    const ui2::list::row_cells long_name{
+        .letter = craft_cells.letter,
+        .parent_marker = craft_cells.parent_marker,
+        .selection_mark = craft_cells.selection_mark,
+        .name = "abcdefghijklmno",
+        .meta = "难度 2 ｜ 3 步",
+    };
+    const auto long_layout =
+        ui2::list::layout_row( long_name, 300.0f, &fixed_text_width );
+    CHECK( long_layout.meta.x == 174.0f );
+    CHECK( long_layout.name_truncated );
+    CHECK( long_layout.name.text == "abcdefghij…" );
+    CHECK( long_layout.name.width == 108.0f );
+    CHECK( long_layout.name.right() == 171.0f );
+    CHECK( long_layout.name.right() <= long_layout.meta.x + 0.01f );
+
+    // Both optional columns stay whole, right-aligned and non-overlapping.
+    const ui2::list::row_cells both_columns{
+        .letter = craft_cells.letter,
+        .parent_marker = craft_cells.parent_marker,
+        .selection_mark = craft_cells.selection_mark,
+        .name = "绷带",
+        .meta = "难度 2 ｜ 3 步",
+        .suffix = " ×2",
+    };
+    const auto both_layout =
+        ui2::list::layout_row( both_columns, 300.0f, &fixed_text_width );
+    CHECK( both_layout.suffix.text == " ×2" );
+    CHECK( both_layout.suffix.width == 36.0f );
+    CHECK( both_layout.suffix.x == 264.0f );
+    CHECK( both_layout.meta.x == 138.0f );
+    CHECK( both_layout.meta.right() == 264.0f );
+    CHECK( both_layout.name.text == "绷带" );
+    CHECK( both_layout.name.right() == 99.0f );
+    CHECK( both_layout.name.right() <= both_layout.meta.x + 0.01f );
+    CHECK( both_layout.meta.right() <= both_layout.suffix.x + 0.01f );
+
+    // Empty meta preserves the pickup/container suffix-only geometry exactly.
+    const ui2::list::row_cells suffix_only{
+        .letter = craft_cells.letter,
+        .parent_marker = craft_cells.parent_marker,
+        .selection_mark = craft_cells.selection_mark,
+        .name = "绷带",
+        .suffix = " ×2",
+    };
+    const auto suffix_layout =
+        ui2::list::layout_row( suffix_only, 300.0f, &fixed_text_width );
+    CHECK( suffix_layout.meta.text.empty() );
+    CHECK( suffix_layout.meta.x == suffix_layout.suffix.x );
+    CHECK( suffix_layout.meta.width == 0.0f );
+    CHECK( suffix_layout.suffix.x == 264.0f );
+    CHECK( suffix_layout.name.x == 63.0f );
+    CHECK( suffix_layout.name.right() == 99.0f );
+    CHECK_FALSE( suffix_layout.name_truncated );
+}
+
 TEST_CASE( "ui2 list wrap keeps every code point inside the max width", "[ui2_list]" )
 {
     const std::string notice =

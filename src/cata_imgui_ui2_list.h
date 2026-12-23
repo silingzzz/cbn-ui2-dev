@@ -117,6 +117,10 @@ struct row_cells {
     std::string selection_mark;
     /// Name with color tags already stripped.
     std::string name;
+    /// Optional fixed column drawn immediately after the name and before
+    /// suffix, e.g. recipe difficulty/steps. Left empty by every caller that
+    /// only needs the original name + suffix row.
+    std::string meta;
     /// Optional trailing columns such as count/weight/volume. They are drawn
     /// right-aligned and kept whole, so a long name is ellipsized instead of
     /// pushing them past the row edge.
@@ -176,6 +180,8 @@ struct row_layout {
     row_text_span selection_mark;
     row_text_span spacer;
     row_text_span name;
+    /// Optional fixed column between name and suffix (empty for old callers).
+    row_text_span meta;
     row_text_span suffix;
     float row_width = 0.0f;
     bool name_truncated = false;

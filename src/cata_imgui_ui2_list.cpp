@@ -443,15 +443,28 @@ auto layout_row( const row_cells &cells, float width, const text_measure &measur
     layout.selection_mark = place( cells.selection_mark );
     layout.spacer = place( " " );
     const float name_x = x;
+    // Keep the existing suffix geometry bit-for-bit when meta is empty: suffix
+    // still occupies the far right and the name yields to it. Meta, when set,
+    // claims its own whole right-aligned block immediately before that suffix.
+    float detail_x = width;
     if( !cells.suffix.empty() ) {
         const float suffix_width = measured_width( cells.suffix, measure );
         layout.suffix.text = cells.suffix;
         layout.suffix.width = suffix_width;
         layout.suffix.x = std::max( name_x, width - suffix_width );
+        detail_x = layout.suffix.x;
     } else {
         layout.suffix.x = width;
     }
-    const float detail_x = cells.suffix.empty() ? width : layout.suffix.x;
+    if( !cells.meta.empty() ) {
+        const float meta_width = measured_width( cells.meta, measure );
+        layout.meta.text = cells.meta;
+        layout.meta.width = meta_width;
+        layout.meta.x = std::max( name_x, detail_x - meta_width );
+        detail_x = layout.meta.x;
+    } else {
+        layout.meta.x = detail_x;
+    }
     const float name_limit = std::max( 0.0f, detail_x - name_x );
     layout.name.text = ellipsize_to_width( cells.name, name_limit, measure );
     layout.name.width = measured_width( layout.name.text, measure );
@@ -507,6 +520,7 @@ auto draw_row( int display, float width, bool focused, const row_cells &cells,
     } else {
         draw_segment( letter_color, layout.name );
     }
+    draw_segment( default_color, layout.meta );
     draw_segment( letter_color, layout.suffix );
     ImGui::PopID();
     return event;

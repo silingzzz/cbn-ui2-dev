@@ -8,8 +8,12 @@
 #include "bionics.h"
 #include "calendar.h"
 #if defined( TILES )
+#include <SDL3/SDL.h>
+#include "action.h"
 #include "cata_imgui_ui2.h"
+#include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_craft.h"
+#include "input.h"
 #endif
 #include "cata_utility.h"
 #include "catch/catch.hpp"
@@ -42,6 +46,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1321,5 +1326,358 @@ TEST_CASE("ui2 craft deferred cancel and session reset", "[crafting][ui]") {
     ui2::reset_session();
     CHECK_FALSE(ui2::craft::has_deferred_action());
     CHECK_FALSE(ui2::craft::take_deferred_cancel());
+}
+
+namespace {
+
+/// Shared fixture for the UI2 craft panel keyboard tests: one learned,
+/// craftable recipe (primitive_hammer) with deterministic tools/materials.
+void make_ui2_craft_fixture( std::vector<detached_ptr<item>> &tools )
+{
+    clear_all_state();
+    ui2::reset_session();
+    tools.push_back( item::spawn( "rock" ) );
+    tools.push_back( item::spawn( "rock" ) );
+    tools.push_back( item::spawn( "2x4" ) );
+    tools.push_back( item::spawn( "thread", calendar::turn, 100 ) );
+    const recipe_id rid( "primitive_hammer" );
+    prep_craft( rid, tools, true );
+    set_time( midday );
+    get_avatar().learn_recipe( &rid.obj() );
+}
+
+} // namespace
+
+TEST_CASE( "ui2 craft key bar and dispatch share one predicate", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+
+    c::keybar_context idle;
+    idle.has_rows = true;
+    idle.has_selection = true;
+    idle.can_start = true;
+    idle.focus = c::focus_slot::list;
+    idle.batch = 1;
+
+    c::keybar_context no_selection = idle;
+    no_selection.has_selection = false;
+    no_selection.can_start = false;
+
+    c::keybar_context crafting = idle;
+    crafting.is_crafting = true;
+
+    c::keybar_context help_open = idle;
+    help_open.help_open = true;
+
+    c::keybar_context confirm_open = idle;
+    confirm_open.confirm_open = true;
+
+    c::keybar_context search_focused = idle;
+    search_focused.text_input_focused = true;
+    search_focused.search_focused = true;
+    search_focused.focus = c::focus_slot::search;
+
+    c::keybar_context batch_focused = idle;
+    batch_focused.text_input_focused = true;
+    batch_focused.focus = c::focus_slot::batch;
+    batch_focused.batch = 7;
+
+    c::keybar_context checkbox_focused = idle;
+    checkbox_focused.focus = c::focus_slot::only_craftable;
+
+    const c::keybar_context contexts[] = {
+        idle, no_selection, crafting, help_open, confirm_open,
+        search_focused, batch_focused, checkbox_focused,
+    };
+
+    for( const c::keybar_context &context : contexts ) {
+        const std::vector<c::key_entry> shown = c::keybar_entries( context );
+        const std::string text = c::keybar_text( context );
+        int last_group = -1;
+        for( const c::key_entry &entry : shown ) {
+            // Every advertised key is handled by the same predicate...
+            CHECK( c::key_handles( entry.id, context ) );
+            // ...and maps to a concrete effect, never `none`.
+            CHECK( c::key_dispatch_effect( entry.id, context ) != c::key_effect::none );
+            if( entry.sdl_key != 0 ) {
+                const std::optional<c::key_id> mapped =
+                    c::key_for_key( entry.sdl_key, false, context );
+                REQUIRE( mapped.has_value() );
+                CHECK( *mapped == entry.id );
+            }
+            if( entry.bar_action.find( "%d" ) == std::string::npos ) {
+                CHECK( text.find( entry.bar_action ) != std::string::npos );
+            } else {
+                CHECK( text.find( "×" + std::to_string( context.batch ) ) !=
+                       std::string::npos );
+            }
+            // Fixed group order: nav -> list -> craft -> panel.
+            const int group = static_cast<int>( entry.group );
+            CHECK( group >= last_group );
+            last_group = group;
+        }
+        // Nothing the bar omits is accepted by the same predicate.
+        for( const c::key_entry &entry : c::key_catalog() ) {
+            if( std::ranges::find( shown, entry.id, &c::key_entry::id ) == shown.end() ) {
+                CHECK_FALSE( c::key_handles( entry.id, context ) );
+            }
+        }
+    }
+
+    // Context changes add/remove action keys without reordering groups.
+    const std::string idle_text = c::keybar_text( idle );
+    CHECK( idle_text.find( "入队 ×1" ) != std::string::npos );
+    CHECK( idle_text.find( "制作 1" ) != std::string::npos );
+    CHECK( idle_text.find( "制作 ×1" ) != std::string::npos );
+    CHECK( idle_text.find( "取消制作" ) == std::string::npos );
+
+    const std::string no_selection_text = c::keybar_text( no_selection );
+    CHECK( no_selection_text.find( "入队" ) == std::string::npos );
+    CHECK( no_selection_text.find( "制作" ) == std::string::npos );
+    CHECK( no_selection_text.find( "取消制作" ) == std::string::npos );
+    for( const c::key_entry &entry : c::keybar_entries( no_selection ) ) {
+        CHECK( entry.id != c::key_id::queue_selected );
+        CHECK( entry.id != c::key_id::start_one );
+        CHECK( entry.id != c::key_id::start_n );
+        CHECK( entry.id != c::key_id::cancel_craft );
+    }
+
+    const std::string crafting_text = c::keybar_text( crafting );
+    CHECK( crafting_text.find( "取消制作" ) != std::string::npos );
+    c::keybar_context batch_number = idle;
+    batch_number.batch = 7;
+    CHECK( c::keybar_text( batch_number ).find( "入队 ×7" ) != std::string::npos );
+    CHECK( c::keybar_text( batch_number ).find( "制作 ×7" ) != std::string::npos );
+    CHECK( c::keybar_text( batch_focused ).find( "输入批量数字" ) != std::string::npos );
+    CHECK( c::keybar_text( batch_focused ).find( "入队" ) == std::string::npos );
+    CHECK( c::keybar_text( search_focused ).find( "输入搜索关键词" ) != std::string::npos );
+    CHECK( c::keybar_text( search_focused ).find( "入队" ) == std::string::npos );
+    CHECK( c::keybar_text( search_focused ).find( "制作 1" ) == std::string::npos );
+    CHECK( c::keybar_text( search_focused ).find( "F1" ) != std::string::npos );
+    CHECK( c::keybar_text( help_open ).find( "关闭/返回" ) != std::string::npos );
+    CHECK( c::keybar_text( help_open ).find( "取消制作" ) == std::string::npos );
+    CHECK( c::keybar_text( confirm_open ).find( "键位表" ) == std::string::npos );
+    for( const c::key_entry &entry : c::keybar_entries( confirm_open ) ) {
+        CHECK( entry.id != c::key_id::help_keys );
+        CHECK( entry.id != c::key_id::select_row );
+        CHECK( entry.id != c::key_id::queue_selected );
+    }
+
+    // The catalog is the single table: at least ten real keys, each explained.
+    int explained = 0;
+    int handled_in_idle = 0;
+    for( const c::key_entry &entry : c::key_catalog() ) {
+        if( entry.id == c::key_id::all_bindings ) {
+            continue;
+        }
+        CHECK_FALSE( entry.label.empty() );
+        CHECK_FALSE( entry.action.empty() );
+        CHECK_FALSE( entry.bar_action.empty() );
+        explained++;
+        if( c::key_handles( entry.id, idle ) ) {
+            handled_in_idle++;
+        }
+    }
+    CHECK( explained >= 10 );
+    CHECK( handled_in_idle >= 10 );
+
+    // Enter only selects the focused row; it is never mapped to starting.
+    REQUIRE( c::key_for_key( SDLK_RETURN, false, idle ).has_value() );
+    CHECK( *c::key_for_key( SDLK_RETURN, false, idle ) == c::key_id::select_row );
+    CHECK( c::key_dispatch_effect( c::key_id::select_row, idle ) == c::key_effect::changed );
+    CHECK( c::key_dispatch_effect( c::key_id::start_one, idle ) ==
+           c::key_effect::confirm_start );
+    CHECK( c::key_dispatch_effect( c::key_id::start_n, idle ) ==
+           c::key_effect::confirm_start );
+
+    // Tab cycles focus in the documented order and skips unavailable actions.
+    c::keybar_context cycle_ctx;
+    cycle_ctx.has_rows = true;
+    cycle_ctx.has_selection = true;
+    cycle_ctx.can_start = true;
+    CHECK( c::cycle_focus( c::focus_slot::search, false, cycle_ctx ) ==
+           c::focus_slot::only_craftable );
+    CHECK( c::cycle_focus( c::focus_slot::only_craftable, false, cycle_ctx ) ==
+           c::focus_slot::list );
+    CHECK( c::cycle_focus( c::focus_slot::list, false, cycle_ctx ) ==
+           c::focus_slot::batch );
+    CHECK( c::cycle_focus( c::focus_slot::batch, false, cycle_ctx ) ==
+           c::focus_slot::queue_selected );
+    CHECK( c::cycle_focus( c::focus_slot::queue_selected, false, cycle_ctx ) ==
+           c::focus_slot::start_one );
+    CHECK( c::cycle_focus( c::focus_slot::start_one, false, cycle_ctx ) ==
+           c::focus_slot::start_n );
+    CHECK( c::cycle_focus( c::focus_slot::start_n, false, cycle_ctx ) ==
+           c::focus_slot::search );
+    CHECK( c::cycle_focus( c::focus_slot::search, true, cycle_ctx ) ==
+           c::focus_slot::start_n );
+
+    cycle_ctx.is_crafting = true;
+    CHECK( c::cycle_focus( c::focus_slot::start_n, false, cycle_ctx ) ==
+           c::focus_slot::cancel_craft );
+    CHECK( c::cycle_focus( c::focus_slot::cancel_craft, false, cycle_ctx ) ==
+           c::focus_slot::search );
+
+    cycle_ctx.is_crafting = false;
+    cycle_ctx.has_selection = false;
+    cycle_ctx.can_start = false;
+    CHECK( c::cycle_focus( c::focus_slot::batch, false, cycle_ctx ) ==
+           c::focus_slot::search );
+    CHECK( c::cycle_focus( c::focus_slot::search, true, cycle_ctx ) ==
+           c::focus_slot::batch );
+
+    // This panel adds no default binding and leaves the global bindings intact.
+    const input_context default_mode( "DEFAULTMODE" );
+    CHECK( default_mode.get_desc( "craft", 1 ) == "&" );
+    CHECK( default_mode.get_desc( "recraft", 1 ) == "-" );
+    CHECK( default_mode.get_desc( "long_craft", 1 ) != "&" );
+    CHECK( default_mode.get_desc( "HELP_KEYBINDINGS", 1 ) == "?" );
+    CHECK( action_ident( ACTION_CRAFT ) == "craft" );
+}
+
+TEST_CASE( "ui2 craft F1 table ends with all bindings and unwinds one layer",
+           "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    clear_all_state();
+    ui2::reset_session();
+
+    const c::key_entry footer = c::key_table_all_bindings();
+    CHECK( footer.id == c::key_id::all_bindings );
+    CHECK( footer.action == ui2::all_bindings::action_text() );
+    CHECK( footer.action == "全部键位…" );
+    CHECK( footer.hint == ui2::all_bindings::hint_text() );
+    CHECK( footer.sdl_key == 0 );
+    CHECK( c::key_catalog().back().id == c::key_id::all_bindings );
+
+    c::keybar_context context;
+    context.has_rows = true;
+    context.has_selection = true;
+    context.can_start = true;
+    context.focus = c::focus_slot::list;
+    CHECK_FALSE( c::key_handles( c::key_id::all_bindings, context ) );
+    const std::vector<c::key_entry> bar = c::keybar_entries( context );
+    CHECK( std::ranges::find( bar, c::key_id::all_bindings, &c::key_entry::id ) ==
+           bar.end() );
+
+    c::set_open( true );
+    REQUIRE( c::handle_key( SDLK_F1, false, false ) );
+    CHECK( c::keys_help_open() );
+    c::activate_key_table_all_bindings();
+    CHECK( c::all_bindings_pending() );
+    CHECK_FALSE( c::keys_help_open() );
+    // Coming back from the legacy global keybindings screen restores the
+    // panel's own F1 table, so the next Escape unwinds exactly one layer.
+    c::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( c::all_bindings_pending() );
+    CHECK( c::keys_help_open() );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( c::is_open() );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::is_open() );
+    c::reset_session();
+}
+
+TEST_CASE( "ui2 craft Enter only selects and Esc never starts or cancels",
+           "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+
+    c::set_open( true );
+    REQUIRE( c::visible_row_count() >= 1 );
+    REQUIRE( c::focused_slot() == c::focus_slot::list );
+    const int before_row = c::selected_row();
+    REQUIRE( before_row >= 0 );
+
+    // Arrow/Page navigation moves the selected recipe and stays in the visible
+    // viewport window built by ui2::list.
+    if( c::visible_row_count() > 1 ) {
+        REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+        CHECK( c::selected_row() == before_row + 1 );
+    }
+    REQUIRE( c::handle_key( SDLK_END, false, false ) );
+    CHECK( c::selected_row() == c::visible_row_count() - 1 );
+    REQUIRE( c::handle_key( SDLK_PAGEUP, false, false ) );
+    CHECK( c::selected_row() >= 0 );
+    CHECK( c::selected_row() < c::visible_row_count() );
+    REQUIRE( c::handle_key( SDLK_HOME, false, false ) );
+    CHECK( c::selected_row() == 0 );
+
+    const int focused_row = c::selected_row();
+    const std::string focused_name = c::selected_recipe_name();
+    REQUIRE( c::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( c::selected_row() == focused_row );
+    CHECK( c::selected_recipe_name() == focused_name );
+    CHECK_FALSE( you.activity );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK_FALSE( c::has_deferred_action() );
+
+    // Move to a craftable selection so the confirmation layer can be opened.
+    bool found_craftable = false;
+    c::keybar_context context = c::keybar_context_now();
+    if( context.has_selection && context.can_start ) {
+        found_craftable = true;
+    } else if( context.has_rows ) {
+        for( int step = 0; step < c::visible_row_count(); ++step ) {
+            REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+            context = c::keybar_context_now();
+            if( context.can_start ) {
+                found_craftable = true;
+                break;
+            }
+        }
+    }
+    REQUIRE( found_craftable );
+    const int confirm_row = c::selected_row();
+
+    // Start keys open a confirmation sub-layer; nothing is queued or deducted
+    // until the explicit confirmation button/seam accepts it.
+    REQUIRE( c::handle_key( SDLK_1, false, false ) );
+    CHECK( c::confirm_start_open() );
+    CHECK_FALSE( c::has_deferred_action() );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::is_open() );
+    CHECK( c::selected_row() == confirm_row );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+
+    // F1 opens the table; Escape closes only the table and keeps the panel,
+    // selection, search and scroll untouched.
+    REQUIRE( c::handle_key( SDLK_F1, false, false ) );
+    CHECK( c::keys_help_open() );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( c::is_open() );
+    CHECK( c::selected_row() == confirm_row );
+
+    // Start a real craft, then prove Escape closes only sub-layers and the
+    // panel without queueing a cancellation or clearing the recipe.
+    you.make_craft( recipe_id( "primitive_hammer" ), 1 );
+    REQUIRE( you.activity );
+    REQUIRE( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+    c::set_open( true );
+    REQUIRE( c::handle_key( SDLK_F1, false, false ) );
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( c::is_open() );
+    CHECK( you.activity );
+    CHECK( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( c::take_deferred_cancel() );
+
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::is_open() );
+    CHECK( you.activity );
+    CHECK( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( c::take_deferred_cancel() );
+
+    c::reset_session();
+    clear_all_state();
 }
 #endif

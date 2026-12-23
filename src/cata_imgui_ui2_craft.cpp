@@ -6,22 +6,33 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <optional>
+#include <ranges>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_all_bindings.h"
+#include "cata_imgui_ui2_layout.h"
+#include "cata_imgui_ui2_list.h"
 #include "character.h"
 #include "crafting.h"
 #include "inventory.h"
 #include "item.h"
 #include "messages.h"
+#include "options.h"
 #include "player_activity.h"
 #include "recipe.h"
 #include "recipe_dictionary.h"
 #include "requirements.h"
+#include "string_formatter.h"
+#include "translations.h"
 
 namespace
 {
@@ -51,6 +62,27 @@ int g_last_craft_result_count = 0;
 int g_last_craft_result_charges = 0;
 std::string g_last_query;
 bool g_last_only_craftable = false;
+
+// The recipe list uses the same viewport/filter/row skeleton as pickup and
+// container panels. Source rows are the available non-nested recipes; matches
+// maps display positions to source indices through ui2::list.
+std::vector<const recipe *> g_candidates;
+std::vector<int> g_matches;
+ui2::list::viewport g_viewport;
+
+// Keyboard focus ring and the F1/confirmation layers. Escape unwinds one
+// layer at a time: confirmation/table first, then the panel.
+ui2::craft::focus_slot g_focus = ui2::craft::focus_slot::list;
+bool g_focus_sync = false;
+bool g_confirm_open = false;
+bool g_confirm_open_requested = false;
+bool g_confirm_close_requested = false;
+const recipe *g_confirm_recipe = nullptr;
+int g_confirm_batch = 1;
+bool g_help_open = false;
+bool g_help_open_requested = false;
+bool g_help_close_requested = false;
+std::string g_keybar_shown;
 
 struct queue_entry {
     const recipe *rec = nullptr;
@@ -88,36 +120,191 @@ auto lower_copy( std::string text ) -> std::string
     return text;
 }
 
-auto build_rows() -> std::vector<const recipe *>
+/// All available non-nested recipes, sorted by result name. Filtering and the
+/// final ordering go through ui2::list::view_indices() below.
+auto build_candidates() -> std::vector<const recipe *>
 {
     Character &you = get_avatar();
     const recipe_subset available = you.get_available_recipes( you.crafting_inventory() );
     std::vector<const recipe *> rows;
     rows.reserve( available.size() );
     for( const recipe *rec : available ) {
-        if( rec != nullptr && !rec->is_nested() ) {
+        // Learned sets can retain obsolete/migrated recipes from old saves or
+        // test state; result_name() would log a missing item for them.
+        if( rec != nullptr && !rec->is_nested() && !rec->obsolete &&
+            rec->result().is_valid() ) {
             rows.push_back( rec );
         }
-    }
-    const std::string query = lower_copy( g_search );
-    if( !query.empty() ) {
-        std::erase_if( rows, [&query]( const recipe * rec ) {
-            return lower_copy( plain_text( rec->result_name() ) ).find( query ) ==
-                   std::string::npos;
-        } );
-    }
-    if( g_only_craftable ) {
-        const inventory &inv = you.crafting_inventory();
-        std::erase_if( rows, [&inv]( const recipe * rec ) {
-            return !rec->deduped_requirements().can_make_with_inventory(
-                       inv, rec->get_component_filter(), g_batch );
-        } );
     }
     std::sort( rows.begin(), rows.end(), []( const recipe * a, const recipe * b ) {
         return lower_copy( plain_text( a->result_name() ) ) <
                lower_copy( plain_text( b->result_name() ) );
     } );
     return rows;
+}
+
+auto selected_can_make( const recipe &rec ) -> bool
+{
+    const inventory &inv = get_avatar().crafting_inventory();
+    const int batch = std::max( 1, std::min( g_batch, 50 ) );
+    return rec.deduped_requirements().can_make_with_inventory(
+               inv, rec.get_component_filter(), batch );
+}
+
+/// Display row of the selected recipe in `g_matches`, or -1 when it is not
+/// part of the current filtered view.
+auto display_of_selected() -> int
+{
+    if( g_selected == nullptr ) {
+        return -1;
+    }
+    for( int display = 0; display < static_cast<int>( g_matches.size() ); ++display ) {
+        const auto source = static_cast<std::size_t>( g_matches[static_cast<std::size_t>( display )] );
+        if( source < g_candidates.size() && g_candidates[source] == g_selected ) {
+            return display;
+        }
+    }
+    return -1;
+}
+
+/// Rebuild the source rows and shared filtered view. Query/filter changes
+/// reset the selection to the first match, matching the legacy panel.
+void refresh_model()
+{
+    g_candidates = build_candidates();
+    const std::string query = g_search[0] != '\0' ?
+                              lower_copy( std::string( g_search ) ) : std::string();
+    const inventory &inv = get_avatar().crafting_inventory();
+    const ui2::list::view_query list_query {
+        .keep = [&query, &inv]( std::size_t source ) {
+            const recipe *rec = g_candidates[source];
+            if( rec == nullptr ) {
+                return false;
+            }
+            if( !query.empty() &&
+                lower_copy( plain_text( rec->result_name() ) ).find( query ) ==
+                std::string::npos ) {
+                return false;
+            }
+            if( g_only_craftable &&
+                !rec->deduped_requirements().can_make_with_inventory(
+                    inv, rec->get_component_filter(), g_batch ) ) {
+                return false;
+            }
+            return true;
+        },
+        .key_of = []( std::size_t source ) {
+            const recipe *rec = g_candidates[source];
+            return ui2::list::sort_key{
+                .category = "",
+                .name = lower_copy( plain_text( rec->result_name() ) ),
+            };
+        },
+        .order = ui2::list::sort_order::name,
+    };
+    g_matches = ui2::list::view_indices( g_candidates.size(), list_query );
+
+    const bool filter_changed = query != g_last_query ||
+                                g_only_craftable != g_last_only_craftable;
+    if( filter_changed ) {
+        g_last_query = query;
+        g_last_only_craftable = g_only_craftable;
+        ui2::list::reset_view( g_viewport );
+        g_selected = g_matches.empty() ?
+                     nullptr :
+                     g_candidates[static_cast<std::size_t>( g_matches.front() )];
+    } else if( g_selected == nullptr && !g_matches.empty() ) {
+        g_selected = g_candidates[static_cast<std::size_t>( g_matches.front() )];
+    }
+
+    if( g_viewport.maxitems <= 0 ) {
+        g_viewport.maxitems = 10;
+    }
+    ui2::list::clamp_view( g_viewport, g_matches.size() );
+    if( !g_matches.empty() ) {
+        const int display = display_of_selected();
+        if( display < 0 ) {
+            g_viewport.selected = std::clamp(
+                                      g_viewport.selected, 0,
+                                      static_cast<int>( g_matches.size() ) - 1 );
+            const auto source = static_cast<std::size_t>(
+                                    g_matches[static_cast<std::size_t>( g_viewport.selected )] );
+            g_selected = g_candidates[source];
+        } else if( g_viewport.selected != display ) {
+            g_viewport.focus( display );
+        }
+    }
+}
+
+void sync_selected_to_viewport()
+{
+    const int source = ui2::list::true_index( g_matches, g_viewport.selected );
+    if( source >= 0 && static_cast<std::size_t>( source ) < g_candidates.size() ) {
+        g_selected = g_candidates[static_cast<std::size_t>( source )];
+    }
+}
+
+auto current_is_crafting() -> bool
+{
+    const Character &you = get_avatar();
+    return you.activity && you.activity->id().str() == "ACT_CRAFT";
+}
+
+auto build_keybar_context() -> ui2::craft::keybar_context
+{
+    ui2::craft::keybar_context context;
+    context.has_rows = !g_matches.empty();
+    context.has_selection = g_selected != nullptr;
+    context.is_crafting = current_is_crafting();
+    context.confirm_open = g_confirm_open;
+    context.help_open = g_help_open;
+    context.text_input_focused = g_focus == ui2::craft::focus_slot::search ||
+                                 g_focus == ui2::craft::focus_slot::batch;
+    context.search_focused = g_focus == ui2::craft::focus_slot::search;
+    context.focus = g_focus;
+    context.batch = std::max( 1, std::min( g_batch, 50 ) );
+    context.can_start = context.has_selection && g_selected != nullptr &&
+                        selected_can_make( *g_selected );
+    return context;
+}
+
+void draw_focus_ring( bool focused )
+{
+    if( !focused ) {
+        return;
+    }
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImVec2 max = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRect(
+        ImVec2( min.x - 2.0f, min.y - 2.0f ),
+        ImVec2( max.x + 2.0f, max.y + 2.0f ),
+        ImGui::GetColorU32( ImVec4( 1.0f, 0.78f, 0.25f, 1.0f ) ), 2.0f, 0, 2.0f );
+}
+
+void queue_current()
+{
+    if( g_selected == nullptr ) {
+        return;
+    }
+    g_queue.push_back( queue_entry{ g_selected, g_batch } );
+    g_queue_blocked = false;
+}
+
+void request_start_confirm( const recipe &rec, int batch )
+{
+    g_confirm_recipe = &rec;
+    g_confirm_batch = std::max( 1, std::min( batch, 50 ) );
+    g_confirm_open = true;
+    g_confirm_open_requested = true;
+    g_confirm_close_requested = false;
+}
+
+void close_confirm()
+{
+    g_confirm_open = false;
+    g_confirm_recipe = nullptr;
+    g_confirm_open_requested = false;
+    g_confirm_close_requested = true;
 }
 
 void start_craft( const recipe &rec, int batch )
@@ -152,16 +339,33 @@ bool is_open()
 
 void toggle()
 {
-    g_open = !g_open;
+    set_open( !g_open );
 }
 
 void set_open( bool open )
 {
     g_open = open;
+    if( !open ) {
+        g_help_open = false;
+        g_help_open_requested = false;
+        g_help_close_requested = false;
+        g_confirm_open = false;
+        g_confirm_recipe = nullptr;
+        g_confirm_open_requested = false;
+        g_confirm_close_requested = false;
+        g_keybar_shown.clear();
+        g_focus_sync = false;
+    } else {
+        g_focus = focus_slot::list;
+        g_focus_sync = true;
+    }
 }
 
 bool has_deferred_action()
 {
+    if( ui2::all_bindings::is_pending() ) {
+        return true;
+    }
     if( g_pending_cancel || g_pending_start || g_legacy_pending ) {
         return true;
     }
@@ -219,10 +423,31 @@ void reset_session()
     g_last_craft_result_charges = 0;
     g_queue.clear();
     g_queue_blocked = false;
+    g_candidates.clear();
+    g_matches.clear();
+    ui2::list::reset_view( g_viewport );
+    g_viewport.maxitems = 0;
+    g_focus = focus_slot::list;
+    g_focus_sync = false;
+    g_confirm_open = false;
+    g_confirm_open_requested = false;
+    g_confirm_close_requested = false;
+    g_confirm_recipe = nullptr;
+    g_confirm_batch = 1;
+    g_help_open = false;
+    g_help_open_requested = false;
+    g_help_close_requested = false;
+    g_keybar_shown.clear();
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
 }
 
 bool take_deferred_action()
 {
+    if( ui2::all_bindings::is_pending() ) {
+        ui2::all_bindings::take();
+        return true;
+    }
     if( g_legacy_pending ) {
         g_legacy_pending = false;
         set_open( false );
@@ -270,25 +495,509 @@ bool take_deferred_action()
     return false;
 }
 
+auto key_catalog() -> std::vector<key_entry>
+{
+    std::vector<key_entry> keys;
+    keys.reserve( 16 );
+    keys.push_back( { .id = key_id::nav_up, .group = key_group::nav,
+                      .label = "↑", .action = _( "上一配方" ),
+                      .bar_action = _( "上移" ), .sdl_key = SDLK_UP } );
+    keys.push_back( { .id = key_id::nav_down, .group = key_group::nav,
+                      .label = "↓", .action = _( "下一配方" ),
+                      .bar_action = _( "下移" ), .sdl_key = SDLK_DOWN } );
+    keys.push_back( { .id = key_id::page_prev, .group = key_group::nav,
+                      .label = "PgUp", .action = _( "上一页（翻到末页）" ),
+                      .bar_action = _( "上页" ), .sdl_key = SDLK_PAGEUP } );
+    keys.push_back( { .id = key_id::page_next, .group = key_group::nav,
+                      .label = "PgDn", .action = _( "下一页（翻回首行）" ),
+                      .bar_action = _( "下页" ), .sdl_key = SDLK_PAGEDOWN } );
+    keys.push_back( { .id = key_id::first_row, .group = key_group::nav,
+                      .label = "Home", .action = _( "跳到首个配方" ),
+                      .bar_action = _( "首项" ), .sdl_key = SDLK_HOME } );
+    keys.push_back( { .id = key_id::last_row, .group = key_group::nav,
+                      .label = "End", .action = _( "跳到末尾配方" ),
+                      .bar_action = _( "末项" ), .sdl_key = SDLK_END } );
+
+    keys.push_back( { .id = key_id::select_row, .group = key_group::list,
+                      .label = "Enter", .action = _( "选中当前配方（不开始制作）" ),
+                      .bar_action = _( "选中" ), .sdl_key = SDLK_RETURN } );
+    keys.push_back( { .id = key_id::activate_focus, .group = key_group::list,
+                      .label = "Enter / Space", .action = _( "勾选或激活当前焦点控件" ),
+                      .bar_action = _( "激活" ), .sdl_key = SDLK_SPACE } );
+    keys.push_back( { .id = key_id::focus_next, .group = key_group::list,
+                      .label = "Tab / Shift+Tab",
+                      .action = _( "切换焦点（搜索→筛选→列表→批量→按钮）" ),
+                      .bar_action = _( "切焦点" ), .sdl_key = SDLK_TAB } );
+
+    keys.push_back( { .id = key_id::queue_selected, .group = key_group::craft,
+                      .label = "Q", .action = _( "加入队列（当前配方 ×N）" ),
+                      .bar_action = _( "入队 ×%d" ), .sdl_key = SDLK_Q } );
+    keys.push_back( { .id = key_id::start_one, .group = key_group::craft,
+                      .label = "1", .action = _( "打开确认后开始制作 1 份" ),
+                      .bar_action = _( "制作 1" ), .sdl_key = SDLK_1 } );
+    keys.push_back( { .id = key_id::start_n, .group = key_group::craft,
+                      .label = "N", .action = _( "打开确认后开始制作批量 N 份" ),
+                      .bar_action = _( "制作 ×%d" ), .sdl_key = SDLK_N } );
+    keys.push_back( { .id = key_id::cancel_craft, .group = key_group::craft,
+                      .label = "X", .action = _( "取消当前制作（丢弃已预扣组件）" ),
+                      .bar_action = _( "取消制作" ), .sdl_key = SDLK_X } );
+
+    keys.push_back( { .id = key_id::help_keys, .group = key_group::panel,
+                      .label = "F1", .action = _( "打开 / 关闭键位表" ),
+                      .bar_action = _( "键位表" ), .sdl_key = SDLK_F1 } );
+    keys.push_back( { .id = key_id::dismiss, .group = key_group::panel,
+                      .label = "Esc",
+                      .action = _( "关闭确认/键位表，或退出搜索/关闭制作面板" ),
+                      .bar_action = _( "关闭/返回" ), .sdl_key = SDLK_ESCAPE } );
+    keys.push_back( { .id = key_id::hide_overlay, .group = key_group::panel,
+                      .label = "F10", .action = _( "隐藏界面回到地图" ),
+                      .bar_action = _( "隐藏界面" ), .sdl_key = SDLK_F10 } );
+    keys.push_back( { .id = key_id::all_bindings, .group = key_group::panel,
+                      .action = ui2::all_bindings::action_text(),
+                      .hint = ui2::all_bindings::hint_text() } );
+    return keys;
+}
+
+auto focus_enabled( focus_slot slot, const keybar_context &context ) -> bool
+{
+    switch( slot ) {
+        case focus_slot::search:
+        case focus_slot::only_craftable:
+        case focus_slot::list:
+        case focus_slot::batch:
+            return true;
+        case focus_slot::queue_selected:
+            return context.has_selection;
+        case focus_slot::start_one:
+        case focus_slot::start_n:
+            return context.has_selection && context.can_start;
+        case focus_slot::cancel_craft:
+            return context.is_crafting;
+        default:
+            return false;
+    }
+}
+
+auto cycle_focus( focus_slot current, bool backwards, const keybar_context &context )
+-> focus_slot
+{
+    static constexpr focus_slot order[] = {
+        focus_slot::search,
+        focus_slot::only_craftable,
+        focus_slot::list,
+        focus_slot::batch,
+        focus_slot::queue_selected,
+        focus_slot::start_one,
+        focus_slot::start_n,
+        focus_slot::cancel_craft,
+    };
+    constexpr int count = static_cast<int>( sizeof( order ) / sizeof( order[0] ) );
+    int index = 0;
+    for( int i = 0; i < count; ++i ) {
+        if( order[i] == current ) {
+            index = i;
+            break;
+        }
+    }
+    for( int step = 0; step < count; ++step ) {
+        index = ( index + ( backwards ? count - 1 : 1 ) ) % count;
+        if( focus_enabled( order[index], context ) ) {
+            return order[index];
+        }
+    }
+    return current;
+}
+
+auto key_handles( key_id id, const keybar_context &context ) -> bool
+{
+    if( id == key_id::all_bindings ) {
+        // Table-only row: no key dispatches it, so it never reaches the bar.
+        return false;
+    }
+    switch( id ) {
+        case key_id::hide_overlay:
+            // F10 belongs to the overlay layer, never to this dispatch.
+            return true;
+        case key_id::dismiss:
+            // Escape closes a sub-layer, exits text input, or leaves the panel.
+            return true;
+        case key_id::help_keys:
+            return !context.confirm_open;
+        case key_id::focus_next:
+            return !context.help_open && !context.confirm_open;
+        case key_id::select_row:
+            return context.has_rows && !context.help_open && !context.confirm_open &&
+                   !context.text_input_focused && context.focus == focus_slot::list;
+        case key_id::activate_focus:
+            return !context.help_open && !context.confirm_open &&
+                   !context.text_input_focused &&
+                   focus_enabled( context.focus, context ) &&
+                   ( context.focus == focus_slot::only_craftable ||
+                     context.focus == focus_slot::queue_selected ||
+                     context.focus == focus_slot::start_one ||
+                     context.focus == focus_slot::start_n ||
+                     context.focus == focus_slot::cancel_craft );
+        case key_id::nav_up:
+        case key_id::nav_down:
+        case key_id::page_prev:
+        case key_id::page_next:
+        case key_id::first_row:
+        case key_id::last_row:
+            return context.has_rows && !context.help_open && !context.confirm_open &&
+                   !context.text_input_focused && context.focus == focus_slot::list;
+        case key_id::queue_selected:
+            return context.has_selection && !context.help_open &&
+                   !context.confirm_open && !context.text_input_focused;
+        case key_id::start_one:
+        case key_id::start_n:
+            return context.has_selection && context.can_start &&
+                   !context.help_open && !context.confirm_open &&
+                   !context.text_input_focused;
+        case key_id::cancel_craft:
+            return context.is_crafting && !context.help_open &&
+                   !context.confirm_open && !context.text_input_focused;
+        default:
+            return false;
+    }
+}
+
+auto key_dispatch_effect( key_id id, const keybar_context &context ) -> key_effect
+{
+    if( !key_handles( id, context ) ) {
+        return key_effect::none;
+    }
+    switch( id ) {
+        case key_id::select_row:
+        case key_id::activate_focus:
+        case key_id::focus_next:
+        case key_id::nav_up:
+        case key_id::nav_down:
+        case key_id::page_prev:
+        case key_id::page_next:
+        case key_id::first_row:
+        case key_id::last_row:
+        case key_id::queue_selected:
+            return key_effect::changed;
+        case key_id::start_one:
+        case key_id::start_n:
+            return key_effect::confirm_start;
+        case key_id::cancel_craft:
+            return key_effect::cancel_craft;
+        case key_id::help_keys:
+            return key_effect::help;
+        case key_id::dismiss:
+            return key_effect::dismiss;
+        case key_id::hide_overlay:
+            return key_effect::overlay;
+        default:
+            return key_effect::none;
+    }
+}
+
+auto keybar_entries( const keybar_context &context ) -> std::vector<key_entry>
+{
+    std::vector<key_entry> shown;
+    const key_group order[] = {
+        key_group::nav, key_group::list, key_group::craft, key_group::panel
+    };
+    for( const key_group group : order ) {
+        for( const key_entry &entry : key_catalog() ) {
+            if( entry.group == group && key_handles( entry.id, context ) ) {
+                shown.push_back( entry );
+            }
+        }
+    }
+    return shown;
+}
+
+auto keybar_text( const keybar_context &context ) -> std::string
+{
+    std::string text;
+    if( context.search_focused ) {
+        text = _( "输入搜索关键词…" );
+    } else if( context.text_input_focused ) {
+        text = _( "输入批量数字…" );
+    }
+    for( const key_entry &entry : keybar_entries( context ) ) {
+        std::string action = entry.bar_action;
+        if( action.find( "%d" ) != std::string::npos ) {
+            action = string_format( action, context.batch );
+        }
+        if( !text.empty() ) {
+            text += " · ";
+        }
+        text += entry.label + " " + action;
+    }
+    return text;
+}
+
+auto keybar_context_now() -> keybar_context
+{
+    if( g_open ) {
+        refresh_model();
+    }
+    return build_keybar_context();
+}
+
+auto key_for_key( int sdl_key, bool /*shift*/, const keybar_context &context )
+-> std::optional<key_id>
+{
+    if( sdl_key == SDLK_RETURN || sdl_key == SDLK_KP_ENTER ) {
+        if( context.focus != focus_slot::list &&
+            key_handles( key_id::activate_focus, context ) ) {
+            return key_id::activate_focus;
+        }
+        if( key_handles( key_id::select_row, context ) ) {
+            return key_id::select_row;
+        }
+        if( key_handles( key_id::activate_focus, context ) ) {
+            return key_id::activate_focus;
+        }
+        return std::nullopt;
+    }
+    if( sdl_key == SDLK_SPACE ) {
+        if( key_handles( key_id::activate_focus, context ) ) {
+            return key_id::activate_focus;
+        }
+        return std::nullopt;
+    }
+    for( const key_entry &entry : key_catalog() ) {
+        if( entry.sdl_key != 0 && entry.sdl_key == sdl_key ) {
+            return entry.id;
+        }
+    }
+    return std::nullopt;
+}
+
+auto keybar_shown_text() -> std::string
+{
+    return g_keybar_shown;
+}
+
+auto keys_help_open() -> bool
+{
+    return g_help_open;
+}
+
+auto confirm_start_open() -> bool
+{
+    return g_confirm_open;
+}
+
+auto key_table_all_bindings() -> key_entry
+{
+    const std::vector<key_entry> catalog = key_catalog();
+    const auto found = std::ranges::find( catalog, key_id::all_bindings, &key_entry::id );
+    return found == catalog.end() ? key_entry{} : *found;
+}
+
+auto activate_key_table_all_bindings() -> void
+{
+    ui2::all_bindings::request_open();
+    g_help_open = false;
+    g_help_close_requested = true;
+}
+
+auto all_bindings_pending() -> bool
+{
+    return ui2::all_bindings::is_pending();
+}
+
+auto reopen_key_table_after_all_bindings() -> void
+{
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
+    // Escape in the legacy screen lands here: one layer back is this table.
+    g_help_open = true;
+    g_help_open_requested = true;
+    g_help_close_requested = false;
+}
+
+auto accept_confirm_start() -> bool
+{
+    if( !g_confirm_open || g_confirm_recipe == nullptr ) {
+        return false;
+    }
+    g_pending_recipe = g_confirm_recipe;
+    g_pending_batch = std::max( 1, std::min( g_confirm_batch, 50 ) );
+    g_pending_start = true;
+    close_confirm();
+    return true;
+}
+
+auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
+{
+    if( !g_open ) {
+        return false;
+    }
+    refresh_model();
+    const keybar_context context = build_keybar_context();
+    const std::optional<key_id> mapped = key_for_key( sdl_key, shift, context );
+    if( !mapped.has_value() ) {
+        return false;
+    }
+    const key_id id = *mapped;
+    if( !key_handles( id, context ) ) {
+        return false;
+    }
+    const key_effect effect = key_dispatch_effect( id, context );
+    if( effect == key_effect::none ) {
+        return false;
+    }
+    switch( effect ) {
+        case key_effect::help:
+            if( g_help_open ) {
+                g_help_open = false;
+                g_help_close_requested = true;
+            } else {
+                g_help_open = true;
+                g_help_open_requested = true;
+            }
+            return true;
+        case key_effect::dismiss:
+            if( g_confirm_open ) {
+                close_confirm();
+                return true;
+            }
+            if( g_help_open ) {
+                g_help_open = false;
+                g_help_close_requested = true;
+                return true;
+            }
+            if( g_focus == focus_slot::search || g_focus == focus_slot::batch ) {
+                // First Escape leaves the text field, a second closes the panel.
+                g_focus = focus_slot::list;
+                g_focus_sync = true;
+                return true;
+            }
+            // Esc never cancels the active craft or clears the queue; it only
+            // leaves the panel through the shell's Escape layering.
+            if( !ui2::shell::handle_escape( false ) ) {
+                ui2::shell::close_all();
+            }
+            return true;
+        case key_effect::cancel_craft:
+            request_cancel();
+            return true;
+        case key_effect::confirm_start:
+            if( g_selected != nullptr ) {
+                request_start_confirm( *g_selected, id == key_id::start_one ? 1 : g_batch );
+            }
+            return true;
+        case key_effect::changed:
+            switch( id ) {
+                case key_id::nav_up:
+                    g_viewport.move_up( g_matches.size() );
+                    sync_selected_to_viewport();
+                    return true;
+                case key_id::nav_down:
+                    g_viewport.move_down( g_matches.size() );
+                    sync_selected_to_viewport();
+                    return true;
+                case key_id::page_prev:
+                    g_viewport.prev_page( g_matches.size() );
+                    sync_selected_to_viewport();
+                    return true;
+                case key_id::page_next:
+                    g_viewport.next_page( g_matches.size() );
+                    sync_selected_to_viewport();
+                    return true;
+                case key_id::first_row:
+                    if( !g_matches.empty() ) {
+                        g_viewport.focus( 0 );
+                        sync_selected_to_viewport();
+                    }
+                    return true;
+                case key_id::last_row:
+                    if( !g_matches.empty() ) {
+                        g_viewport.focus( static_cast<int>( g_matches.size() ) - 1 );
+                        sync_selected_to_viewport();
+                    }
+                    return true;
+                case key_id::select_row:
+                    // Enter only commits the focused row as the selection; it
+                    // never starts crafting or deducts components.
+                    sync_selected_to_viewport();
+                    return true;
+                case key_id::focus_next:
+                    g_focus = cycle_focus( g_focus, shift, context );
+                    g_focus_sync = true;
+                    return true;
+                case key_id::activate_focus:
+                    switch( g_focus ) {
+                        case focus_slot::only_craftable:
+                            g_only_craftable = !g_only_craftable;
+                            refresh_model();
+                            return true;
+                        case focus_slot::queue_selected:
+                            queue_current();
+                            return true;
+                        case focus_slot::start_one:
+                            if( g_selected != nullptr ) {
+                                request_start_confirm( *g_selected, 1 );
+                            }
+                            return true;
+                        case focus_slot::start_n:
+                            if( g_selected != nullptr ) {
+                                request_start_confirm( *g_selected, g_batch );
+                            }
+                            return true;
+                        case focus_slot::cancel_craft:
+                            request_cancel();
+                            return true;
+                        default:
+                            return true;
+                    }
+                case key_id::queue_selected:
+                    queue_current();
+                    return true;
+                default:
+                    return false;
+            }
+        case key_effect::overlay:
+            return true;
+        case key_effect::none:
+            return false;
+    }
+    return false;
+}
+
+auto focused_slot() -> focus_slot
+{
+    return g_focus;
+}
+
+auto visible_row_count() -> int
+{
+    refresh_model();
+    return static_cast<int>( g_matches.size() );
+}
+
+auto selected_row() -> int
+{
+    refresh_model();
+    return display_of_selected();
+}
+
+auto selected_recipe_name() -> std::string
+{
+    refresh_model();
+    return g_selected == nullptr ? std::string() : plain_text( g_selected->result_name() );
+}
+
 void draw()
 {
     if( !g_open ) {
         return;
     }
 
-    const std::vector<const recipe *> rows = build_rows();
-    Character &you = get_avatar();
-    // Do not re-anchor the selection every frame: starting a craft deducts
-    // components, which can make the selected recipe disappear from the
-    // craftable set mid-activity.  Reset only when the filter actually changes.
-    if( g_last_query != g_search || g_last_only_craftable != g_only_craftable ) {
-        g_last_query = g_search;
-        g_last_only_craftable = g_only_craftable;
-        g_selected = rows.empty() ? nullptr : rows.front();
-    } else if( g_selected == nullptr && !rows.empty() ) {
-        g_selected = rows.front();
+    if( ui2::all_bindings::take_reopen_request() ) {
+        g_help_open = true;
+        g_help_open_requested = true;
     }
-    const bool now_crafting = you.activity && you.activity->id().str() == "ACT_CRAFT";
+    refresh_model();
+    Character &you = get_avatar();
+    const bool now_crafting = current_is_crafting();
     if( g_was_crafting && !now_crafting ) {
         if( !g_suppress_completion_notice ) {
             if( g_last_craft_recipe != nullptr ) {
@@ -314,18 +1023,42 @@ void draw()
 
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
     ImGui::SetNextWindowSize( ImVec2( 1180.0f, 640.0f ), ImGuiCond_FirstUseEver );
-    if( !ImGui::Begin( "制作", &g_open ) ) {
+    if( !ImGui::Begin( "制作", &g_open, ImGuiWindowFlags_NoNavInputs ) ) {
+        g_help_open = false;
+        g_help_open_requested = false;
+        g_help_close_requested = false;
+        g_confirm_open = false;
+        g_confirm_recipe = nullptr;
+        g_keybar_shown.clear();
         ImGui::End();
         return;
     }
 
+    const bool focus_search_now = g_focus_sync && g_focus == focus_slot::search;
+    const bool focus_batch_now = g_focus_sync && g_focus == focus_slot::batch;
+    if( g_focus_sync ) {
+        g_focus_sync = false;
+        ImGui::ClearActiveID();
+    }
+
     ImGui::SetNextItemWidth( 280.0f );
+    if( focus_search_now ) {
+        ImGui::SetKeyboardFocusHere();
+    }
     ImGui::InputTextWithHint( "##craft_search", "搜索产物名称…", g_search, IM_ARRAYSIZE( g_search ) );
+    if( ImGui::IsItemActivated() ) {
+        g_focus = focus_slot::search;
+    }
+    draw_focus_ring( g_focus == focus_slot::search );
     ImGui::SameLine();
     ImGui::TextDisabled( "可用配方 %d ｜ 批量 %d ｜ 组件/工具由游戏检查",
-                         static_cast<int>( rows.size() ), g_batch );
+                         static_cast<int>( g_matches.size() ), g_batch );
     ImGui::SameLine();
     ImGui::Checkbox( "仅材料齐全", &g_only_craftable );
+    if( ImGui::IsItemClicked() ) {
+        g_focus = focus_slot::only_craftable;
+    }
+    draw_focus_ring( g_focus == focus_slot::only_craftable );
     ImGui::SameLine();
     if( ImGui::SmallButton( "旧版制作界面…" ) ) {
         g_legacy_pending = true;
@@ -336,9 +1069,12 @@ void draw()
         ImGui::BeginDisabled();
     }
     if( ImGui::Button( "加入队列（当前配方 ×N）" ) ) {
-        g_queue.push_back( queue_entry{ g_selected, g_batch } );
-        g_queue_blocked = false;
+        queue_current();
     }
+    if( ImGui::IsItemClicked() ) {
+        g_focus = focus_slot::queue_selected;
+    }
+    draw_focus_ring( g_focus == focus_slot::queue_selected && g_selected != nullptr );
     if( g_selected == nullptr ) {
         ImGui::EndDisabled();
     }
@@ -347,6 +1083,10 @@ void draw()
         if( ImGui::Button( "取消当前制作（丢弃已预扣组件）", ImVec2( 340.0f, 0.0f ) ) ) {
             request_cancel();
         }
+        if( ImGui::IsItemClicked() ) {
+            g_focus = focus_slot::cancel_craft;
+        }
+        draw_focus_ring( g_focus == focus_slot::cancel_craft );
         ImGui::SameLine();
         ImGui::TextDisabled( "取消会丢弃已预扣的组件。" );
     } else if( g_queue_blocked && !g_queue.empty() ) {
@@ -362,29 +1102,65 @@ void draw()
     }
     ImGui::Separator();
 
-    const float inner_height = ImGui::GetContentRegionAvail().y;
-    if( ImGui::BeginChild( "craft_list", ImVec2( 520.0f, inner_height ), true ) ) {
-        if( rows.empty() ) {
+    // Reserve the key bar before sizing the two children: they otherwise take
+    // the whole content region and the bar is clipped below the window.
+    const bool keybar_visible = get_option<bool>( "UI2_KEYBAR" );
+    const float keybar_height = keybar_visible ?
+                                ImGui::GetTextLineHeightWithSpacing() * 2.0f +
+                                ImGui::GetStyle().ItemSpacing.y * 4.0f : 0.0f;
+    const float inner_height = std::max( 1.0f,
+                                         ImGui::GetContentRegionAvail().y - keybar_height );
+    const float row_height = std::max( 1.0f, ImGui::GetTextLineHeightWithSpacing() );
+    const int rows_per_page = std::max( 1, static_cast<int>( ( inner_height - 8.0f ) / row_height ) );
+    if( g_viewport.maxitems != rows_per_page ) {
+        g_viewport.maxitems = rows_per_page;
+        ui2::list::clamp_view( g_viewport, g_matches.size() );
+        const int display = display_of_selected();
+        if( display >= 0 ) {
+            g_viewport.focus( display );
+        }
+    }
+
+    if( ImGui::BeginChild( "craft_list", ImVec2( 520.0f, inner_height ), true,
+                           ImGuiWindowFlags_NoNavInputs ) ) {
+        if( g_matches.empty() ) {
             ImGui::TextDisabled( "（没有匹配的可用配方）" );
         } else {
-            for( std::size_t i = 0; i < rows.size(); ++i ) {
-                const recipe *rec = rows[i];
-                char label[256];
-                std::snprintf( label, sizeof( label ), "%s##craft%zu",
-                               plain_text( rec->result_name() ).c_str(), i );
-                if( ImGui::Selectable( label, g_selected == rec ) ) {
-                    g_selected = rec;
+            const int start = g_viewport.start;
+            const int limit = g_viewport.visible_end( g_matches.size() );
+            const float row_width = ImGui::GetContentRegionAvail().x;
+            for( int cur = start; cur < limit; ++cur ) {
+                const int source = ui2::list::true_index( g_matches, cur );
+                if( source < 0 || static_cast<std::size_t>( source ) >= g_candidates.size() ) {
+                    continue;
                 }
-                ImGui::SameLine( 360.0f );
-                ImGui::TextDisabled( "难度 %d ｜ %d 步", rec->difficulty,
-                                     rec->batch_time( 1, 1.0f, 0 ) );
+                const recipe *rec = g_candidates[static_cast<std::size_t>( source )];
+                const bool is_selected = g_selected == rec;
+                const ui2::list::row_cells cells {
+                    .name = plain_text( rec->result_name() ),
+                    .meta = string_format( _( "难度 %d ｜ %d 步" ), rec->difficulty,
+                                           rec->batch_time( 1, 1.0f, 0 ) ),
+                };
+                const ui2::list::row_colors colors =
+                    ui2::list::colors_for( is_selected, c_white, false, false, false, false );
+                const ui2::list::row_event event =
+                    ui2::list::draw_row( cur, row_width, is_selected, cells, colors );
+                if( is_selected && g_focus == focus_slot::list ) {
+                    draw_focus_ring( true );
+                }
+                if( event.clicked ) {
+                    g_selected = rec;
+                    g_viewport.focus( cur );
+                    g_focus = focus_slot::list;
+                }
             }
         }
     }
     ImGui::EndChild();
 
     ImGui::SameLine();
-    if( ImGui::BeginChild( "craft_detail", ImVec2( 0.0f, inner_height ), true ) ) {
+    if( ImGui::BeginChild( "craft_detail", ImVec2( 0.0f, inner_height ), true,
+                           ImGuiWindowFlags_NoNavInputs ) ) {
         if( g_selected == nullptr ) {
             ImGui::TextDisabled( "先选中左侧配方。" );
         } else {
@@ -443,7 +1219,14 @@ void draw()
             }
             ImGui::Separator();
             ImGui::SetNextItemWidth( 100.0f );
+            if( focus_batch_now ) {
+                ImGui::SetKeyboardFocusHere();
+            }
             ImGui::InputInt( "##craft_batch", &g_batch, 1, 10 );
+            if( ImGui::IsItemActivated() ) {
+                g_focus = focus_slot::batch;
+            }
+            draw_focus_ring( g_focus == focus_slot::batch );
             g_batch = std::max( 1, std::min( g_batch, 50 ) );
             // Put the action buttons on a fresh row.  The numeric input's
             // spinner buttons extend past its nominal width and used to leave
@@ -457,12 +1240,19 @@ void draw()
                 g_pending_batch = 1;
                 g_pending_start = true;
             }
-            ImGui::SameLine();
+            if( ImGui::IsItemClicked() ) {
+                g_focus = focus_slot::start_one;
+            }
+            draw_focus_ring( g_focus == focus_slot::start_one && can_make );
             if( ImGui::Button( "制作 N 次" ) ) {
                 g_pending_recipe = &rec;
                 g_pending_batch = g_batch;
                 g_pending_start = true;
             }
+            if( ImGui::IsItemClicked() ) {
+                g_focus = focus_slot::start_n;
+            }
+            draw_focus_ring( g_focus == focus_slot::start_n && can_make );
             if( !can_make ) {
                 ImGui::EndDisabled();
                 ImGui::SameLine();
@@ -515,6 +1305,110 @@ void draw()
         }
     }
     ImGui::EndChild();
+
+    // Start confirmation layer. Starting by keyboard always lands here first;
+    // Escape closes only this modal and leaves the selected recipe untouched.
+    const std::string confirm_title = std::string( _( "确认制作" ) ) + "##craft_confirm";
+    if( g_confirm_open && g_confirm_open_requested ) {
+        ImGui::OpenPopup( confirm_title.c_str() );
+        g_confirm_open_requested = false;
+    }
+    ImGui::SetNextWindowPos( ImVec2( ImGui::GetIO().DisplaySize.x * 0.5f,
+                                     ImGui::GetIO().DisplaySize.y * 0.5f ),
+                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+    if( ImGui::BeginPopupModal( confirm_title.c_str(), nullptr,
+                                ImGuiWindowFlags_NoSavedSettings |
+                                ImGuiWindowFlags_AlwaysAutoResize ) ) {
+        if( g_confirm_recipe != nullptr ) {
+            ImGui::Text( "确认开始制作：%s ×%d",
+                         plain_text( g_confirm_recipe->result_name() ).c_str(),
+                         g_confirm_batch );
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled( "开始制作会预扣组件并进入耗时活动；Esc 仅关闭本确认。" );
+        ImGui::Spacing();
+        if( ImGui::Button( "确认开始##craft_confirm_yes", ImVec2( 140.0f, 0.0f ) ) ) {
+            accept_confirm_start();
+        }
+        ImGui::SameLine();
+        if( ImGui::Button( "取消##craft_confirm_no", ImVec2( 100.0f, 0.0f ) ) ) {
+            close_confirm();
+        }
+        if( g_confirm_close_requested ) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    g_confirm_close_requested = false;
+
+    // F1 key table. It renders the same catalog the dispatch gate reads, so a
+    // listed key cannot be a key the panel stopped handling. Escape or F1
+    // closes it and neither touches the selected recipe, search or scroll.
+    const std::string help_title = std::string( _( "键位表" ) ) + "##craft";
+    if( g_help_open && g_help_open_requested ) {
+        ImGui::OpenPopup( help_title.c_str() );
+        g_help_open_requested = false;
+    }
+    const ImVec2 help_display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
+                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+    ImGui::SetNextWindowSize(
+        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        ImGuiCond_Always );
+    if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
+                                ImGuiWindowFlags_NoSavedSettings ) ) {
+        ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开制作面板" ) );
+        const std::pair<key_group, const char *> groups[] = {
+            { key_group::nav, _( "导航" ) },
+            { key_group::list, _( "列表与焦点" ) },
+            { key_group::craft, _( "制作" ) },
+            { key_group::panel, _( "面板" ) },
+        };
+        if( ImGui::BeginChild( "##craft_keytable",
+                               ImVec2( 0.0f, -layout::key_table_footer_height( 1, 1 ) ),
+                               false ) ) {
+            // The table is the same predicate as the bar/dispatch: list only
+            // the keys this panel really handles in the current context (with
+            // the table's own layer ignored so opening it does not hide rows).
+            keybar_context table_context = build_keybar_context();
+            table_context.help_open = false;
+            table_context.confirm_open = false;
+            for( const auto &[group, title] : groups ) {
+                ImGui::Spacing();
+                ImGui::SeparatorText( title );
+                for( const key_entry &entry : key_catalog() ) {
+                    if( entry.id != key_id::all_bindings && entry.group == group &&
+                        key_handles( entry.id, table_context ) ) {
+                        ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+                    }
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::Separator();
+        ImGui::TextDisabled( "%s", _( "关闭后选中配方、搜索与滚动位置保持不变。" ) );
+        const key_entry footer = key_table_all_bindings();
+        const std::string footer_button =
+            std::string( footer.action ) + "##craft_all_bindings";
+        if( ImGui::Button( footer_button.c_str() ) ) {
+            activate_key_table_all_bindings();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled( "%s", footer.hint.c_str() );
+        if( g_help_close_requested ) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    g_help_close_requested = false;
+
+    const keybar_context key_context = build_keybar_context();
+    g_keybar_shown.clear();
+    if( keybar_visible ) {
+        g_keybar_shown = keybar_text( key_context );
+        ImGui::Separator();
+        ImGui::TextWrapped( "%s", g_keybar_shown.c_str() );
+    }
 
     ImGui::End();
 }
