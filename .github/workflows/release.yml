@@ -105,7 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "${{ needs.metadata.outputs.tag_name }}" --json tagName --jq .tagName > /dev/null 2>&1; then
+          if gh release view "${{ needs.metadata.outputs.tag_name }}" -R "${{ github.repository }}" --json tagName --jq .tagName > /dev/null 2>&1; then
             echo "release_exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "release_exists=false" >> "$GITHUB_OUTPUT"
@@ -155,7 +155,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          asset_count=$(gh release view "${{ needs.metadata.outputs.tag_name }}" --json assets --jq '.assets | length' 2>/dev/null || echo 0)
+          asset_count=$(gh release view "${{ needs.metadata.outputs.tag_name }}" -R "${{ github.repository }}" --json assets --jq '.assets | length' 2>/dev/null || echo 0)
           echo "asset_count=$asset_count" >> "$GITHUB_STEP_SUMMARY"
           echo "asset_count=$asset_count" >> "$GITHUB_OUTPUT"
 
