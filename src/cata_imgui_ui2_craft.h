@@ -4,6 +4,7 @@
 
 #if defined( TILES )
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -190,6 +191,41 @@ auto reopen_key_table_after_all_bindings() -> void;
 /// Accept the pending start confirmation: queue the existing deferred start.
 /// The drawn confirmation button calls it; tests use it without a frame.
 auto accept_confirm_start() -> bool;
+
+/// Open the confirmation layer for the selected recipe with `batch`. Shared by
+/// the mouse "制作 1 次"/"制作 N 次" buttons and keyboard 1/N, so every start
+/// path asks for confirmation before queueing the deferred start.
+auto request_start( int batch ) -> bool;
+
+/// Reopen this panel from the blocking-activity input poll. Only a running
+/// ACT_CRAFT is routed here; other activities keep their legacy behaviour.
+auto reopen_during_craft_activity( const std::string &action, bool overlay_initialized ) -> bool;
+
+/// Panel size for the available draw space. Keeps the default 1180 width and
+/// grows to 820 tall on a 1920x1080 display, clamped above the bottom margin
+/// on shorter displays (1366x768 keeps the panel inside the screen).
+struct panel_size {
+    float width = 0.0f;
+    float height = 0.0f;
+};
+auto preferred_panel_size( float display_w, float display_h ) -> panel_size;
+
+/// Height the right column keeps free above its scrolling detail body for the
+/// queue title, separator and three queue rows.
+auto queue_reserved_height( float text_line_height, float frame_height, float item_spacing ) -> float;
+
+/// Queue editing shared by the row buttons and tests.
+void queue_move_to_front( std::size_t index );
+void queue_move_up( std::size_t index );
+void queue_remove( std::size_t index );
+auto queue_count() -> std::size_t;
+auto queue_paused() -> bool;
+auto notice_text() -> const std::string &;
+auto confirm_start_batch() -> int;
+
+/// Notice for a start that did not create an activity. `canceled` separates a
+/// player-declined component/tool selection from an actual start failure.
+auto start_failure_notice( const std::string &result_name, bool canceled ) -> std::string;
 
 /// Event-layer routing. Returns true when the panel owns the event.
 auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;

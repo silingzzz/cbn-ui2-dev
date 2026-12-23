@@ -96,6 +96,13 @@ class craft_command
             return !item_selections.empty() || !tool_selections.empty();
         }
 
+        /// True when the last execute() returned without starting because the
+        /// player declined a component/tool/confirmation prompt. Callers can
+        /// tell an intentional cancel from a failed start.
+        bool user_canceled() const {
+            return user_canceled_;
+        }
+
         bool empty() const {
             return rec == nullptr;
         }
@@ -128,6 +135,7 @@ class craft_command
 
         std::vector<comp_selection<item_comp>> item_selections;
         std::vector<comp_selection<tool_comp>> tool_selections;
+        bool user_canceled_ = false;
 
         /** Checks if tools we selected in a previous call to execute() are still available. */
         std::vector<comp_selection<item_comp>> check_item_components_missing(

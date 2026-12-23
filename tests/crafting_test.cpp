@@ -10,6 +10,7 @@
 #if defined( TILES )
 #include <SDL3/SDL.h>
 #include "action.h"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_craft.h"
@@ -1346,6 +1347,20 @@ void make_ui2_craft_fixture( std::vector<detached_ptr<item>> &tools )
     get_avatar().learn_recipe( &rid.obj() );
 }
 
+auto select_ui2_craftable_recipe() -> bool
+{
+    for( int step = 0; step < ui2::craft::visible_row_count(); ++step ) {
+        const ui2::craft::keybar_context context = ui2::craft::keybar_context_now();
+        if( context.has_selection && context.can_start ) {
+            return true;
+        }
+        if( !ui2::craft::handle_key( SDLK_DOWN, false, false ) ) {
+            return false;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 TEST_CASE( "ui2 craft key bar and dispatch share one predicate", "[craft][ui]" )
@@ -1738,5 +1753,128 @@ TEST_CASE( "ui2 craft keeps selection when only-craftable filter loses the recip
 
     c::reset_session();
     clear_all_state();
+}
+
+TEST_CASE( "ui2 craft start buttons ask confirmation before submitting", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+
+    c::set_open( true );
+    REQUIRE( select_ui2_craftable_recipe() );
+    REQUIRE( c::request_start( 1 ) );
+    CHECK( c::confirm_start_open() );
+    CHECK( c::confirm_start_batch() == 1 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::is_open() );
+    CHECK_FALSE( you.activity );
+    CHECK_FALSE( c::has_deferred_action() );
+
+    REQUIRE( c::request_start( 1 ) );
+    REQUIRE( c::handle_key( SDLK_RETURN, false, false ) );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+    REQUIRE( c::take_deferred_action() );
+    REQUIRE( you.activity );
+    CHECK( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+    CHECK_FALSE( c::is_open() );
+
+    c::reset_session();
+    clear_all_state();
+}
+
+TEST_CASE( "ui2 craft reopens during active craft and X cancels", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+
+    CHECK_FALSE( c::reopen_during_craft_activity( "craft", true ) );
+    you.make_craft( recipe_id( "primitive_hammer" ), 1 );
+    REQUIRE( you.activity );
+    REQUIRE( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+
+    CHECK_FALSE( c::reopen_during_craft_activity( "inventory", true ) );
+    CHECK_FALSE( c::reopen_during_craft_activity( "craft", false ) );
+    REQUIRE( c::reopen_during_craft_activity( "craft", true ) );
+    CHECK( c::is_open() );
+    CHECK( c::keybar_context_now().is_crafting );
+    REQUIRE( c::handle_key( SDLK_X, false, false ) );
+    CHECK( c::has_deferred_action() );
+    CHECK( c::take_deferred_cancel() );
+    CHECK_FALSE( you.activity );
+
+    c::reset_session();
+    clear_all_state();
+}
+
+TEST_CASE( "ui2 craft canceled start shows a benign notice", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    const std::string canceled = c::start_failure_notice( "简易手摇钻", true );
+    CHECK( canceled.find( "已取消制作" ) != std::string::npos );
+    CHECK( canceled.find( "未能启动制作" ) == std::string::npos );
+    CHECK( c::start_failure_notice( "简易手摇钻", false ) ==
+           "未能启动制作：简易手摇钻" );
+    craft_command command;
+    command.execute();
+    CHECK_FALSE( command.user_canceled() );
+}
+
+TEST_CASE( "ui2 craft queue pause clears when the queue empties", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+
+    c::set_open( true );
+    REQUIRE( select_ui2_craftable_recipe() );
+    REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+    REQUIRE( c::queue_count() == 1 );
+
+    you.inv_clear();
+    you.invalidate_crafting_inventory();
+    CHECK( c::take_deferred_action() );
+    CHECK( c::queue_count() == 1 );
+    CHECK( c::queue_paused() );
+    CHECK( c::notice_text().find( "队列已暂停" ) != std::string::npos );
+
+    c::queue_remove( 0 );
+    CHECK( c::queue_count() == 0 );
+    CHECK_FALSE( c::queue_paused() );
+    CHECK( c::notice_text().empty() );
+
+    c::reset_session();
+    clear_all_state();
+}
+
+TEST_CASE( "ui2 craft layout reserves queue rows on default displays", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    const c::panel_size full = c::preferred_panel_size( 1920.0f, 1080.0f );
+    CHECK( full.width == Approx( 1180.0f ) );
+    CHECK( full.height == Approx( 820.0f ) );
+    CHECK( full.height <= 1080.0f - 110.0f - 12.0f );
+
+    const c::panel_size small = c::preferred_panel_size( 1366.0f, 768.0f );
+    CHECK( small.width <= 1366.0f - 60.0f );
+    CHECK( small.height <= 768.0f - 110.0f - 12.0f );
+    CHECK( small.height >= 640.0f );
+
+    const float reserved = c::queue_reserved_height( 18.0f, 26.0f, 6.0f );
+    CHECK( reserved == Approx( 123.0f ) );
+    CHECK( reserved >= 18.0f + 3.0f * 26.0f );
+
+    CHECK( cata_imgui::draw_mouse_must_override_backend( true ) );
+    CHECK_FALSE( cata_imgui::draw_mouse_must_override_backend( false ) );
 }
 #endif

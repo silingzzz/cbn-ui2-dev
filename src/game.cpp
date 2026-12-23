@@ -3524,9 +3524,16 @@ void game::handle_key_blocking_activity()
         refresh_display();
         return;
     }
+    const bool reopened_craft = ui2::craft::reopen_during_craft_activity(
+                                    action, cata_imgui::initialized() );
+#else
+    const bool reopened_craft = false;
 #endif
     bool refresh = true;
-    if( action == "pause" || action == "main_menu" ) {
+    if( reopened_craft ) {
+        // The panel is now open; its X / Esc keys arrive at the overlay event
+        // layer and are drained on the next blocking-activity poll.
+    } else if( action == "pause" || action == "main_menu" ) {
         if( u.activity->interruptable_with_kb ) {
             cancel_activity_query( _( "Confirm:" ) );
         }

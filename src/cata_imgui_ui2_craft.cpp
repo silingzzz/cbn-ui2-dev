@@ -22,6 +22,7 @@
 #include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_list.h"
 #include "character.h"
+#include "craft_command.h"
 #include "crafting.h"
 #include "inventory.h"
 #include "item.h"
@@ -287,6 +288,26 @@ void queue_current()
     g_queue_blocked = false;
 }
 
+auto is_queue_pause_notice( const std::string &text ) -> bool
+{
+    return text.ends_with( "队列已暂停。" );
+}
+
+void clear_queue_pause_state()
+{
+    g_queue_blocked = false;
+    if( is_queue_pause_notice( g_notice ) ) {
+        g_notice.clear();
+    }
+}
+
+void clear_queue_state_when_empty()
+{
+    if( g_queue.empty() ) {
+        clear_queue_pause_state();
+    }
+}
+
 void request_start_confirm( const recipe &rec, int batch )
 {
     g_confirm_recipe = &rec;
@@ -304,22 +325,28 @@ void close_confirm()
     g_confirm_close_requested = true;
 }
 
-void start_craft( const recipe &rec, int batch )
+auto start_craft( const recipe &rec, int batch ) -> bool
 {
     Character &you = get_avatar();
-    g_last_craft_recipe = &rec;
     g_last_craft_result_count = you.amount_of( rec.result(), false );
     g_last_craft_result_charges = you.charges_of( rec.result() );
     g_activity_total_moves = rec.batch_time( batch, 1.0f, 0 );
     you.make_craft( rec.ident(), batch, you.bub_pos() );
     if( you.activity && you.activity->id().str() == "ACT_CRAFT" ) {
+        g_last_craft_recipe = &rec;
         g_notice = "已提交制作：" + plain_text( rec.result_name() ) + " ×" +
                    std::to_string( batch );
-    } else {
-        g_notice = "未能启动制作：" + plain_text( rec.result_name() );
+        add_msg( m_info, "新版制作：提交 %s ×%d，组件与工具仍由原制作流程检查。",
+                 plain_text( rec.result_name() ).c_str(), batch );
+        return true;
     }
-    add_msg( m_info, "新版制作：提交 %s ×%d，组件与工具仍由原制作流程检查。",
-             plain_text( rec.result_name() ).c_str(), batch );
+    const bool user_canceled = you.last_craft->user_canceled();
+    g_activity_total_moves = 0;
+    g_last_craft_recipe = nullptr;
+    g_last_craft_result_count = 0;
+    g_last_craft_result_charges = 0;
+    g_notice = ui2::craft::start_failure_notice( rec.result_name(), user_canceled );
+    return false;
 }
 
 } // namespace
@@ -464,8 +491,7 @@ bool take_deferred_action()
             g_notice = "没有选中的配方。";
             return true;
         }
-        start_craft( *rec, std::max( 1, std::min( g_pending_batch, 50 ) ) );
-        if( you.activity && you.activity->id().str() == "ACT_CRAFT" ) {
+        if( start_craft( *rec, std::max( 1, std::min( g_pending_batch, 50 ) ) ) ) {
             ui2::shell::return_to_game();
         }
         return true;
@@ -475,13 +501,17 @@ bool take_deferred_action()
         const inventory &inv = you.crafting_inventory();
         if( entry.rec != nullptr && entry.rec->deduped_requirements().can_make_with_inventory(
                 inv, entry.rec->get_component_filter(), entry.batch ) ) {
-            start_craft( *entry.rec, entry.batch );
-            if( you.activity && you.activity->id().str() == "ACT_CRAFT" ) {
+            if( start_craft( *entry.rec, entry.batch ) ) {
                 g_queue.erase( g_queue.begin() );
+                clear_queue_state_when_empty();
                 ui2::shell::return_to_game();
             } else {
                 g_queue_blocked = true;
-                g_notice = "队列首项未能启动，队列已暂停。";
+                if( g_notice.starts_with( "已取消制作" ) ) {
+                    g_notice += "队列已暂停。";
+                } else {
+                    g_notice = "队列首项未能启动，队列已暂停。";
+                }
             }
         } else {
             g_queue_blocked = true;
@@ -822,12 +852,113 @@ auto accept_confirm_start() -> bool
     return true;
 }
 
+auto request_start( int batch ) -> bool
+{
+    if( g_selected == nullptr || !selected_can_make( *g_selected ) ) {
+        return false;
+    }
+    request_start_confirm( *g_selected, batch );
+    return true;
+}
+
+auto reopen_during_craft_activity( const std::string &action, bool overlay_initialized ) -> bool
+{
+    if( !overlay_initialized || action != "craft" || !current_is_crafting() ) {
+        return false;
+    }
+    ui2::shell::open_standalone( ui2::shell::panel::craft );
+    return is_open();
+}
+
+auto preferred_panel_size( float display_w, float display_h ) -> panel_size
+{
+    constexpr float panel_x = 60.0f;
+    constexpr float panel_y = 110.0f;
+    constexpr float margin = 12.0f;
+    const float max_width = std::max( 320.0f, display_w - panel_x - margin );
+    const float max_height = std::max( 240.0f, display_h - panel_y - margin );
+    return panel_size{
+        .width = std::min( 1180.0f, max_width ),
+        .height = std::min( 820.0f, max_height ),
+    };
+}
+
+auto queue_reserved_height( float text_line_height, float frame_height, float item_spacing ) -> float
+{
+    // Queue title (one text line), the separator above it and three rows of
+    // queue entries (text plus buttons). Padding above the separator is covered
+    // by the detail body's item spacing.
+    return text_line_height + frame_height * 3.0f + item_spacing * 4.0f + 3.0f;
+}
+
+auto confirm_start_batch() -> int
+{
+    return g_confirm_batch;
+}
+
+auto start_failure_notice( const std::string &result_name, bool canceled ) -> std::string
+{
+    const std::string name = plain_text( result_name );
+    if( canceled ) {
+        return "已取消制作：" + name + "（未选择组件或工具）。";
+    }
+    return "未能启动制作：" + name;
+}
+
+void queue_move_to_front( std::size_t index )
+{
+    if( index == 0 || index >= g_queue.size() ) {
+        return;
+    }
+    const queue_entry moved = g_queue[index];
+    g_queue.erase( g_queue.begin() + static_cast<std::ptrdiff_t>( index ) );
+    g_queue.insert( g_queue.begin(), moved );
+    clear_queue_pause_state();
+}
+
+void queue_move_up( std::size_t index )
+{
+    if( index == 0 || index >= g_queue.size() ) {
+        return;
+    }
+    std::swap( g_queue[index], g_queue[index - 1] );
+    clear_queue_pause_state();
+}
+
+void queue_remove( std::size_t index )
+{
+    if( index >= g_queue.size() ) {
+        return;
+    }
+    g_queue.erase( g_queue.begin() + static_cast<std::ptrdiff_t>( index ) );
+    clear_queue_state_when_empty();
+}
+
+auto queue_count() -> std::size_t
+{
+    return g_queue.size();
+}
+
+auto queue_paused() -> bool
+{
+    return g_queue_blocked;
+}
+
+auto notice_text() -> const std::string &
+{
+    return g_notice;
+}
+
 auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
 {
     if( !g_open ) {
         return false;
     }
     refresh_model();
+    if( g_confirm_open &&
+        ( sdl_key == SDLK_RETURN || sdl_key == SDLK_KP_ENTER ) ) {
+        return accept_confirm_start();
+    }
     const keybar_context context = build_keybar_context();
     const std::optional<key_id> mapped = key_for_key( sdl_key, shift, context );
     if( !mapped.has_value() ) {
@@ -877,9 +1008,7 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
             request_cancel();
             return true;
         case key_effect::confirm_start:
-            if( g_selected != nullptr ) {
-                request_start_confirm( *g_selected, id == key_id::start_one ? 1 : g_batch );
-            }
+            request_start( id == key_id::start_one ? 1 : context.batch );
             return true;
         case key_effect::changed:
             switch( id ) {
@@ -930,14 +1059,10 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
                             queue_current();
                             return true;
                         case focus_slot::start_one:
-                            if( g_selected != nullptr ) {
-                                request_start_confirm( *g_selected, 1 );
-                            }
+                            request_start( 1 );
                             return true;
                         case focus_slot::start_n:
-                            if( g_selected != nullptr ) {
-                                request_start_confirm( *g_selected, g_batch );
-                            }
+                            request_start( g_batch );
                             return true;
                         case focus_slot::cancel_craft:
                             request_cancel();
@@ -1018,8 +1143,10 @@ void draw()
     }
     g_was_crafting = now_crafting;
 
+    const panel_size panel = preferred_panel_size( ImGui::GetIO().DisplaySize.x,
+                              ImGui::GetIO().DisplaySize.y );
     ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
-    ImGui::SetNextWindowSize( ImVec2( 1180.0f, 640.0f ), ImGuiCond_FirstUseEver );
+    ImGui::SetNextWindowSize( ImVec2( panel.width, panel.height ), ImGuiCond_FirstUseEver );
     if( !ImGui::Begin( "制作", &g_open, ImGuiWindowFlags_NoNavInputs ) ) {
         g_help_open = false;
         g_help_open_requested = false;
@@ -1089,7 +1216,7 @@ void draw()
     } else if( g_queue_blocked && !g_queue.empty() ) {
         ImGui::SameLine();
         if( ImGui::Button( "继续队列", ImVec2( 160.0f, 0.0f ) ) ) {
-            g_queue_blocked = false;
+            clear_queue_pause_state();
         }
         ImGui::SameLine();
         ImGui::TextDisabled( "队列已暂停；继续后会尝试下一项。" );
@@ -1158,109 +1285,119 @@ void draw()
     ImGui::SameLine();
     if( ImGui::BeginChild( "craft_detail", ImVec2( 0.0f, inner_height ), true,
                            ImGuiWindowFlags_NoNavInputs ) ) {
-        if( g_selected == nullptr ) {
-            ImGui::TextDisabled( "先选中左侧配方。" );
-        } else {
-            const recipe &rec = *g_selected;
-            ImGui::TextUnformatted( plain_text( rec.result_name() ).c_str() );
-            ImGui::TextDisabled( "分类：%s ｜ 难度：%d ｜ 制作步数：%d",
-                                 rec.category.c_str(), rec.difficulty,
-                                 rec.batch_time( 1, 1.0f, 0 ) );
-            ImGui::TextDisabled( "技能：%s",
-                                 plain_text( rec.primary_skill_string( &get_avatar(), true ) ).c_str() );
-            ImGui::TextDisabled( "相关技能：%s",
-                                 plain_text( rec.required_all_skills_string() ).c_str() );
+        const ImGuiStyle &style = ImGui::GetStyle();
+        const float queue_height = queue_reserved_height( ImGui::GetTextLineHeight(),
+                                   ImGui::GetFrameHeight(), style.ItemSpacing.y );
+        const float body_height = std::max(
+                                      1.0f, ImGui::GetContentRegionAvail().y - queue_height -
+                                      style.ItemSpacing.y );
+        if( ImGui::BeginChild( "craft_detail_body", ImVec2( 0.0f, body_height ), false,
+                               ImGuiWindowFlags_NoNavInputs ) ) {
+            if( g_selected == nullptr ) {
+                ImGui::TextDisabled( "先选中左侧配方。" );
+            } else {
+                const recipe &rec = *g_selected;
+                ImGui::TextUnformatted( plain_text( rec.result_name() ).c_str() );
+                ImGui::TextDisabled( "分类：%s ｜ 难度：%d ｜ 制作步数：%d",
+                                     rec.category.c_str(), rec.difficulty,
+                                     rec.batch_time( 1, 1.0f, 0 ) );
+                ImGui::TextDisabled( "技能：%s",
+                                     plain_text( rec.primary_skill_string( &get_avatar(), true ) ).c_str() );
+                ImGui::TextDisabled( "相关技能：%s",
+                                     plain_text( rec.required_all_skills_string() ).c_str() );
 
-            const inventory &inv = you.crafting_inventory();
-            const int batch = std::max( 1, std::min( g_batch, 50 ) );
-            const bool can_make = rec.deduped_requirements().can_make_with_inventory(
-                                      inv, rec.get_component_filter(), batch );
-            ImGui::TextColored( can_make ? ImVec4( 0.55f, 0.90f, 0.55f, 1.0f )
-                                 : ImVec4( 0.95f, 0.60f, 0.55f, 1.0f ),
-                                 can_make ? "当前批次 %d：材料与工具齐全" : "当前批次 %d：材料或工具不足",
-                                 batch );
-            if( !can_make ) {
-                const std::string missing =
-                    plain_text( rec.simple_requirements().list_missing() );
-                if( !missing.empty() ) {
-                    ImGui::TextWrapped( "%s", missing.c_str() );
-                }
-            }
-            if( ImGui::TreeNode( "全部需求（组件 / 工具 / 质量）" ) ) {
-                const std::string all = plain_text( rec.simple_requirements().list_all() );
-                ImGui::TextWrapped( "%s", all.empty() ? "（无组件或工具要求）" : all.c_str() );
-                ImGui::TreePop();
-            }
-            bool is_crafting = false;
-            if( you.activity ) {
-                const std::string act_id = you.activity->id().str();
-                is_crafting = act_id == "ACT_CRAFT";
-                ImGui::TextDisabled( "当前活动：%s", act_id.c_str() );
-                if( is_crafting ) {
-                    const int moves_left = std::max( 0, you.activity->get_moves_left() );
-                    if( g_activity_total_moves > 0 ) {
-                        const float pct = std::clamp(
-                                              1.0f - static_cast<float>( moves_left ) /
-                                              static_cast<float>( g_activity_total_moves ),
-                                              0.0f, 1.0f );
-                        const char *overlay = pct >= 1.0f ? "即将完成" : nullptr;
-                        ImGui::ProgressBar( pct, ImVec2( -1.0f, 0.0f ), overlay );
-                        ImGui::TextDisabled( "剩余 %d 步（总 %d 步）", moves_left,
-                                             g_activity_total_moves );
-                    } else {
-                        ImGui::TextDisabled( "剩余 %d 步", moves_left );
+                const inventory &inv = you.crafting_inventory();
+                const int batch = std::max( 1, std::min( g_batch, 50 ) );
+                const bool can_make = rec.deduped_requirements().can_make_with_inventory(
+                                          inv, rec.get_component_filter(), batch );
+                ImGui::TextColored( can_make ? ImVec4( 0.55f, 0.90f, 0.55f, 1.0f )
+                                     : ImVec4( 0.95f, 0.60f, 0.55f, 1.0f ),
+                                     can_make ? "当前批次 %d：材料与工具齐全" : "当前批次 %d：材料或工具不足",
+                                     batch );
+                if( !can_make ) {
+                    const std::string missing =
+                        plain_text( rec.simple_requirements().list_missing() );
+                    if( !missing.empty() ) {
+                        ImGui::TextWrapped( "%s", missing.c_str() );
                     }
                 }
-            } else {
-                ImGui::TextDisabled( "当前没有进行中的活动" );
+                if( ImGui::TreeNode( "全部需求（组件 / 工具 / 质量）" ) ) {
+                    const std::string all = plain_text( rec.simple_requirements().list_all() );
+                    ImGui::TextWrapped( "%s", all.empty() ? "（无组件或工具要求）" : all.c_str() );
+                    ImGui::TreePop();
+                }
+                bool is_crafting = false;
+                if( you.activity ) {
+                    const std::string act_id = you.activity->id().str();
+                    is_crafting = act_id == "ACT_CRAFT";
+                    ImGui::TextDisabled( "当前活动：%s", act_id.c_str() );
+                    if( is_crafting ) {
+                        const int moves_left = std::max( 0, you.activity->get_moves_left() );
+                        if( g_activity_total_moves > 0 ) {
+                            const float pct = std::clamp(
+                                                  1.0f - static_cast<float>( moves_left ) /
+                                                  static_cast<float>( g_activity_total_moves ),
+                                                  0.0f, 1.0f );
+                            const char *overlay = pct >= 1.0f ? "即将完成" : nullptr;
+                            ImGui::ProgressBar( pct, ImVec2( -1.0f, 0.0f ), overlay );
+                            ImGui::TextDisabled( "剩余 %d 步（总 %d 步）", moves_left,
+                                                 g_activity_total_moves );
+                        } else {
+                            ImGui::TextDisabled( "剩余 %d 步", moves_left );
+                        }
+                    }
+                } else {
+                    ImGui::TextDisabled( "当前没有进行中的活动" );
+                }
+                ImGui::Separator();
+                ImGui::SetNextItemWidth( 100.0f );
+                if( focus_batch_now ) {
+                    ImGui::SetKeyboardFocusHere();
+                }
+                ImGui::InputInt( "##craft_batch", &g_batch, 1, 10 );
+                if( ImGui::IsItemActivated() ) {
+                    g_focus = focus_slot::batch;
+                }
+                draw_focus_ring( g_focus == focus_slot::batch );
+                g_batch = std::max( 1, std::min( g_batch, 50 ) );
+                // Put the action buttons on a fresh row.  The numeric input's
+                // spinner buttons extend past its nominal width and used to leave
+                // the left half of "制作 1 次" non-clickable.
+                ImGui::NewLine();
+                if( !can_make ) {
+                    ImGui::BeginDisabled();
+                }
+                if( ImGui::Button( "制作 1 次" ) ) {
+                    request_start( 1 );
+                }
+                if( ImGui::IsItemClicked() ) {
+                    g_focus = focus_slot::start_one;
+                }
+                draw_focus_ring( g_focus == focus_slot::start_one && can_make );
+                if( ImGui::Button( "制作 N 次" ) ) {
+                    request_start( g_batch );
+                }
+                if( ImGui::IsItemClicked() ) {
+                    g_focus = focus_slot::start_n;
+                }
+                draw_focus_ring( g_focus == focus_slot::start_n && can_make );
+                if( !can_make ) {
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::TextDisabled( "（材料或工具不足，已禁用）" );
+                }
+                if( is_crafting ) {
+                    ImGui::TextDisabled( "制作进行中；进度与剩余步数见上，可用顶部按钮取消。" );
+                } else {
+                    ImGui::TextDisabled( "空闲时加入队列会自动开始下一项。" );
+                }
             }
-            ImGui::Separator();
-            ImGui::SetNextItemWidth( 100.0f );
-            if( focus_batch_now ) {
-                ImGui::SetKeyboardFocusHere();
-            }
-            ImGui::InputInt( "##craft_batch", &g_batch, 1, 10 );
-            if( ImGui::IsItemActivated() ) {
-                g_focus = focus_slot::batch;
-            }
-            draw_focus_ring( g_focus == focus_slot::batch );
-            g_batch = std::max( 1, std::min( g_batch, 50 ) );
-            // Put the action buttons on a fresh row.  The numeric input's
-            // spinner buttons extend past its nominal width and used to leave
-            // the left half of "制作 1 次" non-clickable.
-            ImGui::NewLine();
-            if( !can_make ) {
-                ImGui::BeginDisabled();
-            }
-            if( ImGui::Button( "制作 1 次" ) ) {
-                g_pending_recipe = &rec;
-                g_pending_batch = 1;
-                g_pending_start = true;
-            }
-            if( ImGui::IsItemClicked() ) {
-                g_focus = focus_slot::start_one;
-            }
-            draw_focus_ring( g_focus == focus_slot::start_one && can_make );
-            if( ImGui::Button( "制作 N 次" ) ) {
-                g_pending_recipe = &rec;
-                g_pending_batch = g_batch;
-                g_pending_start = true;
-            }
-            if( ImGui::IsItemClicked() ) {
-                g_focus = focus_slot::start_n;
-            }
-            draw_focus_ring( g_focus == focus_slot::start_n && can_make );
-            if( !can_make ) {
-                ImGui::EndDisabled();
-                ImGui::SameLine();
-                ImGui::TextDisabled( "（材料或工具不足，已禁用）" );
-            }
-            if( is_crafting ) {
-                ImGui::TextDisabled( "制作进行中；进度与剩余步数见上，可用顶部按钮取消。" );
-            } else {
-                ImGui::TextDisabled( "空闲时加入队列会自动开始下一项。" );
-            }
-            ImGui::Separator();
+        }
+        ImGui::EndChild();
+
+        ImGui::Separator();
+        if( ImGui::BeginChild( "craft_queue", ImVec2( 0.0f, 0.0f ), false,
+                               ImGuiWindowFlags_NoNavInputs ) ) {
             ImGui::Text( "制作队列：%d 项", static_cast<int>( g_queue.size() ) );
             if( g_queue_blocked ) {
                 ImGui::SameLine();
@@ -1276,35 +1413,32 @@ void draw()
                              plain_text( entry.rec->result_name() ).c_str(), entry.batch );
                 ImGui::SameLine( 300.0f );
                 if( i > 0 && ImGui::SmallButton( "置顶" ) ) {
-                    const queue_entry moved = g_queue[i];
-                    g_queue.erase( g_queue.begin() + static_cast<std::ptrdiff_t>( i ) );
-                    g_queue.insert( g_queue.begin(), moved );
-                    g_queue_blocked = false;
+                    queue_move_to_front( i );
                     ImGui::PopID();
                     break;
                 }
                 if( i > 0 ) {
                     ImGui::SameLine();
                     if( ImGui::SmallButton( "上移" ) ) {
-                        std::swap( g_queue[i], g_queue[i - 1] );
-                        g_queue_blocked = false;
+                        queue_move_up( i );
                     }
                     ImGui::SameLine();
                 }
                 if( ImGui::Button( "移除", ImVec2( 56.0f, 22.0f ) ) ) {
-                    g_queue.erase( g_queue.begin() + static_cast<std::ptrdiff_t>( i ) );
-                    g_queue_blocked = false;
+                    queue_remove( i );
                     ImGui::PopID();
                     break;
                 }
                 ImGui::PopID();
             }
         }
+        ImGui::EndChild();
     }
     ImGui::EndChild();
 
-    // Start confirmation layer. Starting by keyboard always lands here first;
-    // Escape closes only this modal and leaves the selected recipe untouched.
+    // Start confirmation layer. Starting by keyboard or mouse always lands
+    // here first; Escape closes only this modal and leaves the selected recipe
+    // untouched.
     const std::string confirm_title = std::string( _( "确认制作" ) ) + "##craft_confirm";
     if( g_confirm_open && g_confirm_open_requested ) {
         ImGui::OpenPopup( confirm_title.c_str() );

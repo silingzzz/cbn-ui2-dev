@@ -34,6 +34,13 @@ auto pointer_to_draw_space( float window_x, float window_y, float window_w, floa
 auto pointer_to_window_space( float draw_x, float draw_y, float window_w, float window_h,
                               float draw_w, float draw_h ) -> pointer_pos;
 
+/// True when render() must append the converted event pointer position after
+/// ImGui_ImplSDL3_NewFrame(). The backend queues its own fallback position
+/// during NewFrame(), so the previous frame's io.MousePos cannot tell whether
+/// a correction is needed; whenever any event pointer was converted, the last
+/// queued position must be that converted draw-space position.
+auto draw_mouse_must_override_backend( bool has_draw_mouse ) -> bool;
+
 /// True when the ImGui context has been created and the feature flag is on.
 auto initialized() -> bool;
 

@@ -552,6 +552,11 @@ auto pointer_to_draw_space( float window_x, float window_y, float window_w, floa
     return { window_x * ( draw_w / window_w ), window_y * ( draw_h / window_h ) };
 }
 
+auto draw_mouse_must_override_backend( bool has_draw_mouse ) -> bool
+{
+    return has_draw_mouse;
+}
+
 auto pointer_to_window_space( float draw_x, float draw_y, float window_w, float window_h,
                               float draw_w, float draw_h ) -> pointer_pos
 {
@@ -1134,16 +1139,17 @@ auto render( SDL_Renderer *renderer ) -> void
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
-    // Keep exactly one writer of the pointer position. The SDL3 backend appends
-    // an un-converted window-space position when it thinks the window is not
-    // hovered; because that event is queued last it would be the one this frame
-    // hit-tests with. Re-assert the converted position so the frame is both
-    // drawn and clicked in the same space.
-    if( g_has_draw_mouse ) {
+    // Keep exactly one writer of the pointer position. The SDL3 backend queues
+    // an un-converted fallback position from ImGui_ImplSDL3_NewFrame() whenever
+    // the OS window is not hovered, and that event arrives after every event we
+    // converted in process_event(). Comparing only against the previous frame's
+    // io.MousePos missed the frame where it already equalled g_draw_mouse: the
+    // backend's raw position was then processed last, so the release frame of a
+    // click (e.g. at 1366x768) was hit-tested at the real cursor instead of the
+    // button. Always append the converted position last while we have one.
+    if( draw_mouse_must_override_backend( g_has_draw_mouse ) ) {
         ImGuiIO &io = ImGui::GetIO();
-        if( io.MousePos.x != g_draw_mouse.x || io.MousePos.y != g_draw_mouse.y ) {
-            io.AddMousePosEvent( g_draw_mouse.x, g_draw_mouse.y );
-        }
+        io.AddMousePosEvent( g_draw_mouse.x, g_draw_mouse.y );
     }
 
     // ImGui draws into the renderer's *logical* coordinate space, which differs

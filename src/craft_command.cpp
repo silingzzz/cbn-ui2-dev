@@ -95,6 +95,7 @@ template void comp_selection<item_comp>::deserialize( JsonIn &jsin );
 
 void craft_command::execute( const tripoint_bub_ms &new_loc )
 {
+    user_canceled_ = false;
     if( empty() ) {
         return;
     }
@@ -115,6 +116,7 @@ void craft_command::execute( const tripoint_bub_ms &new_loc )
             // All items we used previously are still there, so we don't need to do selection.
             need_selections = false;
         } else if( !query_continue( missing_items, missing_tools ) ) {
+            user_canceled_ = true;
             return;
         }
     }
@@ -123,6 +125,7 @@ void craft_command::execute( const tripoint_bub_ms &new_loc )
         if( crafter->can_start_craft( rec, recipe_filter_flags::none, batch_size ) ) {
             if( !query_yn( _( "You don't have enough charges to complete the %s.\n"
                               "Start crafting anyway?" ), rec->result_name() ) ) {
+                user_canceled_ = true;
                 return;
             }
         } else {
@@ -137,6 +140,7 @@ void craft_command::execute( const tripoint_bub_ms &new_loc )
         if( !crafter->can_start_craft( rec, flags, batch_size ) ) {
             if( !query_yn( _( "This craft will use rotten components.\n"
                               "Start crafting anyway?" ) ) ) {
+                user_canceled_ = true;
                 return;
             }
             flags = recipe_filter_flags::none;
@@ -154,6 +158,7 @@ void craft_command::execute( const tripoint_bub_ms &new_loc )
             comp_selection<item_comp> is =
                 crafter->select_item_component( it, batch_size, map_inv, true, filter );
             if( is.use_from == usage_from::cancel ) {
+                user_canceled_ = true;
                 return;
             }
             item_selections.push_back( is );
@@ -166,6 +171,7 @@ void craft_command::execute( const tripoint_bub_ms &new_loc )
                                                DEFAULT_HOTKEYS,
                                                cost_adjustment::start_only );
             if( ts.use_from == usage_from::cancel ) {
+                user_canceled_ = true;
                 return;
             }
             tool_selections.push_back( ts );
