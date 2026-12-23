@@ -87,6 +87,8 @@ enum class key_id : std::uint8_t {
     page_next,
     first_row,
     last_row,
+    tab_prev,
+    tab_next,
     focus_next,
     activate_focus,
     help_keys,
@@ -271,6 +273,9 @@ auto selected_row() -> std::optional<row_info>;
 
 /// Rows per page in the last drawn list frame.
 auto list_page_size() -> int;
+
+/// First visible display row (page start) of the active list viewport.
+auto list_start_index() -> int;
 
 /// Y scroll of the list child in the last drawn frame.
 auto list_scroll_y() -> float;

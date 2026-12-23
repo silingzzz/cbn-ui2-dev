@@ -21,6 +21,7 @@
 #include "avatar.h"
 #include "bionics.h"
 #include "bionics_ui.h"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_list.h"
@@ -46,15 +47,14 @@ enum class deferred_kind {
     bionics,
     mutations,
     perks,
+    toggle_bionic,
+    toggle_mutation,
 };
 
 bool g_open = false;
 deferred_kind g_deferred = deferred_kind::none;
 bionic_id g_pending_bionic = bionic_id::NULL_ID();
 trait_id g_pending_mutation = trait_id::NULL_ID();
-trait_id g_selected_mutation = trait_id::NULL_ID();
-efftype_id g_selected_effect = efftype_id::NULL_ID();
-bodypart_str_id g_selected_effect_bp = bodypart_str_id::NULL_ID();
 ui2::character::tab_kind g_tab = ui2::character::tab_kind::stats;
 bool g_request_tab_select = false;
 bool g_only_trained_skills = false;
@@ -62,6 +62,7 @@ char g_filter[64] = "";
 
 std::vector<ui2::character::row_info> g_rows;
 std::vector<int> g_visible;
+ui2::character::tab_kind g_applied_tab = ui2::character::tab_kind::stats;
 std::string g_applied_filter;
 bool g_applied_only_trained = false;
 ui2::list::viewport g_viewport;
@@ -334,6 +335,7 @@ auto sync_state() -> void
     if( g == nullptr ) {
         g_rows.clear();
         g_visible.clear();
+        g_applied_tab = g_tab;
         g_applied_filter.clear();
         g_applied_only_trained = false;
         ui2::list::reset_view( g_viewport );
@@ -342,13 +344,28 @@ auto sync_state() -> void
     std::vector<ui2::character::row_info> next_rows = build_source_rows( g_tab );
     std::vector<int> next_visible = filter_indices_for( g_tab, next_rows );
     const std::string query( g_filter );
+    const bool tab_changed = g_tab != g_applied_tab;
     const bool query_changed = query != g_applied_filter ||
                                g_only_trained_skills != g_applied_only_trained;
+    const bool reset_requested = tab_changed || query_changed;
     const int old_source = ui2::list::true_index( g_visible, g_viewport.selected );
     const bool visible_changed = next_visible != g_visible;
-    if( visible_changed || query_changed ) {
-        const bool preserve_source = !query_changed && old_source >= 0;
+    if( visible_changed || reset_requested ) {
+        if( reset_requested ) {
+            // A tab switch or a new filter must never carry the previous
+            // tab's selection or page start into the new row set.
+            g_visible = std::move( next_visible );
+            g_rows = std::move( next_rows );
+            g_applied_tab = g_tab;
+            g_applied_filter = query;
+            g_applied_only_trained = g_only_trained_skills;
+            ui2::list::reset_view( g_viewport );
+            ui2::list::clamp_view( g_viewport, g_visible.size() );
+            return;
+        }
+        const bool preserve_source = old_source >= 0;
         g_visible = std::move( next_visible );
+        g_applied_tab = g_tab;
         g_applied_filter = query;
         g_applied_only_trained = g_only_trained_skills;
         int display = -1;
@@ -365,12 +382,10 @@ auto sync_state() -> void
                 return;
             }
             display = 0;
-            if( query_changed || !preserve_source ) {
-                ui2::list::reset_view( g_viewport );
-            }
+            ui2::list::reset_view( g_viewport );
         }
         g_viewport.selected = display;
-        if( query_changed || !preserve_source ) {
+        if( display == 0 ) {
             const int page = std::max( 1, g_viewport.maxitems );
             g_viewport.start = ( display / page ) * page;
         }
@@ -378,6 +393,7 @@ auto sync_state() -> void
         ui2::list::clamp_view( g_viewport, g_visible.size() );
     } else {
         g_rows = std::move( next_rows );
+        g_applied_tab = g_tab;
         g_applied_filter = query;
         g_applied_only_trained = g_only_trained_skills;
         if( g_visible.empty() ) {
@@ -387,6 +403,24 @@ auto sync_state() -> void
             ui2::list::clamp_view( g_viewport, g_visible.size() );
         }
     }
+}
+
+auto switch_tab_delta( int delta ) -> bool
+{
+    const int count = static_cast<int>( ui2::character::tab_kind::effects ) + 1;
+    int index = ( static_cast<int>( g_tab ) + delta ) % count;
+    if( index < 0 ) {
+        index += count;
+    }
+    const ui2::character::tab_kind next = static_cast<ui2::character::tab_kind>( index );
+    if( next == g_tab ) {
+        return false;
+    }
+    g_tab = next;
+    g_request_tab_select = true;
+    g_scroll_to_selection = false;
+    sync_state();
+    return true;
 }
 
 auto ensure_focus_valid() -> void
@@ -410,17 +444,22 @@ auto clear_layer_state() -> void
     g_focus_sync = false;
 }
 
-auto toggle_row_direct( const ui2::character::row_info &row ) -> bool
+auto queue_row_toggle( const ui2::character::row_info &row ) -> bool
 {
     switch( row.kind ) {
         case ui2::character::row_kind::skill:
+            // Skill training is a plain state flag with no legacy UI loop.
             return ui2::character::toggle_skill_training( skill_id( row.key ) );
         case ui2::character::row_kind::bionic:
-            return ui2::character::toggle_bionic( bionic_id( row.key ) );
+            g_pending_bionic = bionic_id( row.key );
+            g_deferred = deferred_kind::toggle_bionic;
+            return true;
         case ui2::character::row_kind::mutation: {
             const std::string prefix = "trait:";
             if( row.key.starts_with( prefix ) ) {
-                return ui2::character::toggle_mutation( trait_id( row.key.substr( prefix.size() ) ) );
+                g_pending_mutation = trait_id( row.key.substr( prefix.size() ) );
+                g_deferred = deferred_kind::toggle_mutation;
+                return true;
             }
             return false;
         }
@@ -452,6 +491,9 @@ auto bar_action_for( const ui2::character::key_entry &entry,
                      const ui2::character::keybar_context &context ) -> std::string
 {
     if( entry.id == ui2::character::key_id::activate_focus ) {
+        if( context.focus == ui2::character::focus_slot::top ) {
+            return _( "切页签" );
+        }
         if( context.focus == ui2::character::focus_slot::row_switch ) {
             return _( "开关" );
         }
@@ -594,28 +636,33 @@ void draw_list_pane( float list_width, float list_height )
             if( is_selected && g_focus == ui2::character::focus_slot::list ) {
                 draw_focus_ring( true );
             }
-            const ImVec2 next_cursor = ImGui::GetCursorScreenPos();
+            const ImVec2 row_item_min = ImGui::GetItemRectMin();
+            const ImVec2 row_item_max = ImGui::GetItemRectMax();
+            const float row_item_height = std::max( 1.0f, row_item_max.y - row_item_min.y );
             if( event.clicked ) {
                 g_viewport.selected = current;
                 g_focus = ui2::character::focus_slot::list;
             }
             if( has_switch ) {
                 const float switch_x = row_pos.x + row_width - switch_width;
-                ImGui::SetCursorScreenPos( ImVec2( switch_x, row_pos.y ) );
+                ImGui::SetCursorScreenPos( ImVec2( switch_x, row_item_min.y ) );
                 ImGui::PushID( source );
+                ImGui::PushStyleVar( ImGuiStyleVar_FramePadding,
+                                     ImVec2( style.FramePadding.x, 0.0f ) );
                 const std::string switch_label = row.suffix + "###char_row_switch";
-                if( ImGui::Button( switch_label.c_str(), ImVec2( switch_width, 0.0f ) ) ) {
+                if( ImGui::Button( switch_label.c_str(),
+                                   ImVec2( switch_width, row_item_height ) ) ) {
                     g_viewport.selected = current;
                     g_focus = ui2::character::focus_slot::row_switch;
-                    if( toggle_row_direct( row ) ) {
+                    if( queue_row_toggle( row ) ) {
                         sync_state();
                     }
                 }
+                ImGui::PopStyleVar();
                 if( is_selected && g_focus == ui2::character::focus_slot::row_switch ) {
                     draw_focus_ring( true );
                 }
                 ImGui::PopID();
-                ImGui::SetCursorScreenPos( next_cursor );
             }
             if( is_selected && g_scroll_to_selection ) {
                 ImGui::SetScrollHereY( 0.5f );
@@ -862,15 +909,13 @@ void reset_session()
     g_deferred = deferred_kind::none;
     g_pending_bionic = bionic_id::NULL_ID();
     g_pending_mutation = trait_id::NULL_ID();
-    g_selected_mutation = trait_id::NULL_ID();
-    g_selected_effect = efftype_id::NULL_ID();
-    g_selected_effect_bp = bodypart_str_id::NULL_ID();
     g_tab = tab_kind::stats;
     g_request_tab_select = false;
     g_only_trained_skills = false;
     g_filter[0] = '\0';
     g_rows.clear();
     g_visible.clear();
+    g_applied_tab = tab_kind::stats;
     g_applied_filter.clear();
     g_applied_only_trained = false;
     g_viewport = {};
@@ -1029,14 +1074,20 @@ auto key_catalog() -> std::vector<key_entry>
     keys.push_back( { .id = key_id::last_row, .group = key_group::nav,
                       .label = "End", .action = _( "跳到末项" ),
                       .bar_action = _( "末项" ), .sdl_key = SDLK_END } );
+    keys.push_back( { .id = key_id::tab_prev, .group = key_group::nav,
+                      .label = "←", .action = _( "焦点在顶部时切换到上一个页签" ),
+                      .bar_action = _( "上页签" ), .sdl_key = SDLK_LEFT } );
+    keys.push_back( { .id = key_id::tab_next, .group = key_group::nav,
+                      .label = "→", .action = _( "焦点在顶部时切换到下一个页签" ),
+                      .bar_action = _( "下页签" ), .sdl_key = SDLK_RIGHT } );
 
     keys.push_back( { .id = key_id::focus_next, .group = key_group::list,
                       .label = "Tab / Shift+Tab",
-                      .action = _( "切换焦点（页签/快捷入口→过滤框→列表→行内开关→旧版按钮）" ),
+                      .action = _( "切换焦点（顶部页签→过滤框→列表→行内开关→旧版按钮）" ),
                       .bar_action = _( "切焦点" ), .sdl_key = SDLK_TAB } );
     keys.push_back( { .id = key_id::activate_focus, .group = key_group::list,
                       .label = "Enter / Space",
-                      .action = _( "切换选中行的开关或激活旧版按钮" ),
+                      .action = _( "切换顶部页签、切换选中行开关或激活旧版按钮" ),
                       .bar_action = _( "激活" ), .sdl_key = SDLK_SPACE } );
 
     keys.push_back( { .id = key_id::help_keys, .group = key_group::panel,
@@ -1088,8 +1139,12 @@ auto key_handles( key_id id, const keybar_context &context ) -> bool
         case key_id::last_row:
             return context.has_list && context.has_rows &&
                    context.focus == focus_slot::list;
+        case key_id::tab_prev:
+        case key_id::tab_next:
+            return context.focus == focus_slot::top;
         case key_id::activate_focus:
-            return ( context.focus == focus_slot::row_switch &&
+            return context.focus == focus_slot::top ||
+                   ( context.focus == focus_slot::row_switch &&
                      context.selected_switchable ) ||
                    context.focus == focus_slot::legacy;
         default:
@@ -1109,6 +1164,8 @@ auto key_dispatch_effect( key_id id, const keybar_context &context ) -> key_effe
         case key_id::page_next:
         case key_id::first_row:
         case key_id::last_row:
+        case key_id::tab_prev:
+        case key_id::tab_next:
         case key_id::focus_next:
             return key_effect::changed;
         case key_id::activate_focus:
@@ -1323,13 +1380,17 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
             }
             return true;
         case key_effect::activate:
+            if( g_focus == focus_slot::top ) {
+                switch_tab_delta( 1 );
+                return true;
+            }
             if( g_focus == focus_slot::legacy ) {
                 g_deferred = deferred_kind::mutations;
                 return true;
             }
             if( g_focus == focus_slot::row_switch ) {
                 const std::optional<row_info> row = selected_row_internal();
-                if( row.has_value() && toggle_row_direct( *row ) ) {
+                if( row.has_value() && queue_row_toggle( *row ) ) {
                     sync_state();
                 }
                 return true;
@@ -1364,6 +1425,12 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
                         g_viewport.focus( static_cast<int>( g_visible.size() ) - 1 );
                         g_scroll_to_selection = true;
                     }
+                    return true;
+                case key_id::tab_prev:
+                    switch_tab_delta( -1 );
+                    return true;
+                case key_id::tab_next:
+                    switch_tab_delta( 1 );
                     return true;
                 case key_id::focus_next:
                     g_focus = cycle_focus( g_focus, shift, context );
@@ -1408,6 +1475,14 @@ auto selected_row() -> std::optional<row_info>
 auto list_page_size() -> int
 {
     return g_list_page_size != 0 ? g_list_page_size : g_viewport.maxitems;
+}
+
+auto list_start_index() -> int
+{
+    if( g_open && g != nullptr ) {
+        sync_state();
+    }
+    return g_viewport.start;
 }
 
 auto list_scroll_y() -> float
@@ -1461,22 +1536,40 @@ auto take_deferred_action() -> bool
     g_pending_mutation = trait_id::NULL_ID();
     avatar &you = get_avatar();
     switch( kind ) {
-        case deferred_kind::legacy_info:
+        case deferred_kind::legacy_info: {
+            cata_imgui::legacy_popup_scope imgui_gate;
             character_display::disp_info( you );
             return true;
-        case deferred_kind::bionics:
+        }
+        case deferred_kind::bionics: {
+            cata_imgui::legacy_popup_scope imgui_gate;
             show_bionics_ui( you );
             return true;
-        case deferred_kind::mutations:
+        }
+        case deferred_kind::mutations: {
+            cata_imgui::legacy_popup_scope imgui_gate;
             show_mutations_ui( you );
             return true;
-        case deferred_kind::perks:
+        }
+        case deferred_kind::perks: {
+            cata_imgui::legacy_popup_scope imgui_gate;
             draw_perk_menu( you );
             return true;
+        }
+        case deferred_kind::toggle_bionic: {
+            // Interactive bionics may open legacy UI loops internally; run the
+            // activation outside the ImGui frame under the shared popup gate.
+            cata_imgui::legacy_popup_scope imgui_gate;
+            toggle_bionic( pending_bio );
+            return true;
+        }
+        case deferred_kind::toggle_mutation: {
+            cata_imgui::legacy_popup_scope imgui_gate;
+            toggle_mutation( pending_mut );
+            return true;
+        }
         case deferred_kind::none:
         default:
-            ( void )pending_bio;
-            ( void )pending_mut;
             return false;
     }
 }

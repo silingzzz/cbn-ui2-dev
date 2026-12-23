@@ -177,6 +177,21 @@ auto clear_character_traits_and_perks() -> void
     }
 }
 
+auto find_activated_mutation() -> trait_id
+{
+    for( const mutation_branch &mb : mutation_branch::get_all() ) {
+        if( mb.activated && !mb.starts_active && mb.cost == 0 ) {
+            return mb.id;
+        }
+    }
+    for( const mutation_branch &mb : mutation_branch::get_all() ) {
+        if( mb.activated ) {
+            return mb.id;
+        }
+    }
+    return trait_id::NULL_ID();
+}
+
 } // namespace
 
 TEST_CASE( "ui2 character each list tab shows filtered rows in order",
@@ -274,7 +289,12 @@ TEST_CASE( "ui2 character arrow navigation never toggles bionic switches",
         }
     }
 
-    // The sixth row is the toggled flashlight; Tab reaches its switch control.
+    // The sixth row is the toggled blindfold; the seventh is the passive
+    // power storage which exposes no switch widget.
+    const std::vector<ch::row_info> bionic_rows = ch::visible_rows( ch::tab_kind::bionics );
+    REQUIRE( bionic_rows.size() == installed.size() );
+    CHECK_FALSE( bionic_rows.back().switchable );
+    CHECK( bionic_rows.back().key == "bio_power_storage" );
     REQUIRE( ch::selected_row().has_value() );
     REQUIRE( ch::selected_row()->switchable );
     const std::string selected_before = ch::selected_row_key();
@@ -284,15 +304,34 @@ TEST_CASE( "ui2 character arrow navigation never toggles bionic switches",
 
     const bool enabled_before = ch::bionic_enabled( bionic_id( selected_before ) );
     REQUIRE( ch::handle_key( SDLK_SPACE, false, false ) );
-    CHECK( ch::bionic_enabled( bionic_id( selected_before ) ) == !enabled_before );
+    // Activation is deferred outside the ImGui frame; the switch state only
+    // changes when handle_action drains the deferred action.
+    CHECK( ch::bionic_enabled( bionic_id( selected_before ) ) == enabled_before );
+    CHECK( ch::has_deferred_action() );
     CHECK( ch::selected_row_key() == selected_before );
     CHECK( ch::selected_row_index() == index_before );
     CHECK( ch::focused_slot() == ch::focus_slot::row_switch );
+    REQUIRE( ch::take_deferred_action() );
+    CHECK( ch::bionic_enabled( bionic_id( selected_before ) ) == !enabled_before );
+    CHECK_FALSE( ch::has_deferred_action() );
+    CHECK( ch::selected_row_key() == selected_before );
+    CHECK( ch::selected_row_index() == index_before );
 
     REQUIRE( ch::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( ch::bionic_enabled( bionic_id( selected_before ) ) == !enabled_before );
+    CHECK( ch::has_deferred_action() );
+    REQUIRE( ch::take_deferred_action() );
     CHECK( ch::bionic_enabled( bionic_id( selected_before ) ) == enabled_before );
     CHECK( ch::selected_row_key() == selected_before );
     CHECK( ch::selected_row_index() == index_before );
+
+    // A passive row has no row switch, so Tab skips that focus slot.
+    reset_character_panel( ch::tab_kind::bionics );
+    REQUIRE( ch::handle_key( SDLK_END, false, false ) );
+    REQUIRE( ch::selected_row().has_value() );
+    CHECK_FALSE( ch::selected_row()->switchable );
+    REQUIRE( ch::handle_key( SDLK_TAB, false, false ) );
+    CHECK( ch::focused_slot() == ch::focus_slot::legacy );
 }
 
 TEST_CASE( "ui2 character direct keys open the requested tab",
@@ -420,6 +459,9 @@ TEST_CASE( "ui2 character F1 table shares the key catalog and every key works",
         if( entry.id == ch::key_id::activate_focus ) {
             context.focus = ch::focus_slot::row_switch;
         }
+        if( entry.id == ch::key_id::tab_prev || entry.id == ch::key_id::tab_next ) {
+            context.focus = ch::focus_slot::top;
+        }
         if( entry.id == ch::key_id::all_bindings ) {
             CHECK( entry.sdl_key == 0 );
             CHECK_FALSE( ch::key_handles( entry.id, context ) );
@@ -477,13 +519,18 @@ TEST_CASE( "ui2 character F1 table shares the key catalog and every key works",
     REQUIRE( ch::handle_key( SDLK_TAB, true, false ) );
     CHECK( ch::focused_slot() == ch::focus_slot::filter );
 
-    // Activate on the row switch toggles and keeps the row selected.
+    // Activate on the row switch queues the bionic toggle outside the frame
+    // and keeps the row selected.
     reset_character_panel( ch::tab_kind::bionics );
     REQUIRE( ch::handle_key( SDLK_TAB, false, false ) );
     REQUIRE( ch::focused_slot() == ch::focus_slot::row_switch );
     const std::string row_key = ch::selected_row_key();
     const bool row_before = ch::bionic_enabled( bionic_id( row_key ) );
     REQUIRE( ch::handle_key( SDLK_SPACE, false, false ) );
+    CHECK( ch::bionic_enabled( bionic_id( row_key ) ) == row_before );
+    CHECK( ch::has_deferred_action() );
+    CHECK( ch::selected_row_key() == row_key );
+    REQUIRE( ch::take_deferred_action() );
     CHECK( ch::bionic_enabled( bionic_id( row_key ) ) == !row_before );
     CHECK( ch::selected_row_key() == row_key );
     CHECK_FALSE( ch::has_deferred_action() );
@@ -546,7 +593,9 @@ TEST_CASE( "ui2 character F1 table shares the key catalog and every key works",
     frame();
     frame();
     const int selected_skills = ch::selected_row_index();
+    const int page_start_skills = ch::list_start_index();
     const float scroll_skills = ch::list_scroll_y();
+    CHECK( page_start_skills > 0 );
     REQUIRE( ch::handle_key( SDLK_F1, false, false ) );
     frame();
     frame();
@@ -555,15 +604,172 @@ TEST_CASE( "ui2 character F1 table shares the key catalog and every key works",
     frame();
     frame();
     CHECK( ch::selected_row_index() == selected_skills );
+    CHECK( ch::list_start_index() == page_start_skills );
     CHECK( ch::list_scroll_y() == scroll_skills );
     REQUIRE( ch::handle_key( SDLK_TAB, true, false ) );
     REQUIRE( ch::focused_slot() == ch::focus_slot::filter );
     REQUIRE( ch::handle_key( SDLK_ESCAPE, false, false ) );
     CHECK( ch::is_open() );
     CHECK( ch::selected_row_index() == selected_skills );
+    CHECK( ch::list_start_index() == page_start_skills );
     CHECK( ch::list_scroll_y() == scroll_skills );
     REQUIRE( ch::handle_key( SDLK_ESCAPE, false, false ) );
     CHECK_FALSE( ch::is_open() );
+}
+
+TEST_CASE( "ui2 character mutation switches defer activation and passive rows have none",
+           "[ui][character][ui2_character]" )
+{
+    character_test_scope scope;
+    avatar &you = get_avatar();
+    clear_character_traits_and_perks();
+    const trait_id active_mut = find_activated_mutation();
+    REQUIRE( active_mut.is_valid() );
+    you.set_mutation( active_mut );
+    you.set_mutation( trait_id( "PROF_SWAT" ) );
+
+    const std::vector<ch::row_info> rows = ch::visible_rows( ch::tab_kind::traits );
+    int active_index = -1;
+    int passive_index = -1;
+    for( size_t i = 0; i < rows.size(); ++i ) {
+        if( rows[i].key == "trait:" + active_mut.str() ) {
+            active_index = static_cast<int>( i );
+            CHECK( rows[i].switchable );
+        }
+        if( rows[i].key == "trait:PROF_SWAT" ) {
+            passive_index = static_cast<int>( i );
+            CHECK_FALSE( rows[i].switchable );
+        }
+    }
+    REQUIRE( active_index >= 0 );
+    REQUIRE( passive_index >= 0 );
+
+    reset_character_panel( ch::tab_kind::traits );
+    REQUIRE( ch::selected_row_index() == 0 );
+    for( int step = 0; step < active_index; ++step ) {
+        REQUIRE( ch::handle_key( SDLK_DOWN, false, false ) );
+    }
+    REQUIRE( ch::selected_row_key() == "trait:" + active_mut.str() );
+    REQUIRE( ch::selected_row()->switchable );
+    REQUIRE( ch::handle_key( SDLK_TAB, false, false ) );
+    CHECK( ch::focused_slot() == ch::focus_slot::row_switch );
+
+    const bool before = ch::mutation_enabled( active_mut );
+    const int index_before = ch::selected_row_index();
+    REQUIRE( ch::handle_key( SDLK_SPACE, false, false ) );
+    CHECK( ch::mutation_enabled( active_mut ) == before );
+    CHECK( ch::has_deferred_action() );
+    CHECK( ch::selected_row_index() == index_before );
+    CHECK( ch::selected_row_key() == "trait:" + active_mut.str() );
+    REQUIRE( ch::take_deferred_action() );
+    CHECK( ch::mutation_enabled( active_mut ) == !before );
+    CHECK_FALSE( ch::has_deferred_action() );
+    CHECK( ch::selected_row_index() == index_before );
+    CHECK( ch::selected_row_key() == "trait:" + active_mut.str() );
+
+    // Passive mutations have no switch, so Tab skips the row_switch slot.
+    reset_character_panel( ch::tab_kind::traits );
+    for( int step = 0; step < passive_index; ++step ) {
+        REQUIRE( ch::handle_key( SDLK_DOWN, false, false ) );
+    }
+    REQUIRE( ch::selected_row_key() == "trait:PROF_SWAT" );
+    CHECK_FALSE( ch::selected_row()->switchable );
+    REQUIRE( ch::handle_key( SDLK_TAB, false, false ) );
+    CHECK( ch::focused_slot() == ch::focus_slot::legacy );
+}
+
+TEST_CASE( "ui2 character top focus switches tabs by keyboard",
+           "[ui][character][ui2_character]" )
+{
+    character_test_scope scope;
+    reset_character_panel( ch::tab_kind::stats );
+    REQUIRE( ch::focused_slot() == ch::focus_slot::top );
+
+    character_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ch::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    CHECK( ch::focus_ring_visible() );
+    CHECK( ch::keybar_shown_text().find( "← 上页签" ) != std::string::npos );
+    CHECK( ch::keybar_shown_text().find( "→ 下页签" ) != std::string::npos );
+    CHECK( ch::keybar_shown_text().find( "Enter / Space 切页签" ) != std::string::npos );
+
+    REQUIRE( ch::handle_key( SDLK_RIGHT, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::skills );
+    CHECK( ch::focused_slot() == ch::focus_slot::top );
+    REQUIRE( ch::handle_key( SDLK_RIGHT, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::traits );
+    REQUIRE( ch::handle_key( SDLK_LEFT, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::skills );
+    REQUIRE( ch::handle_key( SDLK_LEFT, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::stats );
+    REQUIRE( ch::handle_key( SDLK_LEFT, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::effects );
+    REQUIRE( ch::handle_key( SDLK_RIGHT, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::stats );
+    REQUIRE( ch::handle_key( SDLK_SPACE, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::skills );
+    REQUIRE( ch::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( ch::current_tab() == ch::tab_kind::traits );
+    CHECK( ch::focused_slot() == ch::focus_slot::top );
+}
+
+TEST_CASE( "ui2 character tab switch resets selection and page start",
+           "[ui][character][ui2_character]" )
+{
+    character_test_scope scope;
+    install_fixture_bionics();
+    character_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ch::draw();
+        ImGui::EndFrame();
+    };
+    reset_character_panel( ch::tab_kind::skills );
+    frame();
+    frame();
+    const int skill_count = static_cast<int>( ch::visible_rows( ch::tab_kind::skills ).size() );
+    REQUIRE( skill_count > 2 );
+    REQUIRE( ch::handle_key( SDLK_END, false, false ) );
+    frame();
+    frame();
+    CHECK( ch::selected_row_index() == skill_count - 1 );
+    const int skill_start = ch::list_start_index();
+    CHECK( skill_start > 0 );
+
+    // Switching to a tab with the same or different row count must reset the
+    // selection and page start instead of preserving the previous tab's rows.
+    ch::set_tab( ch::tab_kind::bionics );
+    CHECK( ch::selected_row_index() == 0 );
+    CHECK( ch::list_start_index() == 0 );
+    frame();
+    frame();
+    CHECK( ch::selected_row_index() == 0 );
+    CHECK( ch::list_start_index() == 0 );
+
+    ch::set_tab( ch::tab_kind::skills );
+    frame();
+    frame();
+    CHECK( ch::selected_row_index() == 0 );
+    CHECK( ch::list_start_index() == 0 );
+
+    // A filter change also resets the page start.
+    REQUIRE( ch::handle_key( SDLK_END, false, false ) );
+    frame();
+    frame();
+    CHECK( ch::list_start_index() > 0 );
+    ch::set_filter( "fab" );
+    CHECK( ch::selected_row_index() == 0 );
+    CHECK( ch::list_start_index() == 0 );
+    CHECK( ch::visible_rows( ch::tab_kind::skills ).size() == 1 );
 }
 
 TEST_CASE( "ui2 character 1366x768 keeps five tabs and keybar while list pages",
