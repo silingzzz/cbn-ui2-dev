@@ -252,8 +252,83 @@ auto confirm_start_batch() -> int;
 /// player-declined component/tool selection from an actual start failure.
 auto start_failure_notice( const std::string &result_name, bool canceled ) -> std::string;
 
+/// Recipe row actions shared by the row controls and the right-click menu.
+/// There is deliberately no "directly start crafting" entry: a menu action may
+/// only enqueue or open the explicit confirmation layer, never deduct
+/// components or start an activity by itself.
+enum class row_action_id : std::uint8_t {
+    queue_selected,
+    open_confirm,
+};
+
+struct row_action_query {
+    bool has_selection = false;
+    bool can_start = false;
+    int batch = 1;
+};
+
+struct row_action_item {
+    row_action_id id = row_action_id::queue_selected;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Evaluate the row action list for `query`; the row controls and the
+/// right-click menu both consume this exact source.
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>;
+auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool;
+
+/// Pixel rectangle in ImGui draw space, kept free of imgui.h so the header
+/// stays safe for every translation unit that includes it.
+struct context_menu_rect {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
+
+/// One visible recipe row's clickable rectangle from the last drawn frame.
+struct craft_row_rect {
+    int display_row = -1;
+    context_menu_rect rect;
+};
+
+auto row_rects_for_test() -> const std::vector<craft_row_rect>&; // *NOPAD*
+
+struct context_menu_item_state {
+    row_action_id id = row_action_id::queue_selected;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+    context_menu_rect rect;
+};
+
+struct craft_context_menu_state {
+    bool valid = false;
+    bool open = false;
+    int cursor = -1;
+    context_menu_rect pointer;
+    context_menu_rect window;
+    std::vector<context_menu_item_state> items;
+    bool cancel_visible = false;
+    context_menu_rect cancel_rect;
+};
+
+auto context_menu_state_for_test() -> const craft_context_menu_state&; // *NOPAD*
+auto context_menu_open() -> bool;
+auto inline_row_actions_for_test() -> std::vector<row_action_item>;
+auto inline_row_action_query_for_test() -> row_action_query;
+/// Y scroll of the recipe list child in the last drawn frame.
+auto list_scroll_y() -> float;
+
 /// Event-layer routing. Returns true when the panel owns the event.
 auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
+auto handle_text( const char *text ) -> bool;
+auto handle_wheel( float delta ) -> bool;
 
 /// Current focus ring slot.
 auto focused_slot() -> focus_slot;

@@ -4,6 +4,7 @@
 
 #if defined( TILES )
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,86 @@ bool take_deferred_action();
 using legacy_opener = void ( * )();
 void set_legacy_opener_for_test( legacy_opener opener );
 
+/// Row actions shared by the inline row controls and the right-click menu.
+/// The catalog is the single record both surfaces read, so a menu entry can
+/// never drift from the action the row itself offers.
+enum class row_action_id : std::uint8_t {
+    toggle_checked,
+    move_to_other,
+};
+
+struct row_action_query {
+    int pane = -1;
+    std::string key;
+    bool checked = false;
+    bool destination_available = false;
+    std::string destination_problem;
+};
+
+struct row_action_item {
+    row_action_id id = row_action_id::toggle_checked;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+};
+
+/// Evaluate the row action list for `query`; inline row clicks and the
+/// right-click menu both consume this exact source.
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>;
+auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool;
+
+/// Pixel rectangle in ImGui draw space, kept free of imgui.h so the header
+/// stays safe for every translation unit that includes it.
+struct context_menu_rect {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
+
+/// One visible slash row's clickable rectangle from the last drawn frame.
+struct slash_row_rect {
+    int pane = -1;
+    int display_row = -1;
+    int snapshot_index = -1;
+    std::string key;
+    context_menu_rect rect;
+};
+
+auto row_rects_for_test() -> const std::vector<slash_row_rect>&; // *NOPAD*
+
+struct context_menu_item_state {
+    row_action_id id = row_action_id::toggle_checked;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+    context_menu_rect rect;
+};
+
+struct slash_context_menu_state {
+    bool valid = false;
+    bool open = false;
+    int cursor = -1;
+    context_menu_rect pointer;
+    context_menu_rect window;
+    std::vector<context_menu_item_state> items;
+    bool cancel_visible = false;
+    context_menu_rect cancel_rect;
+};
+
+auto context_menu_state_for_test() -> const slash_context_menu_state&; // *NOPAD*
+auto context_menu_open() -> bool;
+auto inline_row_actions_for_test() -> std::vector<row_action_item>;
+auto inline_row_action_query_for_test() -> row_action_query;
+
+/// Event-layer routing for the right-click menu and its input isolation.
+auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
+auto handle_text( const char *text ) -> bool;
+auto handle_wheel( float delta ) -> bool;
+
 /// Test hook: in-place panel state, used to assert the return-from-native
 /// cleanup (stale checks and notice must not survive the old screen).
 struct debug_state {
@@ -44,12 +125,15 @@ struct debug_state {
     std::string status;
     bool status_error = false;
     ui2::list::viewport viewport[2];
+    float scroll_y[2] = {};
 };
 auto debug_state_for_test() -> debug_state;
 /// Test hook: seed a pane's selection without driving the ImGui overlay.
 void set_debug_checked_for_test( int pane, std::vector<std::string> keys );
 /// Test hook: seed the shared list viewport used by one pane.
 void set_debug_viewport_for_test( int pane, ui2::list::viewport viewport );
+/// Test hook: seed a panel scroll offset without drawing a frame.
+void set_debug_scroll_for_test( int pane, float scroll_y );
 /// Test hook: run the exact page flip the list buttons use.
 void debug_page_for_test( int pane, bool next, int total );
 /// Test hook: replace the footer notice without executing a move.

@@ -1,12 +1,14 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <vector>
 
 #if defined( TILES )
 // Include before the game headers: debug.h defines a DebugLog macro that
 // collides with ImGui's own DebugLog declaration.
+#include <SDL3/SDL.h>
 #include <imgui.h>
 #endif
 
@@ -1306,6 +1308,361 @@ TEST_CASE( "slash panel draw keeps rejection notice and checked estimate whole",
         CHECK( stats.max_line_width <= stats.available_width + 0.05f );
     }
     ui2::slash::reset_session();
+}
+
+namespace
+{
+
+struct slash_context_menu_cleanup {
+    ~slash_context_menu_cleanup() {
+        ui2::slash::set_open( false );
+        ui2::reset_session();
+        clear_all_state();
+    }
+};
+
+void add_many_slash_items( avatar &you )
+{
+    const char *const item_ids[] = {
+        "bandages", "rock", "hammer", "jeans", "2x4", "rag", "paper", "thread",
+        "pockknife", "scissors", "water_clean", "bottle_plastic", "aspirin",
+        "backpack", "matches", "lighter", "flashlight", "battery", "nail",
+        "scrap", "stick", "splinter", "towel", "tshirt", "vest", "apple",
+        "banana", "bread", "garlic", "sugar",
+    };
+    for( const char *id : item_ids ) {
+        you.i_add( item::spawn( id ) );
+    }
+}
+
+} // namespace
+
+TEST_CASE( "slash row right-click menu shares inline actions and keeps checks",
+           "[slash][ui][inventory]" )
+{
+    slash_context_menu_cleanup cleanup;
+    prepare_world();
+    avatar &you = get_avatar();
+    you.i_add( item::spawn( "bandages" ) );
+    you.i_add( item::spawn( "hammer" ) );
+    you.i_add( item::spawn( "rock" ) );
+
+    ui2::reset_session();
+    slash_imgui_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    ui2::slash::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::slash::draw();
+        ImGui::EndFrame();
+    };
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    frame();
+    frame();
+
+    const auto &rects = ui2::slash::row_rects_for_test();
+    const auto target_it = std::ranges::find_if( rects, []( const ui2::slash::slash_row_rect & r ) {
+        return r.pane == 0 && r.display_row > 0;
+    } );
+    REQUIRE( target_it != rects.end() );
+    const ui2::slash::slash_row_rect target = *target_it;
+    const float click_x = ( target.rect.x0 + target.rect.x1 ) * 0.5f;
+    const float click_y = ( target.rect.y0 + target.rect.y1 ) * 0.5f;
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+
+    const auto state_before = ui2::slash::debug_state_for_test();
+    CHECK( state_before.viewport[0].selected == target.display_row );
+    CHECK( state_before.checked[0].empty() );
+    REQUIRE( ui2::slash::context_menu_open() );
+    const auto menu = ui2::slash::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+    CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+
+    const auto inline_query = ui2::slash::inline_row_action_query_for_test();
+    CHECK( inline_query.pane == 0 );
+    CHECK( inline_query.key == target.key );
+    const auto inline_items = ui2::slash::inline_row_actions_for_test();
+    const auto shared_items = ui2::slash::context_menu_row_actions( inline_query );
+    REQUIRE( inline_items.size() == 2 );
+    REQUIRE( shared_items.size() == 2 );
+    REQUIRE( menu.items.size() == 2 );
+    for( auto i = std::size_t{ 0 }; i < shared_items.size(); ++i ) {
+        INFO( "slash context menu item index " << i );
+        CHECK( inline_items[i].id == shared_items[i].id );
+        CHECK( inline_items[i].action_id == shared_items[i].action_id );
+        CHECK( inline_items[i].label == shared_items[i].label );
+        CHECK( inline_items[i].enabled == shared_items[i].enabled );
+        CHECK( inline_items[i].reason == shared_items[i].reason );
+        CHECK( menu.items[i].id == inline_items[i].id );
+        CHECK( menu.items[i].action_id == inline_items[i].action_id );
+        CHECK( menu.items[i].label == inline_items[i].label );
+        CHECK( menu.items[i].enabled == inline_items[i].enabled );
+        CHECK( menu.items[i].reason == inline_items[i].reason );
+        CHECK( menu.items[i].rect.x1 > menu.items[i].rect.x0 );
+        CHECK( menu.items[i].rect.y1 > menu.items[i].rect.y0 );
+    }
+    CHECK( menu.items[0].id == ui2::slash::row_action_id::toggle_checked );
+    CHECK( menu.items[1].id == ui2::slash::row_action_id::move_to_other );
+    CHECK( menu.cancel_visible );
+    CHECK( menu.cancel_rect.x1 > menu.cancel_rect.x0 );
+    CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+
+    // Disabled entries stay visible and carry the shared refusal reason.
+    ui2::slash::row_action_query unavailable = inline_query;
+    unavailable.destination_available = false;
+    unavailable.destination_problem = "对侧来源不可用";
+    const auto disabled_items = ui2::slash::context_menu_row_actions( unavailable );
+    REQUIRE( disabled_items.size() == 2 );
+    CHECK_FALSE( disabled_items[1].enabled );
+    CHECK( disabled_items[1].reason == "对侧来源不可用" );
+
+    // Clicking the trailing cancel entry closes only the menu.
+    click_button( ImGuiMouseButton_Left,
+                  ( menu.cancel_rect.x0 + menu.cancel_rect.x1 ) * 0.5f,
+                  ( menu.cancel_rect.y0 + menu.cancel_rect.y1 ) * 0.5f );
+    CHECK_FALSE( ui2::slash::context_menu_open() );
+    CHECK_FALSE( ui2::slash::context_menu_state_for_test().open );
+    CHECK( ui2::slash::is_open() );
+    const auto after_cancel = ui2::slash::debug_state_for_test();
+    CHECK( after_cancel.viewport[0].selected == target.display_row );
+    CHECK( after_cancel.checked[0].empty() );
+
+    // Reopen and run the shared toggle action through the menu.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    const auto reopened = ui2::slash::context_menu_state_for_test();
+    REQUIRE( reopened.open );
+    REQUIRE( reopened.items.size() == 2 );
+    REQUIRE( reopened.items[0].enabled );
+    click_button( ImGuiMouseButton_Left,
+                  ( reopened.items[0].rect.x0 + reopened.items[0].rect.x1 ) * 0.5f,
+                  ( reopened.items[0].rect.y0 + reopened.items[0].rect.y1 ) * 0.5f );
+    CHECK_FALSE( ui2::slash::context_menu_open() );
+    const auto after_toggle = ui2::slash::debug_state_for_test();
+    REQUIRE( after_toggle.checked[0].size() == 1 );
+    CHECK( after_toggle.checked[0].front() == target.key );
+    CHECK( after_toggle.viewport[0].selected == target.display_row );
+}
+
+TEST_CASE( "slash context menu blocks shortcuts and Escape closes only the menu",
+           "[slash][ui][inventory][overlay_kb]" )
+{
+    slash_context_menu_cleanup cleanup;
+    prepare_world();
+    add_many_slash_items( get_avatar() );
+    ui2::reset_session();
+    slash_imgui_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    ui2::slash::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::slash::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    const auto initial = ui2::slash::debug_state_for_test();
+    const int page = initial.viewport[0].maxitems;
+    REQUIRE( page > 0 );
+    ui2::slash::debug_page_for_test( 0, true, 30 );
+    frame();
+    frame();
+    const auto paged = ui2::slash::debug_state_for_test();
+    REQUIRE( paged.viewport[0].start > 0 );
+
+    const auto &rects = ui2::slash::row_rects_for_test();
+    const auto target_it = std::ranges::find_if( rects, [&]( const ui2::slash::slash_row_rect & r ) {
+        return r.pane == 0 && r.display_row >= paged.viewport[0].start;
+    } );
+    REQUIRE( target_it != rects.end() );
+    const ui2::slash::slash_row_rect target = *target_it;
+    const int selected_before = target.display_row;
+    const int start_before = paged.viewport[0].start;
+    const float scroll_before = paged.scroll_y[0];
+    const std::string status_before = paged.status;
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    const auto open_menu = [&]() {
+        click_button( ImGuiMouseButton_Right,
+                      ( target.rect.x0 + target.rect.x1 ) * 0.5f,
+                      ( target.rect.y0 + target.rect.y1 ) * 0.5f );
+        REQUIRE( ui2::slash::context_menu_open() );
+        REQUIRE( ui2::slash::context_menu_state_for_test().open );
+    };
+    const auto state_unchanged = [&]() {
+        const auto state = ui2::slash::debug_state_for_test();
+        CHECK( state.viewport[0].selected == selected_before );
+        CHECK( state.viewport[0].start == start_before );
+        CHECK( state.scroll_y[0] == scroll_before );
+        CHECK( state.status == status_before );
+        CHECK( state.checked[0].empty() );
+    };
+
+    open_menu();
+    // Every letter shortcut, panel action key and text/wheel event is swallowed
+    // while the menu owns input; the row list behind it does not move.
+    const int blocked_keys[] = {
+        SDLK_Q, SDLK_1, SDLK_N, SDLK_X, SDLK_E, SDLK_F1, SDLK_TAB, SDLK_SPACE,
+    };
+    for( const int key : blocked_keys ) {
+        INFO( "blocked slash menu key " << key );
+        CHECK( ui2::slash::handle_key( key, false, false ) );
+        CHECK( ui2::slash::context_menu_state_for_test().open );
+        state_unchanged();
+        CHECK_FALSE( ui2::slash::has_deferred_action() );
+        CHECK( ui2::slash::is_open() );
+    }
+    for( const char *typed : { "Q", "1", "N", "e" } ) {
+        INFO( "blocked slash menu text " << typed );
+        CHECK( ui2::slash::handle_text( typed ) );
+        CHECK( ui2::slash::context_menu_state_for_test().open );
+    }
+    CHECK( ui2::slash::handle_wheel( -1.0f ) );
+    frame();
+    CHECK( ui2::slash::context_menu_state_for_test().open );
+    state_unchanged();
+
+    // Up/Down navigate only the menu entries; the list selection/scroll stay.
+    REQUIRE( ui2::slash::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::slash::context_menu_state_for_test().cursor == 1 );
+    state_unchanged();
+    REQUIRE( ui2::slash::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::slash::context_menu_state_for_test().cursor == 2 );
+    REQUIRE( ui2::slash::handle_key( SDLK_UP, false, false ) );
+    frame();
+    CHECK( ui2::slash::context_menu_state_for_test().cursor == 1 );
+    REQUIRE( ui2::slash::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    REQUIRE( ui2::slash::context_menu_state_for_test().cursor == 2 );
+
+    // Enter on the cancel entry closes only the menu.
+    REQUIRE( ui2::slash::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( ui2::slash::handle_text( "\r" ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::slash::context_menu_open() );
+    CHECK_FALSE( ui2::slash::context_menu_state_for_test().open );
+    CHECK( ui2::slash::is_open() );
+    state_unchanged();
+
+    // Escape prioritizes closing only the menu and keeps selection/scroll.
+    open_menu();
+    REQUIRE( ui2::slash::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::slash::context_menu_open() );
+    CHECK_FALSE( ui2::slash::context_menu_state_for_test().open );
+    CHECK( ui2::slash::is_open() );
+    state_unchanged();
+
+    // Once closed, ordinary shortcut keys are no longer swallowed by the menu.
+    CHECK_FALSE( ui2::slash::handle_key( SDLK_Q, false, false ) );
+
+    // Clicking outside the menu closes it without changing the row selection.
+    open_menu();
+    click_button( ImGuiMouseButton_Left, 4.0f, 4.0f );
+    CHECK_FALSE( ui2::slash::context_menu_open() );
+    CHECK( ui2::slash::is_open() );
+    state_unchanged();
+}
+
+TEST_CASE( "slash context menu clamps inside 1920x1080 and 1366x768 displays",
+           "[slash][ui][inventory]" )
+{
+    const ImVec2 displays[] = { ImVec2( 1920.0f, 1080.0f ), ImVec2( 1366.0f, 768.0f ) };
+    for( const ImVec2 display : displays ) {
+        slash_context_menu_cleanup cleanup;
+        prepare_world();
+        add_many_slash_items( get_avatar() );
+        ui2::reset_session();
+        slash_imgui_context imgui;
+        REQUIRE( imgui.valid() );
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = display;
+        ui2::slash::set_open( true );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            ui2::slash::draw();
+            ImGui::EndFrame();
+        };
+        frame();
+        frame();
+
+        const auto &rects = ui2::slash::row_rects_for_test();
+        const auto pane_rows = std::ranges::count_if( rects,
+        []( const ui2::slash::slash_row_rect & r ) {
+            return r.pane == 0;
+        } );
+        REQUIRE( pane_rows > 0 );
+        const auto last_it = std::ranges::find_if( rects.rbegin(), rects.rend(),
+        []( const ui2::slash::slash_row_rect & r ) {
+            return r.pane == 0;
+        } );
+        REQUIRE( last_it != rects.rend() );
+        const auto last_row = last_it->rect;
+        const float click_x = last_row.x1 - 2.0f;
+        const float click_y = last_row.y1 - 2.0f;
+        io.AddMousePosEvent( click_x, click_y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+
+        const auto menu = ui2::slash::context_menu_state_for_test();
+        INFO( "display " << display.x << "x" << display.y );
+        REQUIRE( menu.open );
+        REQUIRE( menu.valid );
+        CHECK( menu.window.x0 >= 0.0f );
+        CHECK( menu.window.y0 >= 0.0f );
+        CHECK( menu.window.x1 <= display.x + 0.5f );
+        CHECK( menu.window.y1 <= display.y + 0.5f );
+        CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+        CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+        REQUIRE( menu.items.size() == 2 );
+        for( auto i = std::size_t{ 0 }; i < menu.items.size(); ++i ) {
+            const auto &item = menu.items[i];
+            CAPTURE( item.action_id );
+            CHECK( item.rect.x0 >= menu.window.x0 - 0.5f );
+            CHECK( item.rect.y0 >= menu.window.y0 - 0.5f );
+            CHECK( item.rect.x1 <= menu.window.x1 + 0.5f );
+            CHECK( item.rect.y1 <= menu.window.y1 + 0.5f );
+            CHECK( item.rect.x1 > item.rect.x0 );
+            CHECK( item.rect.y1 > item.rect.y0 );
+            CHECK_FALSE( item.label.empty() );
+            if( i > 0 ) {
+                CHECK( item.rect.y0 >= menu.items[i - 1].rect.y1 - 0.5f );
+            }
+        }
+        CHECK( menu.cancel_visible );
+        CHECK( menu.cancel_rect.x0 >= menu.window.x0 - 0.5f );
+        CHECK( menu.cancel_rect.x1 <= menu.window.x1 + 0.5f );
+        CHECK( menu.cancel_rect.y0 >= menu.items.back().rect.y1 - 0.5f );
+        CHECK( menu.cancel_rect.y1 <= menu.window.y1 + 0.5f );
+        CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+
+        REQUIRE( ui2::slash::handle_key( SDLK_ESCAPE, false, false ) );
+        frame();
+        frame();
+        CHECK_FALSE( ui2::slash::context_menu_state_for_test().open );
+    }
 }
 #endif
 #endif

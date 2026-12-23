@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
 
 #include "advanced_inv.h"
@@ -33,6 +34,7 @@ struct pane_state {
     std::string last_filter;
     std::vector<std::string> checked;
     ui2::list::viewport viewport;
+    float scroll_y = 0.0f;
 };
 
 bool g_open = false;
@@ -41,8 +43,67 @@ bool g_legacy_pending = false;
 bool g_status_error = false;
 std::string g_status = "勾选两栏物品后执行搬运；Esc 返回地图。";
 pane_state g_panes[2];
+bool g_pane_available[2] = {};
 void ( *g_legacy_opener )() = nullptr;
 ui2::slash::debug_render_state g_last_render;
+
+// Row right-click menu. One popup id serves every row of both panes: a right
+// click selects the row, remembers the pointer and opens the menu after the
+// panes, so its geometry is not clipped by the list child. The entries come
+// from the same row-action catalog the inline row controls read.
+bool g_context_menu_requested = false;
+bool g_context_menu_close_requested = false;
+bool g_context_menu_open = false;
+bool g_context_menu_sdl_key_seen = false;
+bool g_swallow_enter_text = false;
+ImVec2 g_context_menu_pos( 0.0f, 0.0f );
+ImVec2 g_context_menu_last_size( 0.0f, 0.0f );
+int g_context_menu_cursor = -1;
+ui2::slash::row_action_query g_context_menu_query;
+ui2::slash::slash_context_menu_state g_context_menu_state;
+std::vector<ui2::slash::slash_row_rect> g_row_rects;
+std::vector<ui2::slash::row_action_item> g_inline_row_actions;
+ui2::slash::row_action_query g_inline_row_action_query;
+
+auto context_menu_active() -> bool
+{
+    return g_context_menu_open || g_context_menu_requested ||
+           g_context_menu_close_requested;
+}
+
+void clear_context_menu()
+{
+    g_context_menu_requested = false;
+    g_context_menu_close_requested = false;
+    g_context_menu_open = false;
+    g_context_menu_sdl_key_seen = false;
+    g_swallow_enter_text = false;
+    g_context_menu_pos = ImVec2( 0.0f, 0.0f );
+    g_context_menu_last_size = ImVec2( 0.0f, 0.0f );
+    g_context_menu_cursor = -1;
+    g_context_menu_query = {};
+    g_context_menu_state = {};
+    g_row_rects.clear();
+}
+
+auto rect_from_imvec( const ImVec2 &min_pt, const ImVec2 &max_pt ) -> ui2::slash::context_menu_rect
+{
+    return { .x0 = min_pt.x, .y0 = min_pt.y, .x1 = max_pt.x, .y1 = max_pt.y };
+}
+
+auto clip_rect_to( const ui2::slash::context_menu_rect &rect,
+                   const ImVec2 &clip_min, const ImVec2 &clip_max ) -> ui2::slash::context_menu_rect
+{
+    if( rect.x1 <= rect.x0 || rect.y1 <= rect.y0 ) {
+        return {};
+    }
+    return {
+        .x0 = std::max( rect.x0, clip_min.x ),
+        .y0 = std::max( rect.y0, clip_min.y ),
+        .x1 = std::min( rect.x1, clip_max.x ),
+        .y1 = std::min( rect.y1, clip_max.y ),
+    };
+}
 
 auto measure_imgui_text( const std::string &text ) -> float
 {
@@ -190,6 +251,22 @@ void toggle_checked( pane_state &pane, const std::string &key )
     }
 }
 
+auto make_row_action_query( int pane, const std::string &key ) -> ui2::slash::row_action_query
+{
+    ui2::slash::row_action_query query;
+    query.pane = pane;
+    query.key = key;
+    if( pane >= 0 && pane < 2 ) {
+        query.checked = is_checked( g_panes[pane], key );
+        const int other = 1 - pane;
+        query.destination_available = g_pane_available[other];
+        if( !query.destination_available ) {
+            query.destination_problem = "对侧来源不可用";
+        }
+    }
+    return query;
+}
+
 void prune_checks( pane_state &pane, const slash_snapshot &snap )
 {
     const std::string filter_now( pane.filter );
@@ -292,10 +369,30 @@ void execute_move( int from_index, bool all )
     }
 }
 
+void execute_row_move( int from_index, const std::string &key )
+{
+    avatar &you = get_avatar();
+    pane_state &from_pane = g_panes[from_index];
+    const slash_source from = from_pane.source;
+    const slash_source to = g_panes[1 - from_index].source;
+    const slash_move_report report =
+        slash_move_rows( you, from, to, { slash_move_request{ key } } );
+    g_status = pane_source_label( from ) + " → " + pane_source_label( to ) + "：" +
+               report.message;
+    g_status_error = report.status != slash_move_status::ok;
+    if( report.status == slash_move_status::ok ) {
+        const auto it = std::find( from_pane.checked.begin(), from_pane.checked.end(), key );
+        if( it != from_pane.checked.end() ) {
+            from_pane.checked.erase( it );
+        }
+    }
+}
+
 void draw_pane( int index, const slash_snapshot &snap )
 {
     pane_state &pane = g_panes[index];
     avatar &you = get_avatar();
+    const bool menu_active = context_menu_active();
     g_last_render.stats[index] = {};
     ImGui::PushID( index );
     if( ImGui::BeginChild( "pane", ImVec2( 0.0f, 0.0f ), true ) ) {
@@ -327,7 +424,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                 { slash_source_kind::dragged_vehicle, "Grabbed Vehicle（GR）" },
             };
             for( const auto &[kind, label] : kinds ) {
-                if( ImGui::Selectable( label, pane.source.kind == kind ) ) {
+                if( ImGui::Selectable( label, pane.source.kind == kind ) && !menu_active ) {
                     pane.source.kind = kind;
                     pane.checked.clear();
                     ui2::list::reset_view( pane.viewport );
@@ -350,7 +447,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                 if( !ref ) {
                     ImGui::BeginDisabled();
                 }
-                if( ImGui::Selectable( label, selected ) && ref ) {
+                if( ImGui::Selectable( label, selected ) && ref && !menu_active ) {
                     pane.source.kind = slash_source_kind::container;
                     pane.source.container = *ref;
                     pane.checked.clear();
@@ -371,7 +468,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                                    aim_move_targets()[static_cast<std::size_t>( offset_index )].label ) ) {
                 for( int i = 0; i < static_cast<int>( aim_move_targets().size() ); ++i ) {
                     if( ImGui::Selectable( aim_move_targets()[static_cast<std::size_t>( i )].label,
-                                           offset_index == i ) ) {
+                                           offset_index == i ) && !menu_active ) {
                         pane.source.offset = aim_move_targets()[static_cast<std::size_t>( i )].offset;
                         pane.checked.clear();
                         ui2::list::reset_view( pane.viewport );
@@ -387,7 +484,7 @@ void draw_pane( int index, const slash_snapshot &snap )
         int sort_index = static_cast<int>( pane.sort );
         if( ImGui::BeginCombo( "##sort", sort_labels[sort_index] ) ) {
             for( int i = 0; i < 4; ++i ) {
-                if( ImGui::Selectable( sort_labels[i], sort_index == i ) ) {
+                if( ImGui::Selectable( sort_labels[i], sort_index == i ) && !menu_active ) {
                     pane.sort = static_cast<ui2::list::sort_order>( i );
                     ui2::list::reset_view( pane.viewport );
                 }
@@ -396,7 +493,9 @@ void draw_pane( int index, const slash_snapshot &snap )
         }
 
         ImGui::SetNextItemWidth( -1.0f );
+        ImGui::BeginDisabled( menu_active );
         ImGui::InputTextWithHint( "##filter", "过滤名称…", pane.filter, IM_ARRAYSIZE( pane.filter ) );
+        ImGui::EndDisabled();
 
         // One-click container picks: selecting the source and the container is
         // the first step of `put into container`, so it must cost one click.
@@ -425,7 +524,7 @@ void draw_pane( int index, const slash_snapshot &snap )
                 } else {
                     ImGui::SameLine();
                 }
-                if( ImGui::SmallButton( label ) ) {
+                if( ImGui::SmallButton( label ) && !menu_active ) {
                     pane.source.kind = slash_source_kind::container;
                     pane.source.container = *option.ref;
                     pane.checked.clear();
@@ -500,7 +599,8 @@ void draw_pane( int index, const slash_snapshot &snap )
         }
 
         ImGui::Separator();
-        if( ImGui::BeginChild( "list", ImVec2( 0.0f, 0.0f ), true ) ) {
+        const ImGuiWindowFlags list_flags = menu_active ? ImGuiWindowFlags_NoScrollWithMouse : 0;
+        if( ImGui::BeginChild( "list", ImVec2( 0.0f, 0.0f ), true, list_flags ) ) {
             const ui2::list::view_query query{
                 .keep = [&snap, &pane]( std::size_t i ) {
                     return slash_row_matches( snap.rows[i], pane.filter );
@@ -527,14 +627,14 @@ void draw_pane( int index, const slash_snapshot &snap )
                 const int page = std::max( 1, pane.viewport.maxitems );
                 const int pages = ( static_cast<int>( visible.size() ) + page - 1 ) / page;
                 const int current_page = pane.viewport.start / page + 1;
-                if( ImGui::SmallButton( "上页##slash_prev" ) ) {
+                if( ImGui::SmallButton( "上页##slash_prev" ) && !menu_active ) {
                     pane.viewport.prev_page( visible.size() );
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled( "第 %d / %d 页 · %d 行", current_page, pages,
                                      static_cast<int>( visible.size() ) );
                 ImGui::SameLine();
-                if( ImGui::SmallButton( "下页##slash_next" ) ) {
+                if( ImGui::SmallButton( "下页##slash_next" ) && !menu_active ) {
                     pane.viewport.next_page( visible.size() );
                 }
 
@@ -596,15 +696,68 @@ void draw_pane( int index, const slash_snapshot &snap )
                         parent_all_children_picked, checked );
                     const ui2::list::row_event event = ui2::list::draw_row(
                         display, list_width, focused, cells, colors );
-                    if( event.clicked ) {
-                        pane.viewport.selected = display;
-                        toggle_checked( pane, key );
-                    } else if( event.hovered ) {
-                        pane.viewport.selected = display;
+                    const ui2::slash::context_menu_rect row_rect = rect_from_imvec(
+                                ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+                    auto row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
+                    const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
+                    const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
+                    const ui2::slash::context_menu_rect clipped = clip_rect_to(
+                                row_rect, clip_min, clip_max );
+                    const bool rect_visible = clipped.x1 > clipped.x0 &&
+                                              clipped.y1 > clipped.y0;
+                    if( rect_visible ) {
+                        g_row_rects.push_back( {
+                            .pane = index,
+                            .display_row = display,
+                            .snapshot_index = snapshot_index,
+                            .key = key,
+                            .rect = clipped,
+                        } );
+                    }
+                    if( !row_right_clicked && rect_visible && !menu_active &&
+                        ImGui::IsWindowHovered( ImGuiHoveredFlags_AllowWhenBlockedByActiveItem ) &&
+                        ImGui::IsMouseClicked( ImGuiMouseButton_Right ) ) {
+                        const ImVec2 mouse = ImGui::GetIO().MousePos;
+                        if( mouse.x >= clipped.x0 && mouse.x <= clipped.x1 &&
+                            mouse.y >= clipped.y0 && mouse.y <= clipped.y1 ) {
+                            row_right_clicked = true;
+                        }
+                    }
+                    const ui2::slash::row_action_query row_query =
+                        make_row_action_query( index, key );
+                    const std::vector<ui2::slash::row_action_item> row_actions =
+                        ui2::slash::context_menu_row_actions( row_query );
+                    if( display == pane.viewport.selected ) {
+                        g_inline_row_action_query = row_query;
+                        g_inline_row_actions = row_actions;
+                    }
+                    if( !menu_active ) {
+                        if( event.clicked ) {
+                            pane.viewport.selected = display;
+                            ui2::slash::activate_row_action(
+                                row_query, ui2::slash::row_action_id::toggle_checked );
+                        } else if( event.hovered ) {
+                            pane.viewport.selected = display;
+                        }
+                        if( row_right_clicked ) {
+                            // Right click selects the row without toggling its
+                            // check, then opens the shared-catalog menu at the
+                            // pointer.
+                            pane.viewport.selected = display;
+                            g_context_menu_query = row_query;
+                            g_inline_row_action_query = row_query;
+                            g_inline_row_actions = row_actions;
+                            g_context_menu_pos = ImGui::GetIO().MousePos;
+                            g_context_menu_last_size = ImVec2( 0.0f, 0.0f );
+                            g_context_menu_requested = true;
+                            g_context_menu_close_requested = false;
+                            g_context_menu_cursor = -1;
+                        }
                     }
                 }
             }
         }
+        pane.scroll_y = ImGui::GetScrollY();
         ImGui::EndChild();
     }
     ImGui::EndChild();
@@ -637,6 +790,7 @@ void set_open( bool open )
     g_open = open;
     if( !open ) {
         g_legacy_pending = false;
+        clear_context_menu();
     }
 }
 
@@ -680,7 +834,8 @@ auto debug_state_for_test() -> debug_state
 {
     return { .checked = { g_panes[0].checked, g_panes[1].checked },
              .status = g_status, .status_error = g_status_error,
-             .viewport = { g_panes[0].viewport, g_panes[1].viewport } };
+             .viewport = { g_panes[0].viewport, g_panes[1].viewport },
+             .scroll_y = { g_panes[0].scroll_y, g_panes[1].scroll_y } };
 }
 
 void set_debug_checked_for_test( int pane, std::vector<std::string> keys )
@@ -694,6 +849,13 @@ void set_debug_viewport_for_test( int pane, ui2::list::viewport viewport )
 {
     if( pane >= 0 && pane < 2 ) {
         g_panes[pane].viewport = viewport;
+    }
+}
+
+void set_debug_scroll_for_test( int pane, float scroll_y )
+{
+    if( pane >= 0 && pane < 2 ) {
+        g_panes[pane].scroll_y = scroll_y;
     }
 }
 
@@ -749,8 +911,208 @@ void reset_session()
     g_legacy_opener = nullptr;
     g_status_error = false;
     g_status = "勾选两栏物品后执行搬运；Esc 返回地图。";
+    g_pane_available[0] = false;
+    g_pane_available[1] = false;
     reset_panes();
     g_last_render = {};
+    g_inline_row_actions.clear();
+    g_inline_row_action_query = {};
+    clear_context_menu();
+}
+
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>
+{
+    std::vector<row_action_item> items;
+    const bool has_row = query.pane >= 0 && query.pane < 2 && !query.key.empty();
+    items.push_back( {
+        .id = row_action_id::toggle_checked,
+        .action_id = "toggle_checked",
+        .label = query.checked ? "取消勾选" : "勾选",
+        .enabled = has_row,
+        .reason = has_row ? std::string() : std::string( "没有选中物品" ),
+    } );
+    items.push_back( {
+        .id = row_action_id::move_to_other,
+        .action_id = "move_to_other",
+        .label = "移送到对侧栏",
+        .enabled = has_row && query.destination_available,
+        .reason = !has_row ? std::string( "没有选中物品" ) :
+                  ( query.destination_available ? std::string() :
+                    ( query.destination_problem.empty() ? std::string( "对侧来源不可用" ) :
+                      query.destination_problem ) ),
+    } );
+    return items;
+}
+
+auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool
+{
+    if( query.pane < 0 || query.pane >= 2 || query.key.empty() ) {
+        return false;
+    }
+    switch( id ) {
+        case row_action_id::toggle_checked:
+            toggle_checked( g_panes[query.pane], query.key );
+            return true;
+        case row_action_id::move_to_other:
+            if( !query.destination_available ) {
+                return false;
+            }
+            execute_row_move( query.pane, query.key );
+            return true;
+    }
+    return false;
+}
+
+auto row_rects_for_test() -> const std::vector<slash_row_rect>& // *NOPAD*
+{
+    return g_row_rects;
+}
+
+auto context_menu_state_for_test() -> const slash_context_menu_state& // *NOPAD*
+{
+    return g_context_menu_state;
+}
+
+auto context_menu_open() -> bool
+{
+    return context_menu_active();
+}
+
+auto inline_row_actions_for_test() -> std::vector<row_action_item>
+{
+    return g_inline_row_actions;
+}
+
+auto inline_row_action_query_for_test() -> row_action_query
+{
+    return g_inline_row_action_query;
+}
+
+namespace
+{
+
+auto context_menu_entry_enabled( const std::vector<row_action_item> &items, int index ) -> bool
+{
+    if( index < 0 || index > static_cast<int>( items.size() ) ) {
+        return false;
+    }
+    if( index == static_cast<int>( items.size() ) ) {
+        return true;
+    }
+    return items[static_cast<std::size_t>( index )].enabled;
+}
+
+auto context_menu_first_enabled( const std::vector<row_action_item> &items ) -> int
+{
+    for( auto index = 0; index < static_cast<int>( items.size() ); ++index ) {
+        if( items[static_cast<std::size_t>( index )].enabled ) {
+            return index;
+        }
+    }
+    return static_cast<int>( items.size() );
+}
+
+auto context_menu_move_cursor( const std::vector<row_action_item> &items, int delta ) -> void
+{
+    const auto total = static_cast<int>( items.size() ) + 1;
+    if( total <= 0 || delta == 0 ) {
+        return;
+    }
+    auto start = g_context_menu_cursor;
+    if( start < 0 || start >= total ) {
+        start = delta > 0 ? -1 : total;
+    }
+    for( auto step = 1; step <= total; ++step ) {
+        auto index = ( start + delta * step ) % total;
+        if( index < 0 ) {
+            index += total;
+        }
+        if( context_menu_entry_enabled( items, index ) ) {
+            g_context_menu_cursor = index;
+            return;
+        }
+    }
+}
+
+auto context_menu_activate_cursor( const row_action_query &query,
+                                   const std::vector<row_action_item> &items ) -> void
+{
+    const auto cursor = g_context_menu_cursor;
+    if( !context_menu_entry_enabled( items, cursor ) ) {
+        return;
+    }
+    if( cursor == static_cast<int>( items.size() ) ) {
+        g_context_menu_close_requested = true;
+        return;
+    }
+    activate_row_action( query, items[static_cast<std::size_t>( cursor )].id );
+    g_context_menu_close_requested = true;
+}
+
+} // namespace
+
+auto handle_key( int sdl_key, bool /*shift*/, bool /*num_lock*/ ) -> bool
+{
+    if( !g_open ) {
+        return false;
+    }
+    if( context_menu_active() ) {
+        // The row menu owns the keyboard while it is up: letters, panel action
+        // keys and wheel input never reach the panel behind it. Only menu
+        // navigation, menu confirm and a layered Escape are dispatched.
+        g_context_menu_sdl_key_seen = true;
+        const std::vector<row_action_item> items =
+            context_menu_row_actions( g_context_menu_query );
+        switch( sdl_key ) {
+            case SDLK_ESCAPE:
+                g_context_menu_close_requested = true;
+                break;
+            case SDLK_UP:
+                context_menu_move_cursor( items, -1 );
+                break;
+            case SDLK_DOWN:
+                context_menu_move_cursor( items, 1 );
+                break;
+            case SDLK_RETURN:
+            case SDLK_RETURN2:
+            case SDLK_KP_ENTER:
+                g_swallow_enter_text = true;
+                context_menu_activate_cursor( g_context_menu_query, items );
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+    return false;
+}
+
+auto handle_text( const char *text ) -> bool
+{
+    if( !g_open ) {
+        return false;
+    }
+    if( context_menu_active() ) {
+        g_swallow_enter_text = false;
+        return true;
+    }
+    if( g_swallow_enter_text ) {
+        g_swallow_enter_text = false;
+        const std::string typed( text != nullptr ? text : "" );
+        if( typed == "\r" || typed == "\n" ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+auto handle_wheel( float /*delta*/ ) -> bool
+{
+    if( !g_open ) {
+        return false;
+    }
+    return context_menu_active();
 }
 
 void draw()
@@ -759,10 +1121,16 @@ void draw()
         return;
     }
 
+    g_row_rects.clear();
+    const bool sdl_menu_key_this_frame = g_context_menu_sdl_key_seen;
+    g_context_menu_sdl_key_seen = false;
+    const bool menu_active = context_menu_active();
+
     avatar &you = get_avatar();
     slash_snapshot snaps[2];
     for( int i = 0; i < 2; ++i ) {
         snaps[i] = build_slash_snapshot( you, g_panes[i].source );
+        g_pane_available[i] = snaps[i].available;
         prune_checks( g_panes[i], snaps[i] );
     }
 
@@ -781,6 +1149,7 @@ void draw()
     // The 24px upward nudge puts the full-width fallback bar under the old
     // click point without pushing the footer below the window.
     if( !ImGui::Begin( "高级整理（双栏）", &g_open ) ) {
+        clear_context_menu();
         ImGui::End();
         return;
     }
@@ -788,7 +1157,8 @@ void draw()
     // Full-width top bar: the old 110px header button was easy to miss by a
     // few pixels (round 11), which made the fallback look dead even though the
     // deferred-action chain was wired.
-    if( ImGui::Button( "旧版界面…（打开原生高级整理）", ImVec2( -1.0f, 34.0f ) ) ) {
+    if( ImGui::Button( "旧版界面…（打开原生高级整理）", ImVec2( -1.0f, 34.0f ) ) &&
+        !menu_active ) {
         request_legacy_fallback();
     }
     ImGui::TextColored( ImVec4( 0.55f, 0.82f, 1.0f, 1.0f ), "高级整理" );
@@ -834,25 +1204,25 @@ void draw()
     const bool right_any = snaps[1].available && !snaps[1].rows.empty();
 
     ImGui::BeginDisabled( !left_has );
-    if( ImGui::Button( "勾选：左 → 右", ImVec2( 130.0f, 0.0f ) ) ) {
+    if( ImGui::Button( "勾选：左 → 右", ImVec2( 130.0f, 0.0f ) ) && !menu_active ) {
         execute_move( 0, false );
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled( !right_has );
-    if( ImGui::Button( "勾选：右 → 左", ImVec2( 130.0f, 0.0f ) ) ) {
+    if( ImGui::Button( "勾选：右 → 左", ImVec2( 130.0f, 0.0f ) ) && !menu_active ) {
         execute_move( 1, false );
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled( !left_any );
-    if( ImGui::Button( "全部：左 → 右", ImVec2( 120.0f, 0.0f ) ) ) {
+    if( ImGui::Button( "全部：左 → 右", ImVec2( 120.0f, 0.0f ) ) && !menu_active ) {
         execute_move( 0, true );
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled( !right_any );
-    if( ImGui::Button( "全部：右 → 左", ImVec2( 120.0f, 0.0f ) ) ) {
+    if( ImGui::Button( "全部：右 → 左", ImVec2( 120.0f, 0.0f ) ) && !menu_active ) {
         execute_move( 1, true );
     }
     ImGui::EndDisabled();
@@ -863,6 +1233,155 @@ void draw()
         ImGui::TextUnformatted( line.text.c_str() );
     }
     ImGui::PopStyleColor();
+
+    // Row right-click menu, drawn after the panes so its geometry is not
+    // clipped by a list child. Every action comes from the shared row-action
+    // catalog; "取消" is the trailing entry. Menu interaction never moves or
+    // checks the row behind it.
+    {
+        g_context_menu_state = {};
+        g_context_menu_state.pointer = {
+            .x0 = g_context_menu_pos.x, .y0 = g_context_menu_pos.y,
+            .x1 = g_context_menu_pos.x, .y1 = g_context_menu_pos.y,
+        };
+        const auto *row_menu_id = "##slash_row_context";
+        const bool opened_now = g_context_menu_requested;
+        if( opened_now ) {
+            g_context_menu_requested = false;
+            ImGui::OpenPopup( row_menu_id );
+        }
+        if( opened_now || g_context_menu_open || g_context_menu_close_requested ) {
+            const std::vector<ui2::slash::row_action_item> menu_items =
+                context_menu_row_actions( g_context_menu_query );
+            if( opened_now ) {
+                g_context_menu_cursor = context_menu_first_enabled( menu_items );
+            }
+            if( !sdl_menu_key_this_frame && g_context_menu_open ) {
+                // Tests and platforms that deliver keys to ImGui directly still
+                // navigate the menu; real SDL input already ran handle_key().
+                if( ImGui::IsKeyPressed( ImGuiKey_Escape, false ) ) {
+                    g_context_menu_close_requested = true;
+                } else if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, false ) ) {
+                    context_menu_move_cursor( menu_items, -1 );
+                } else if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, false ) ) {
+                    context_menu_move_cursor( menu_items, 1 );
+                } else if( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                           ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ) {
+                    g_swallow_enter_text = true;
+                    context_menu_activate_cursor( g_context_menu_query, menu_items );
+                }
+            }
+            const auto *cancel_label = "取消";
+            const ImGuiStyle &menu_style = ImGui::GetStyle();
+            auto text_width = ImGui::CalcTextSize( cancel_label ).x;
+            for( const ui2::slash::row_action_item &item : menu_items ) {
+                text_width = std::max( text_width,
+                                       ImGui::CalcTextSize( item.label.c_str() ).x );
+            }
+            const ImVec2 estimate(
+                std::max( text_width + menu_style.FramePadding.x * 2.0f +
+                          menu_style.WindowPadding.x * 2.0f + 64.0f,
+                          g_context_menu_last_size.x ),
+                std::max( ( static_cast<float>( menu_items.size() ) + 1.0f ) *
+                          ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
+                          menu_style.WindowPadding.y * 2.0f + 32.0f,
+                          g_context_menu_last_size.y ) );
+            const ImVec2 menu_display = ImGui::GetIO().DisplaySize;
+            ImVec2 menu_pos( g_context_menu_pos.x, g_context_menu_pos.y );
+            if( menu_pos.x + estimate.x > menu_display.x ) {
+                menu_pos.x = g_context_menu_pos.x - estimate.x;
+            }
+            if( menu_pos.y + estimate.y > menu_display.y ) {
+                menu_pos.y = g_context_menu_pos.y - estimate.y;
+            }
+            menu_pos.x = std::clamp( menu_pos.x, 0.0f,
+                                     std::max( 0.0f, menu_display.x - estimate.x ) );
+            menu_pos.y = std::clamp( menu_pos.y, 0.0f,
+                                     std::max( 0.0f, menu_display.y - estimate.y ) );
+            ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
+            if( ImGui::BeginPopup( row_menu_id ) ) {
+                g_context_menu_state.valid = true;
+                const ImVec2 win_pos = ImGui::GetWindowPos();
+                const ImVec2 win_size = ImGui::GetWindowSize();
+                g_context_menu_last_size = win_size;
+                g_context_menu_state.window = {
+                    .x0 = win_pos.x, .y0 = win_pos.y,
+                    .x1 = win_pos.x + win_size.x, .y1 = win_pos.y + win_size.y,
+                };
+                if( g_context_menu_cursor < 0 ||
+                    g_context_menu_cursor > static_cast<int>( menu_items.size() ) ) {
+                    g_context_menu_cursor = context_menu_first_enabled( menu_items );
+                }
+                auto close_requested = g_context_menu_close_requested;
+                for( std::size_t index = 0; index < menu_items.size(); ++index ) {
+                    const ui2::slash::row_action_item &item = menu_items[index];
+                    ImGui::BeginDisabled( !item.enabled );
+                    const bool chosen = ImGui::MenuItem( item.label.c_str() );
+                    if( !item.enabled && !item.reason.empty() &&
+                        ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                        ImGui::SetTooltip( "%s", item.reason.c_str() );
+                    }
+                    ImGui::EndDisabled();
+                    const ImVec2 item_min = ImGui::GetItemRectMin();
+                    const ImVec2 item_max = ImGui::GetItemRectMax();
+                    g_context_menu_state.items.push_back( {
+                        .id = item.id,
+                        .action_id = item.action_id,
+                        .label = item.label,
+                        .enabled = item.enabled,
+                        .reason = item.reason,
+                        .rect = { .x0 = item_min.x, .y0 = item_min.y,
+                                  .x1 = item_max.x, .y1 = item_max.y },
+                    } );
+                    if( g_context_menu_cursor == static_cast<int>( index ) ) {
+                        ImGui::GetWindowDrawList()->AddRect(
+                            item_min, item_max,
+                            ImGui::GetColorU32( ImVec4( 0.35f, 0.68f, 0.95f, 1.0f ) ),
+                            0.0f, 0, 1.5f );
+                    }
+                    if( chosen && !close_requested && item.enabled ) {
+                        activate_row_action( g_context_menu_query, item.id );
+                        g_context_menu_close_requested = true;
+                        close_requested = true;
+                    }
+                }
+                ImGui::Separator();
+                const bool cancel_chosen = ImGui::MenuItem( cancel_label );
+                const ImVec2 cancel_min = ImGui::GetItemRectMin();
+                const ImVec2 cancel_max = ImGui::GetItemRectMax();
+                g_context_menu_state.cancel_visible = true;
+                g_context_menu_state.cancel_rect = {
+                    .x0 = cancel_min.x, .y0 = cancel_min.y,
+                    .x1 = cancel_max.x, .y1 = cancel_max.y,
+                };
+                if( g_context_menu_cursor == static_cast<int>( menu_items.size() ) ) {
+                    ImGui::GetWindowDrawList()->AddRect(
+                        cancel_min, cancel_max,
+                        ImGui::GetColorU32( ImVec4( 0.35f, 0.68f, 0.95f, 1.0f ) ),
+                        0.0f, 0, 1.5f );
+                }
+                if( cancel_chosen || close_requested ) {
+                    g_context_menu_close_requested = true;
+                }
+                if( g_context_menu_close_requested ) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            g_context_menu_open = ImGui::IsPopupOpen( row_menu_id );
+            if( !g_context_menu_open ) {
+                g_context_menu_cursor = -1;
+                g_context_menu_last_size = ImVec2( 0.0f, 0.0f );
+            }
+            g_context_menu_close_requested = false;
+        } else {
+            g_context_menu_open = false;
+            g_context_menu_cursor = -1;
+            g_context_menu_close_requested = false;
+        }
+        g_context_menu_state.open = g_context_menu_open;
+        g_context_menu_state.cursor = g_context_menu_cursor;
+    }
 
     ImGui::End();
 }
