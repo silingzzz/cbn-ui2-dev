@@ -70,6 +70,39 @@ std::string g_keybar_shown;
 std::vector<row_action_item> g_inline_row_actions;
 row_action_query g_inline_row_action_query;
 
+// Row right-click context menu. One popup id serves every row: a right click
+// selects the row, remembers the pointer and opens the menu after the row
+// child, so its geometry is not clipped by the list. The items come from the
+// same row_action_items() catalog the inline bar draws.
+bool g_context_menu_requested = false;
+bool g_context_menu_close_requested = false;
+bool g_context_menu_open = false;
+// A real SDL key was already dispatched by handle_key() since the last frame,
+// so draw() must not replay the same press through ImGui::IsKeyPressed().
+bool g_context_menu_sdl_key_seen = false;
+ImVec2 g_context_menu_pos( 0.0f, 0.0f );
+int g_context_menu_cursor = -1;
+pickup_context_menu_state g_context_menu_state;
+std::vector<pickup_row_rect> g_row_rects;
+
+auto context_menu_active() -> bool
+{
+    return g_context_menu_open || g_context_menu_requested ||
+           g_context_menu_close_requested;
+}
+
+void clear_context_menu()
+{
+    g_context_menu_requested = false;
+    g_context_menu_close_requested = false;
+    g_context_menu_open = false;
+    g_context_menu_sdl_key_seen = false;
+    g_context_menu_pos = ImVec2( 0.0f, 0.0f );
+    g_context_menu_cursor = -1;
+    g_context_menu_state = {};
+    g_row_rects.clear();
+}
+
 enum class request_kind : int {
     none = 0,
     confirm,
@@ -369,6 +402,7 @@ auto open( open_options options ) -> bool
     g_state.emplace( std::move( options ) );
     g_open = true;
     g_swallow_enter_text = false;
+    clear_context_menu();
     // Filter the hotkey pool before the first frame too; otherwise a key that
     // arrives between open() and the first draw could see action-bound letters.
     input_context ctxt = make_context();
@@ -394,6 +428,7 @@ void set_open( bool open )
         g_keybar_shown.clear();
         g_inline_row_actions.clear();
         g_inline_row_action_query = {};
+        clear_context_menu();
     }
 }
 
@@ -441,6 +476,7 @@ void reset_session()
     g_keybar_shown.clear();
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
+    clear_context_menu();
 }
 
 auto selected_true_index( const panel_state &state ) -> int
@@ -747,6 +783,89 @@ auto inline_row_action_query_for_test() -> row_action_query
     return g_inline_row_action_query;
 }
 
+auto row_rects_for_test() -> const std::vector<pickup_row_rect> &
+{
+    return g_row_rects;
+}
+
+auto context_menu_state_for_test() -> const pickup_context_menu_state &
+{
+    return g_context_menu_state;
+}
+
+auto context_menu_open() -> bool
+{
+    return context_menu_active();
+}
+
+namespace
+{
+
+auto context_menu_entry_enabled( const std::vector<row_action_item> &items, int index ) -> bool
+{
+    if( index < 0 || index > static_cast<int>( items.size() ) ) {
+        return false;
+    }
+    // The final entry is the always-available cancel item.
+    if( index == static_cast<int>( items.size() ) ) {
+        return true;
+    }
+    return items[static_cast<std::size_t>( index )].enabled;
+}
+
+auto context_menu_first_enabled( const std::vector<row_action_item> &items ) -> int
+{
+    for( int index = 0; index < static_cast<int>( items.size() ); ++index ) {
+        if( items[static_cast<std::size_t>( index )].enabled ) {
+            return index;
+        }
+    }
+    return static_cast<int>( items.size() );
+}
+
+void context_menu_move_cursor( const std::vector<row_action_item> &items, int delta )
+{
+    const int total = static_cast<int>( items.size() ) + 1;
+    if( total <= 0 || delta == 0 ) {
+        return;
+    }
+    int start = g_context_menu_cursor;
+    if( start < 0 || start >= total ) {
+        start = delta > 0 ? -1 : total;
+    }
+    for( int step = 1; step <= total; ++step ) {
+        int index = ( start + delta * step ) % total;
+        if( index < 0 ) {
+            index += total;
+        }
+        if( context_menu_entry_enabled( items, index ) ) {
+            g_context_menu_cursor = index;
+            return;
+        }
+    }
+}
+
+void context_menu_activate_cursor( const std::vector<row_action_item> &items )
+{
+    if( !g_state ) {
+        return;
+    }
+    const int cursor = g_context_menu_cursor;
+    if( !context_menu_entry_enabled( items, cursor ) ) {
+        return;
+    }
+    if( cursor == static_cast<int>( items.size() ) ) {
+        g_context_menu_close_requested = true;
+        return;
+    }
+    const row_action_query query = row_action_query_of( *g_state );
+    handle_effect( activate_row_action( query, *g_state,
+                                        items[static_cast<std::size_t>( cursor )].id ) );
+    g_context_menu_close_requested = true;
+}
+
+} // namespace
+
 auto key_catalog() -> std::vector<key_entry>
 {
     // Row letters, pages and the row actions resolve through the player's own
@@ -1037,6 +1156,34 @@ auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool
     if( !g_open || !g_state ) {
         return false;
     }
+    if( context_menu_active() ) {
+        // The row menu owns the keyboard while it is up: letters and panel
+        // actions never reach the list behind it. Only menu navigation,
+        // confirm and a layered Escape are dispatched here.
+        g_context_menu_sdl_key_seen = true;
+        const std::vector<row_action_item> menu_items =
+            context_menu_row_actions( row_action_query_of( *g_state ) );
+        switch( sdl_key ) {
+            case SDLK_ESCAPE:
+                g_context_menu_close_requested = true;
+                break;
+            case SDLK_UP:
+                context_menu_move_cursor( menu_items, -1 );
+                break;
+            case SDLK_DOWN:
+                context_menu_move_cursor( menu_items, 1 );
+                break;
+            case SDLK_RETURN:
+            case SDLK_RETURN2:
+            case SDLK_KP_ENTER:
+                g_swallow_enter_text = true;
+                context_menu_activate_cursor( menu_items );
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
     if( sdl_key == SDLK_F1 ) {
         // F1 is panel-local, like the backpack's table, and not the "?"
         // HELP_KEYBINDINGS binding. It is the same toggle the bar advertises,
@@ -1067,6 +1214,10 @@ auto handle_text( const char *text ) -> bool
     if( !g_open || !g_state ) {
         return false;
     }
+    if( context_menu_active() ) {
+        g_swallow_enter_text = false;
+        return true;
+    }
     const auto typed = std::string( text != nullptr ? text : "" );
     if( g_swallow_enter_text ) {
         g_swallow_enter_text = false;
@@ -1092,6 +1243,9 @@ auto handle_wheel( float delta ) -> bool
     if( !g_open || !g_state ) {
         return false;
     }
+    if( context_menu_active() ) {
+        return true;
+    }
     if( delta > 0.0f ) {
         g_state->scroll = std::max( 0, g_state->scroll - 1 );
     } else if( delta < 0.0f ) {
@@ -1106,6 +1260,9 @@ void draw()
         return;
     }
     panel_state &state = *g_state;
+    g_row_rects.clear();
+    const bool sdl_menu_key_this_frame = g_context_menu_sdl_key_seen;
+    g_context_menu_sdl_key_seen = false;
     if( state.matches.empty() ) {
         g_keybar_shown.clear();
         return;
@@ -1209,10 +1366,36 @@ void draw()
 
             const auto event = ui2::list::draw_row(
                                    cur_it, 640.0f, is_selected, cells, colors );
-            if( event.clicked ) {
-                handle_effect( apply_mouse_row( state, cur_it, true ) );
-            } else if( event.hovered ) {
-                handle_effect( apply_mouse_row( state, cur_it, false ) );
+            const ImVec2 row_min = ImGui::GetItemRectMin();
+            const ImVec2 row_max = ImGui::GetItemRectMax();
+            const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
+            const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
+            g_row_rects.push_back( {
+                .display_row = cur_it,
+                .true_row = true_it,
+                .rect = { .x0 = std::max( row_min.x, clip_min.x ),
+                          .y0 = std::max( row_min.y, clip_min.y ),
+                          .x1 = std::min( row_max.x, clip_max.x ),
+                          .y1 = std::min( row_max.y, clip_max.y ) },
+            } );
+            const bool row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
+            // While the menu is up the list behind it stays frozen: a click
+            // outside closes the menu without toggling or selecting a row.
+            if( !context_menu_active() ) {
+                if( event.clicked ) {
+                    handle_effect( apply_mouse_row( state, cur_it, true ) );
+                } else if( event.hovered ) {
+                    handle_effect( apply_mouse_row( state, cur_it, false ) );
+                }
+                if( row_right_clicked ) {
+                    // Right click selects the row without toggling its check,
+                    // then opens the shared-catalog menu at the pointer.
+                    handle_effect( apply_mouse_row( state, cur_it, false ) );
+                    g_context_menu_pos = ImGui::GetIO().MousePos;
+                    g_context_menu_requested = true;
+                    g_context_menu_close_requested = false;
+                    g_context_menu_cursor = -1;
+                }
             }
             if( !g_state ) {
                 ImGui::EndChild();
@@ -1311,6 +1494,152 @@ void draw()
     // panel-wide NoNav flag above ends here: Tab reaches the footer row and
     // Enter/Space activates it.
     ImGui::PopItemFlag();
+
+    // Row right-click menu. One popup id serves every row: a right click
+    // selects the row and opens the menu here, after the list child, so its
+    // geometry is not clipped. Every action entry comes from the same shared
+    // row-action list the inline bar reads; "取消" is the trailing entry.
+    {
+        g_context_menu_state = {};
+        g_context_menu_state.pointer = {
+            .x0 = g_context_menu_pos.x, .y0 = g_context_menu_pos.y,
+            .x1 = g_context_menu_pos.x, .y1 = g_context_menu_pos.y,
+        };
+        const char *row_menu_id = "##pickup_row_context";
+        const bool opened_now = g_context_menu_requested;
+        if( opened_now ) {
+            g_context_menu_requested = false;
+            ImGui::OpenPopup( row_menu_id );
+            g_context_menu_cursor = context_menu_first_enabled( action_items );
+        }
+        if( opened_now || g_context_menu_open || g_context_menu_close_requested ) {
+            const std::vector<row_action_item> menu_items =
+                context_menu_row_actions( action_query );
+            if( !sdl_menu_key_this_frame && g_context_menu_open ) {
+                // Tests and platforms that deliver keys to ImGui directly still
+                // navigate the menu. Real SDL input already ran handle_key()
+                // this frame, so it is never applied twice.
+                if( ImGui::IsKeyPressed( ImGuiKey_Escape, false ) ) {
+                    g_context_menu_close_requested = true;
+                } else if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, false ) ) {
+                    context_menu_move_cursor( menu_items, -1 );
+                } else if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, false ) ) {
+                    context_menu_move_cursor( menu_items, 1 );
+                } else if( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                           ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ) {
+                    context_menu_activate_cursor( menu_items );
+                }
+            }
+            const char *cancel_label = _( "取消" );
+            const ImGuiStyle &menu_style = ImGui::GetStyle();
+            float text_width = ImGui::CalcTextSize( cancel_label ).x;
+            for( const row_action_item &item : menu_items ) {
+                text_width = std::max( text_width,
+                                       ImGui::CalcTextSize( item.label.c_str() ).x );
+            }
+            // Conservative estimate used only for clamping: the popup still
+            // auto-sizes itself, and the extra padding keeps the whole window
+            // inside the display on both bottom and right edges.
+            const ImVec2 estimate(
+                text_width + menu_style.FramePadding.x * 2.0f +
+                menu_style.WindowPadding.x * 2.0f + 64.0f,
+                ( static_cast<float>( menu_items.size() ) + 1.0f ) *
+                ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
+                menu_style.WindowPadding.y * 2.0f + 32.0f );
+            const ImVec2 menu_display = ImGui::GetIO().DisplaySize;
+            ImVec2 menu_pos( g_context_menu_pos.x, g_context_menu_pos.y );
+            if( menu_pos.x + estimate.x > menu_display.x ) {
+                menu_pos.x = g_context_menu_pos.x - estimate.x;
+            }
+            if( menu_pos.y + estimate.y > menu_display.y ) {
+                menu_pos.y = g_context_menu_pos.y - estimate.y;
+            }
+            menu_pos.x = std::clamp( menu_pos.x, 0.0f,
+                                     std::max( 0.0f, menu_display.x - estimate.x ) );
+            menu_pos.y = std::clamp( menu_pos.y, 0.0f,
+                                     std::max( 0.0f, menu_display.y - estimate.y ) );
+            ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
+            if( ImGui::BeginPopup( row_menu_id ) ) {
+                g_context_menu_state.valid = true;
+                const ImVec2 win_pos = ImGui::GetWindowPos();
+                const ImVec2 win_size = ImGui::GetWindowSize();
+                g_context_menu_state.window = {
+                    .x0 = win_pos.x, .y0 = win_pos.y,
+                    .x1 = win_pos.x + win_size.x, .y1 = win_pos.y + win_size.y,
+                };
+                if( g_context_menu_cursor < 0 ||
+                    g_context_menu_cursor > static_cast<int>( menu_items.size() ) ) {
+                    g_context_menu_cursor = context_menu_first_enabled( menu_items );
+                }
+                bool close_requested = g_context_menu_close_requested;
+                for( std::size_t index = 0; index < menu_items.size(); ++index ) {
+                    const row_action_item &item = menu_items[index];
+                    ImGui::BeginDisabled( !item.enabled );
+                    const bool chosen = ImGui::MenuItem( item.label.c_str() );
+                    if( !item.enabled && !item.reason.empty() &&
+                        ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                        ImGui::SetTooltip( "%s", item.reason.c_str() );
+                    }
+                    ImGui::EndDisabled();
+                    const ImVec2 item_min = ImGui::GetItemRectMin();
+                    const ImVec2 item_max = ImGui::GetItemRectMax();
+                    g_context_menu_state.items.push_back( {
+                        .id = item.id,
+                        .action_id = item.action_id,
+                        .label = item.label,
+                        .enabled = item.enabled,
+                        .reason = item.reason,
+                        .rect = { .x0 = item_min.x, .y0 = item_min.y,
+                                  .x1 = item_max.x, .y1 = item_max.y },
+                    } );
+                    if( g_context_menu_cursor == static_cast<int>( index ) ) {
+                        ImGui::GetWindowDrawList()->AddRect(
+                            item_min, item_max, ImGui::GetColorU32( style::accent ),
+                            0.0f, 0, 1.5f );
+                    }
+                    if( chosen && !close_requested && item.enabled ) {
+                        handle_effect( activate_row_action(
+                                           row_action_query_of( state ), state, item.id ) );
+                        g_context_menu_close_requested = true;
+                        close_requested = true;
+                    }
+                }
+                ImGui::Separator();
+                const bool cancel_chosen = ImGui::MenuItem( cancel_label );
+                const ImVec2 cancel_min = ImGui::GetItemRectMin();
+                const ImVec2 cancel_max = ImGui::GetItemRectMax();
+                g_context_menu_state.cancel_visible = true;
+                g_context_menu_state.cancel_rect = {
+                    .x0 = cancel_min.x, .y0 = cancel_min.y,
+                    .x1 = cancel_max.x, .y1 = cancel_max.y,
+                };
+                if( g_context_menu_cursor == static_cast<int>( menu_items.size() ) ) {
+                    ImGui::GetWindowDrawList()->AddRect(
+                        cancel_min, cancel_max, ImGui::GetColorU32( style::accent ),
+                        0.0f, 0, 1.5f );
+                }
+                if( cancel_chosen || close_requested ) {
+                    g_context_menu_close_requested = true;
+                }
+                if( g_context_menu_close_requested ) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            g_context_menu_open = ImGui::IsPopupOpen( row_menu_id );
+            if( !g_context_menu_open ) {
+                g_context_menu_cursor = -1;
+            }
+            g_context_menu_close_requested = false;
+        } else {
+            g_context_menu_open = false;
+            g_context_menu_cursor = -1;
+            g_context_menu_close_requested = false;
+        }
+        g_context_menu_state.open = g_context_menu_open;
+        g_context_menu_state.cursor = g_context_menu_cursor;
+    }
+
     const std::string help_title = std::string( _( "键位表" ) ) + "##pickup";
     if( g_help_requested ) {
         ImGui::OpenPopup( help_title.c_str() );

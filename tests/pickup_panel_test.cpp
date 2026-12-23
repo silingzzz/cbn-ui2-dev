@@ -1103,3 +1103,533 @@ TEST_CASE( "pickup filtered row action query accepts source index past matches s
              pp::effect::changed );
     CHECK( picked_row_count( state ) == 0 );
 }
+
+TEST_CASE( "pickup row context menu shares inline action catalog and activates entries",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    pickup_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    imgui_overlay_scope cleanup;
+    clear_all_state();
+    pp::reset_session();
+
+    pickup_panel_draw_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    stack.insert_with_return( item::spawn( "rag" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+
+    ImGuiIO &io = ImGui::GetIO();
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::pickup_panel::draw();
+        ImGui::EndFrame();
+    };
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    const auto row_rect = [&]( int display_row ) -> pp::context_menu_rect {
+        const std::vector<pp::pickup_row_rect> &rects = pp::row_rects_for_test();
+        const auto found = std::ranges::find( rects, display_row,
+                                              &pp::pickup_row_rect::display_row );
+        REQUIRE( found != rects.end() );
+        return found->rect;
+    };
+    frame();
+    frame();
+
+    const pp::context_menu_rect row_one = row_rect( 1 );
+    const float click_x = ( row_one.x0 + row_one.x1 ) * 0.5f;
+    const float click_y = ( row_one.y0 + row_one.y1 ) * 0.5f;
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+
+    REQUIRE( pp::active_state() != nullptr );
+    CHECK( pp::active_state()->viewport.selected == 1 );
+    CHECK_FALSE( pp::active_state()->model.row( 1 ).pick );
+    pp::pickup_context_menu_state menu = pp::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    CHECK( pp::context_menu_open() );
+    CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+    CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+
+    const std::vector<pp::row_action_item> inline_items =
+        pp::inline_row_actions_for_test();
+    REQUIRE( inline_items.size() == 4 );
+    REQUIRE( menu.items.size() == inline_items.size() );
+    for( std::size_t i = 0; i < inline_items.size(); ++i ) {
+        INFO( "row action index " << i );
+        CHECK( menu.items[i].id == inline_items[i].id );
+        CHECK( menu.items[i].action_id == inline_items[i].action_id );
+        CHECK( menu.items[i].label == inline_items[i].label );
+        CHECK( menu.items[i].enabled == inline_items[i].enabled );
+        CHECK( menu.items[i].reason == inline_items[i].reason );
+        CHECK( menu.items[i].rect.x1 > menu.items[i].rect.x0 );
+        CHECK( menu.items[i].rect.y1 > menu.items[i].rect.y0 );
+    }
+    CHECK( menu.items[0].id == pp::row_action_id::mark );
+    CHECK( menu.items[0].enabled );
+    CHECK( menu.items[1].id == pp::row_action_id::unmark );
+    CHECK_FALSE( menu.items[1].enabled );
+    CHECK_FALSE( menu.items[1].reason.empty() );
+    CHECK( menu.items[2].id == pp::row_action_id::wear );
+    CHECK( menu.items[2].enabled );
+    CHECK( menu.items[3].id == pp::row_action_id::wield );
+    CHECK( menu.items[3].enabled );
+    CHECK( menu.cancel_visible );
+    CHECK( menu.cancel_rect.x1 > menu.cancel_rect.x0 );
+    CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+    CHECK( menu.cursor == 0 );
+
+    // Enter confirms the focused menu entry through the shared row action
+    // dispatch: the row is marked and the menu closes, while the panel stays.
+    REQUIRE( pp::handle_key( SDLK_RETURN, false, false ) );
+    frame();
+    CHECK( pp::active_state()->model.row( 1 ).pick );
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK( pp::is_open() );
+    CHECK_FALSE( pp::has_deferred_action() );
+
+    // Re-open on the now picked row: availability swaps and every record stays
+    // identical to the inline list for the same selection.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    frame();
+    pp::pickup_context_menu_state picked_menu = pp::context_menu_state_for_test();
+    REQUIRE( picked_menu.open );
+    const std::vector<pp::row_action_item> picked_inline =
+        pp::inline_row_actions_for_test();
+    REQUIRE( picked_inline.size() == picked_menu.items.size() );
+    for( std::size_t i = 0; i < picked_inline.size(); ++i ) {
+        INFO( "picked row action index " << i );
+        CHECK( picked_menu.items[i].id == picked_inline[i].id );
+        CHECK( picked_menu.items[i].action_id == picked_inline[i].action_id );
+        CHECK( picked_menu.items[i].label == picked_inline[i].label );
+        CHECK( picked_menu.items[i].enabled == picked_inline[i].enabled );
+        CHECK( picked_menu.items[i].reason == picked_inline[i].reason );
+    }
+    CHECK_FALSE( picked_menu.items[0].enabled );
+    CHECK_FALSE( picked_menu.items[0].reason.empty() );
+    CHECK( picked_menu.items[1].enabled );
+    CHECK( picked_menu.cursor == 1 );
+
+    // A disabled entry ignores a mouse click and keeps the menu open.
+    const pp::context_menu_item_state disabled_mark = picked_menu.items[0];
+    click_button( ImGuiMouseButton_Left,
+                  ( disabled_mark.rect.x0 + disabled_mark.rect.x1 ) * 0.5f,
+                  ( disabled_mark.rect.y0 + disabled_mark.rect.y1 ) * 0.5f );
+    frame();
+    CHECK( pp::active_state()->model.row( 1 ).pick );
+    CHECK( pp::context_menu_state_for_test().open );
+    CHECK( pp::context_menu_open() );
+
+    // An enabled entry activates on click: Unmark clears the row and closes.
+    const pp::context_menu_item_state enabled_unmark =
+        pp::context_menu_state_for_test().items[1];
+    REQUIRE( enabled_unmark.enabled );
+    click_button( ImGuiMouseButton_Left,
+                  ( enabled_unmark.rect.x0 + enabled_unmark.rect.x1 ) * 0.5f,
+                  ( enabled_unmark.rect.y0 + enabled_unmark.rect.y1 ) * 0.5f );
+    frame();
+    CHECK_FALSE( pp::active_state()->model.row( 1 ).pick );
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK( pp::is_open() );
+    CHECK_FALSE( pp::has_deferred_action() );
+
+    // Direct wear/wield rows queue the panel's existing deferred request
+    // instead of running inside the ImGui frame.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    frame();
+    REQUIRE( pp::context_menu_state_for_test().open );
+    const pp::context_menu_item_state wear_item =
+        pp::context_menu_state_for_test().items[2];
+    REQUIRE( wear_item.id == pp::row_action_id::wear );
+    REQUIRE( wear_item.enabled );
+    click_button( ImGuiMouseButton_Left,
+                  ( wear_item.rect.x0 + wear_item.rect.x1 ) * 0.5f,
+                  ( wear_item.rect.y0 + wear_item.rect.y1 ) * 0.5f );
+    frame();
+    CHECK( pp::has_deferred_action() );
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK( pp::is_open() );
+    pp::reset_session();
+}
+
+TEST_CASE( "pickup context menu blocks panel keys and layers Escape",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    pickup_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    imgui_overlay_scope cleanup;
+    clear_all_state();
+    pp::reset_session();
+
+    pickup_panel_draw_stack stack;
+    for( int i = 0; i < 25; ++i ) {
+        stack.insert_with_return( item::spawn( "jeans" ) );
+    }
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+
+    ImGuiIO &io = ImGui::GetIO();
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::pickup_panel::draw();
+        ImGui::EndFrame();
+    };
+    const auto click_right = [&]( float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+    };
+    const auto row_rect = [&]( int display_row ) -> pp::context_menu_rect {
+        const std::vector<pp::pickup_row_rect> &rects = pp::row_rects_for_test();
+        const auto found = std::ranges::find( rects, display_row,
+                                              &pp::pickup_row_rect::display_row );
+        REQUIRE( found != rects.end() );
+        return found->rect;
+    };
+    frame();
+    frame();
+
+    const std::string first_letter = pp::active_state()->model.hotkeys().label( 0 );
+    REQUIRE_FALSE( first_letter.empty() );
+    REQUIRE( pp::handle_text( first_letter.c_str() ) );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( pp::handle_key( SDLK_PAGEDOWN, false, false ) );
+    frame();
+    frame();
+    const int picked_before = picked_row_count( *pp::active_state() );
+    REQUIRE( picked_before == 1 );
+    REQUIRE( pp::active_state()->scroll > 0 );
+    REQUIRE( pp::active_state()->viewport.selected == 2 );
+
+    const pp::context_menu_rect target_row = row_rect( 4 );
+    click_right( ( target_row.x0 + target_row.x1 ) * 0.5f,
+                 ( target_row.y0 + target_row.y1 ) * 0.5f );
+    REQUIRE( pp::context_menu_state_for_test().open );
+    REQUIRE( pp::active_state()->viewport.selected == 4 );
+    const int start_before = pp::active_state()->viewport.start;
+    const int scroll_before = pp::active_state()->scroll;
+    const int picked_after_open = picked_row_count( *pp::active_state() );
+    REQUIRE( picked_after_open == picked_before );
+
+    // Every typed letter, digit, punctuation and row hotkey is swallowed while
+    // the menu owns the keyboard, even keys that would otherwise queue work.
+    const std::string blocked_texts[] = {
+        "W", "w", "E", "e", "T", "t", "C", "c", "D", "d", "2", "`", "/", ",",
+        "?", first_letter,
+    };
+    for( const std::string &typed : blocked_texts ) {
+        INFO( "blocked text " << typed );
+        CHECK( pp::handle_text( typed.c_str() ) );
+        CHECK( pp::context_menu_state_for_test().open );
+        CHECK( pp::active_state()->viewport.selected == 4 );
+        CHECK( pp::active_state()->viewport.start == start_before );
+        CHECK( pp::active_state()->scroll == scroll_before );
+        CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+        CHECK_FALSE( pp::active_state()->model.has_quantity_input() );
+        CHECK_FALSE( pp::has_deferred_action() );
+    }
+    const int blocked_named_keys[] = {
+        SDLK_RIGHT, SDLK_LEFT, SDLK_TAB, SDLK_PAGEUP, SDLK_PAGEDOWN, SDLK_F1,
+    };
+    for( const int key : blocked_named_keys ) {
+        INFO( "blocked key " << key );
+        CHECK( pp::handle_key( key, false, false ) );
+        CHECK( pp::context_menu_state_for_test().open );
+        CHECK( pp::active_state()->viewport.selected == 4 );
+        CHECK( pp::active_state()->viewport.start == start_before );
+        CHECK( pp::active_state()->scroll == scroll_before );
+        CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+        CHECK_FALSE( pp::keys_help_open() );
+        CHECK_FALSE( pp::has_deferred_action() );
+    }
+    CHECK( pp::handle_wheel( -1.0f ) );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    frame();
+
+    // Up/Down navigate the enabled entries in order (skipping the disabled
+    // Unmark row) and wrap through the trailing Cancel entry.
+    REQUIRE( pp::context_menu_state_for_test().cursor == 0 );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( pp::context_menu_state_for_test().cursor == 2 );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( pp::context_menu_state_for_test().cursor == 3 );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( pp::context_menu_state_for_test().cursor == 4 );
+    REQUIRE( pp::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( pp::context_menu_state_for_test().cursor == 0 );
+    REQUIRE( pp::handle_key( SDLK_UP, false, false ) );
+    frame();
+    CHECK( pp::context_menu_state_for_test().cursor == 4 );
+
+    // Escape closes only the menu: selection, page, scroll, checks and panel
+    // stay exactly where they were.
+    REQUIRE( pp::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK_FALSE( pp::context_menu_open() );
+    CHECK( pp::is_open() );
+    REQUIRE( pp::active_state() != nullptr );
+    CHECK( pp::active_state()->viewport.selected == 4 );
+    CHECK( pp::active_state()->viewport.start == start_before );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+    CHECK_FALSE( pp::has_deferred_action() );
+
+    // ImGui-delivered Escape behaves the same way.
+    click_right( ( target_row.x0 + target_row.x1 ) * 0.5f,
+                 ( target_row.y0 + target_row.y1 ) * 0.5f );
+    REQUIRE( pp::context_menu_state_for_test().open );
+    io.AddKeyEvent( ImGuiKey_Escape, true );
+    frame();
+    io.AddKeyEvent( ImGuiKey_Escape, false );
+    frame();
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK( pp::is_open() );
+    CHECK( pp::active_state()->viewport.selected == 4 );
+    CHECK( pp::active_state()->scroll == scroll_before );
+
+    // A click outside the menu closes it without selecting or toggling the row
+    // under the pointer, and leaves the panel open.
+    click_right( ( target_row.x0 + target_row.x1 ) * 0.5f,
+                 ( target_row.y0 + target_row.y1 ) * 0.5f );
+    REQUIRE( pp::context_menu_state_for_test().open );
+    io.AddMousePosEvent( 4.0f, 4.0f );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    frame();
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK( pp::is_open() );
+    CHECK( pp::active_state()->viewport.selected == 4 );
+    CHECK( pp::active_state()->viewport.start == start_before );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+
+    // Choosing Cancel also closes the menu without touching protected state.
+    click_right( ( target_row.x0 + target_row.x1 ) * 0.5f,
+                 ( target_row.y0 + target_row.y1 ) * 0.5f );
+    REQUIRE( pp::context_menu_state_for_test().open );
+    const pp::context_menu_rect cancel_rect =
+        pp::context_menu_state_for_test().cancel_rect;
+    REQUIRE( cancel_rect.x1 > cancel_rect.x0 );
+    io.AddMousePosEvent( ( cancel_rect.x0 + cancel_rect.x1 ) * 0.5f,
+                         ( cancel_rect.y0 + cancel_rect.y1 ) * 0.5f );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    frame();
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK( pp::is_open() );
+    CHECK( pp::active_state()->viewport.selected == 4 );
+    CHECK( pp::active_state()->scroll == scroll_before );
+    CHECK( picked_row_count( *pp::active_state() ) == picked_before );
+    CHECK_FALSE( pp::has_deferred_action() );
+    pp::reset_session();
+}
+
+TEST_CASE( "pickup context menu stays inside both reference resolutions",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    const ImVec2 displays[] = { ImVec2( 1920.0f, 1080.0f ), ImVec2( 1366.0f, 768.0f ) };
+    for( const ImVec2 display : displays ) {
+        pickup_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        imgui_overlay_scope cleanup;
+        clear_all_state();
+        pp::reset_session();
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = display;
+
+        pickup_panel_draw_stack stack;
+        for( int i = 0; i < 24; ++i ) {
+            stack.insert_with_return( item::spawn( "jeans" ) );
+        }
+        const auto rows = one_row_per_item( iterators_of( stack ) );
+        REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            ui2::pickup_panel::draw();
+            ImGui::EndFrame();
+        };
+        frame();
+        frame();
+        REQUIRE_FALSE( pp::row_rects_for_test().empty() );
+        const pp::context_menu_rect last_row =
+            pp::row_rects_for_test().back().rect;
+        const float click_x = last_row.x1 - 2.0f;
+        const float click_y = last_row.y1 - 2.0f;
+        io.AddMousePosEvent( click_x, click_y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+
+        const pp::pickup_context_menu_state menu =
+            pp::context_menu_state_for_test();
+        INFO( "display " << display.x << "x" << display.y );
+        REQUIRE( menu.open );
+        CHECK( menu.window.x0 >= 0.0f );
+        CHECK( menu.window.y0 >= 0.0f );
+        CHECK( menu.window.x1 <= display.x + 0.5f );
+        CHECK( menu.window.y1 <= display.y + 0.5f );
+        CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+        CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+        REQUIRE( menu.items.size() == 4 );
+        for( const pp::context_menu_item_state &item : menu.items ) {
+            CAPTURE( item.action_id );
+            CHECK( item.rect.x0 >= menu.window.x0 - 0.5f );
+            CHECK( item.rect.y0 >= menu.window.y0 - 0.5f );
+            CHECK( item.rect.x1 <= menu.window.x1 + 0.5f );
+            CHECK( item.rect.y1 <= menu.window.y1 + 0.5f );
+            CHECK( item.rect.x1 > item.rect.x0 );
+            CHECK( item.rect.y1 > item.rect.y0 );
+            CHECK_FALSE( item.label.empty() );
+        }
+        CHECK( menu.cancel_visible );
+        CHECK( menu.cancel_rect.x0 >= menu.window.x0 - 0.5f );
+        CHECK( menu.cancel_rect.x1 <= menu.window.x1 + 0.5f );
+        CHECK( menu.cancel_rect.y1 <= menu.window.y1 + 0.5f );
+        CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+
+        if( display.x == 1366.0f ) {
+            // Tight viewport exercises the same clamp/flip path when the menu
+            // would otherwise spill off both edges.
+            io.DisplaySize = ImVec2( 640.0f, 260.0f );
+            frame();
+            const pp::pickup_context_menu_state tight =
+                pp::context_menu_state_for_test();
+            REQUIRE( tight.open );
+            CHECK( tight.window.x0 >= 0.0f );
+            CHECK( tight.window.y0 >= 0.0f );
+            CHECK( tight.window.x1 <= 640.5f );
+            CHECK( tight.window.y1 <= 260.5f );
+        }
+        pp::reset_session();
+    }
+}
+
+TEST_CASE( "pickup right-click menu leaves existing left and double click interactions intact",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    pickup_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    imgui_overlay_scope cleanup;
+    clear_all_state();
+    pp::reset_session();
+
+    pickup_panel_draw_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    stack.insert_with_return( item::spawn( "rag" ) );
+    stack.insert_with_return( item::spawn( "backpack" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+
+    ImGuiIO &io = ImGui::GetIO();
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::pickup_panel::draw();
+        ImGui::EndFrame();
+    };
+    const auto row_rect = [&]( int display_row ) -> pp::context_menu_rect {
+        const std::vector<pp::pickup_row_rect> &rects = pp::row_rects_for_test();
+        const auto found = std::ranges::find( rects, display_row,
+                                              &pp::pickup_row_rect::display_row );
+        REQUIRE( found != rects.end() );
+        return found->rect;
+    };
+    const auto left_click = [&]( float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+        frame();
+    };
+    frame();
+    frame();
+
+    // Left click still selects and toggles the row check; a second click
+    // toggles it back.
+    const pp::context_menu_rect row_one = row_rect( 1 );
+    const float row_one_x = ( row_one.x0 + row_one.x1 ) * 0.5f;
+    const float row_one_y = ( row_one.y0 + row_one.y1 ) * 0.5f;
+    left_click( row_one_x, row_one_y );
+    CHECK( pp::active_state()->viewport.selected == 1 );
+    CHECK( pp::active_state()->model.row( 1 ).pick );
+    CHECK( picked_row_count( *pp::active_state() ) == 1 );
+    left_click( row_one_x, row_one_y );
+    CHECK( pp::active_state()->viewport.selected == 1 );
+    CHECK_FALSE( pp::active_state()->model.row( 1 ).pick );
+    CHECK( picked_row_count( *pp::active_state() ) == 0 );
+
+    // Hover still selects without toggling the row check.
+    const pp::context_menu_rect row_two = row_rect( 2 );
+    io.AddMousePosEvent( ( row_two.x0 + row_two.x1 ) * 0.5f,
+                         ( row_two.y0 + row_two.y1 ) * 0.5f );
+    frame();
+    CHECK( pp::active_state()->viewport.selected == 2 );
+    CHECK_FALSE( pp::active_state()->model.row( 2 ).pick );
+
+    // Right click selects without toggling, and after closing the menu the
+    // ordinary left-click path still works.
+    const pp::context_menu_rect row_zero = row_rect( 0 );
+    const float row_zero_x = ( row_zero.x0 + row_zero.x1 ) * 0.5f;
+    const float row_zero_y = ( row_zero.y0 + row_zero.y1 ) * 0.5f;
+    io.AddMousePosEvent( row_zero_x, row_zero_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+    frame();
+    REQUIRE( pp::context_menu_state_for_test().open );
+    CHECK( pp::active_state()->viewport.selected == 0 );
+    CHECK_FALSE( pp::active_state()->model.row( 0 ).pick );
+    REQUIRE( pp::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK_FALSE( pp::active_state()->model.row( 0 ).pick );
+    left_click( row_zero_x, row_zero_y );
+    CHECK( pp::active_state()->viewport.selected == 0 );
+    CHECK( pp::active_state()->model.row( 0 ).pick );
+
+    // Double click still runs the plain two-click toggle path (no menu opens).
+    const pp::context_menu_rect row_three = row_rect( 3 );
+    const float row_three_x = ( row_three.x0 + row_three.x1 ) * 0.5f;
+    const float row_three_y = ( row_three.y0 + row_three.y1 ) * 0.5f;
+    io.AddMousePosEvent( row_three_x, row_three_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK( pp::active_state()->viewport.selected == 3 );
+    CHECK_FALSE( pp::context_menu_state_for_test().open );
+    CHECK_FALSE( pp::active_state()->model.row( 3 ).pick );
+    CHECK( pp::active_state()->model.row( 0 ).pick );
+    CHECK_FALSE( pp::has_deferred_action() );
+    pp::reset_session();
+}
