@@ -1,17 +1,27 @@
 #if defined( TILES )
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <SDL3/SDL_keycode.h>
 
 #include "cata_imgui_ui2_world.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <optional>
+#include <ranges>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_all_bindings.h"
+#include "cata_imgui_ui2_layout.h"
+#include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
+#include "cata_imgui_ui2_text.h"
 #include "clzones.h"
 #include "creature.h"
 #include "game.h"
@@ -20,12 +30,16 @@
 #include "map/map.h"
 #include "map/mapdata.h"
 #include "npc.h"
+#include "options.h"
 #include "output.h"
+#include "translations.h"
 #include "vehicle/vehicle.h"
 #include "vehicle/vpart_position.h"
 
 namespace
 {
+
+constexpr const char *k_context_popup_id = "##world_actions";
 
 bool g_open = false;
 std::optional<tripoint_bub_ms> g_hover;
@@ -35,10 +49,89 @@ std::string g_result;
 bool g_result_error = false;
 
 bool g_context_requested = false;
+bool g_context_close_requested = false;
 bool g_context_open = false;
+bool g_context_sdl_key_seen = false;
+int g_context_cursor = -1;
 ImVec2 g_context_pos( 0.0f, 0.0f );
+ImGuiID g_context_popup_id = 0;
+
+bool g_help_open = false;
+bool g_help_open_requested = false;
+bool g_help_close_requested = false;
+ImGuiID g_help_popup_id = 0;
+
 ImVec2 g_panel_min( 0.0f, 0.0f );
 ImVec2 g_panel_max( 0.0f, 0.0f );
+ui2::world::panel_layout g_layout;
+std::string g_keybar_shown;
+std::vector<ui2::world::tile_action_item> g_inline_actions;
+std::vector<ui2::world::tile_action_item> g_hover_actions;
+ui2::world::world_context_menu_state g_context_menu_state;
+
+auto world_ready_now() -> bool
+{
+    return g != nullptr && !get_avatar().get_body().empty();
+}
+
+auto popup_open_by_id( ImGuiID id ) -> bool
+{
+    return id != 0 && ImGui::GetCurrentContext() != nullptr &&
+           ImGui::IsPopupOpen( id, ImGuiPopupFlags_AnyPopupLevel );
+}
+
+auto help_layer_open() -> bool
+{
+    return !g_help_close_requested &&
+           ( g_help_open || g_help_open_requested || popup_open_by_id( g_help_popup_id ) );
+}
+
+auto context_menu_active() -> bool
+{
+    return !g_context_close_requested &&
+           ( g_context_open || g_context_requested || popup_open_by_id( g_context_popup_id ) );
+}
+
+auto foreign_popup_open() -> bool
+{
+    if( ImGui::GetCurrentContext() == nullptr ) {
+        return false;
+    }
+    if( !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ) {
+        return false;
+    }
+    return !help_layer_open() && !context_menu_active();
+}
+
+auto clear_context_menu() -> void
+{
+    g_context_requested = false;
+    g_context_close_requested = false;
+    g_context_open = false;
+    g_context_sdl_key_seen = false;
+    g_context_cursor = -1;
+    g_context_popup_id = 0;
+    g_context_menu_state = {};
+}
+
+auto clear_help_layer() -> void
+{
+    g_help_open = false;
+    g_help_open_requested = false;
+    g_help_close_requested = false;
+    g_help_popup_id = 0;
+}
+
+auto rect_from_last_item() -> ui2::world::layout_rect
+{
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImVec2 max = ImGui::GetItemRectMax();
+    return ui2::world::layout_rect{
+        .x = min.x, .y = min.y,
+        .width = std::max( 0.0f, max.x - min.x ),
+        .height = std::max( 0.0f, max.y - min.y ),
+    };
+}
 
 auto adjacent( const avatar &you, const tripoint_bub_ms &p ) -> bool
 {
@@ -65,74 +158,111 @@ auto has_items_at( const tripoint_bub_ms &p ) -> bool
     return !get_map().i_at( p ).empty();
 }
 
+auto action_id_string( ui2::world::action_kind kind ) -> const char *
+{
+    switch( kind ) {
+        case ui2::world::action_kind::examine:
+            return "examine";
+        case ui2::world::action_kind::pickup:
+            return "pickup";
+        case ui2::world::action_kind::open:
+            return "open";
+        case ui2::world::action_kind::close:
+            return "close";
+        case ui2::world::action_kind::walk_to:
+            return "walk_to";
+        case ui2::world::action_kind::none:
+        default:
+            return "";
+    }
+}
+
+auto action_key_string( ui2::world::action_kind kind ) -> const char *
+{
+    switch( kind ) {
+        case ui2::world::action_kind::examine:
+            return "E";
+        case ui2::world::action_kind::pickup:
+            return "G";
+        case ui2::world::action_kind::open:
+            return "O";
+        case ui2::world::action_kind::close:
+            return "C";
+        case ui2::world::action_kind::walk_to:
+            return "W";
+        case ui2::world::action_kind::none:
+        default:
+            return "";
+    }
+}
+
 auto action_label( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> const char *
 {
     if( kind != ui2::world::action_kind::open &&
         kind != ui2::world::action_kind::close ) {
-        return kind == ui2::world::action_kind::examine ? "查看" :
-               kind == ui2::world::action_kind::pickup ? "拾取" :
-               kind == ui2::world::action_kind::walk_to ? "走到" : "";
+        return kind == ui2::world::action_kind::examine ? _( "查看" ) :
+               kind == ui2::world::action_kind::pickup ? _( "拾取" ) :
+               kind == ui2::world::action_kind::walk_to ? _( "走到" ) : "";
     }
     map &here = get_map();
     const bool curtain = here.has_flag( "BARRICADABLE_WINDOW_CURTAINS", p ) ||
                          here.furn( p ).id().str().find( "curtain" ) != std::string::npos;
     if( curtain ) {
-        return kind == ui2::world::action_kind::open ? "打开窗帘" : "关闭窗帘";
+        return kind == ui2::world::action_kind::open ? _( "打开窗帘" ) : _( "关闭窗帘" );
     }
     if( here.has_flag( "WINDOW", p ) ) {
-        return kind == ui2::world::action_kind::open ? "打开窗户" : "关闭窗户";
+        return kind == ui2::world::action_kind::open ? _( "打开窗户" ) : _( "关闭窗户" );
     }
-    return kind == ui2::world::action_kind::open ? "开门" : "关门";
+    return kind == ui2::world::action_kind::open ? _( "开门" ) : _( "关门" );
 }
 
-auto action_reason( ui2::world::action_kind kind ) -> std::string
+auto action_reason_for( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> std::string
 {
     if( kind == ui2::world::action_kind::none ) {
         return {};
     }
-    if( !g_selected ) {
-        return "先在切图上选择一个地块";
+    if( !world_ready_now() ) {
+        return _( "世界尚未载入" );
     }
     const avatar &you = get_avatar();
-    const tripoint_bub_ms p = *g_selected;
     const bool seen = you.sees( p );
     const bool near = adjacent( you, p );
     if( !seen ) {
-        return "看不到这个地块";
+        return _( "看不到这个地块" );
     }
     switch( kind ) {
         case ui2::world::action_kind::examine:
             if( !near ) {
-                return "太远，需站在相邻格";
+                return _( "太远，需站在相邻格" );
             }
             return {};
         case ui2::world::action_kind::pickup:
             if( !near ) {
-                return "太远，需站在相邻格";
+                return _( "太远，需站在相邻格" );
             }
             if( !has_items_at( p ) ) {
-                return "这里没有可拾取的物品";
+                return _( "这里没有可拾取的物品" );
             }
             return {};
         case ui2::world::action_kind::open:
             if( !near ) {
-                return "太远，需站在相邻格";
+                return _( "太远，需站在相邻格" );
             }
             if( !can_open_at( you, p ) ) {
-                return "这里没有可打开的门/窗/窗帘";
+                return _( "这里没有可打开的门/窗/窗帘" );
             }
             return {};
         case ui2::world::action_kind::close:
             if( !near ) {
-                return "太远，需站在相邻格";
+                return _( "太远，需站在相邻格" );
             }
             if( !can_close_at( you, p ) ) {
-                return "这里没有可关闭的门/窗/窗帘";
+                return _( "这里没有可关闭的门/窗/窗帘" );
             }
             return {};
         case ui2::world::action_kind::walk_to:
             if( p == you.bub_pos() ) {
-                return "你已经站在这个地块上";
+                return _( "你已经站在这个地块上" );
             }
             return {};
         case ui2::world::action_kind::none:
@@ -141,7 +271,18 @@ auto action_reason( ui2::world::action_kind kind ) -> std::string
     }
 }
 
-void queue( ui2::world::action_kind kind )
+auto action_reason( ui2::world::action_kind kind ) -> std::string
+{
+    if( kind == ui2::world::action_kind::none ) {
+        return {};
+    }
+    if( !g_selected ) {
+        return _( "先在地图上选择一个地块" );
+    }
+    return action_reason_for( kind, *g_selected );
+}
+
+auto queue( ui2::world::action_kind kind ) -> void
 {
     if( !g_selected ) {
         return;
@@ -155,7 +296,7 @@ void queue( ui2::world::action_kind kind )
     g_request.target = *g_selected;
 }
 
-void queue_default()
+auto queue_default() -> void
 {
     if( !g_selected ) {
         return;
@@ -163,7 +304,7 @@ void queue_default()
     const avatar &you = get_avatar();
     const tripoint_bub_ms p = *g_selected;
     if( !you.sees( p ) ) {
-        ui2::world::set_result( "看不到这个地块", true );
+        ui2::world::set_result( _( "看不到这个地块" ), true );
         return;
     }
     const bool near = adjacent( you, p );
@@ -182,8 +323,11 @@ void queue_default()
     }
 }
 
-void move_selection( int dx, int dy, int dz )
+auto move_selection( int dx, int dy, int dz ) -> void
 {
+    if( !world_ready_now() ) {
+        return;
+    }
     if( !g_selected ) {
         g_selected = get_avatar().bub_pos();
     }
@@ -197,43 +341,145 @@ void move_selection( int dx, int dy, int dz )
     }
 }
 
-void draw_tile_contents( const tripoint_bub_ms &p )
+auto context_from_state() -> ui2::world::keybar_context
+{
+    return ui2::world::keybar_context{
+        .world_ready = world_ready_now(),
+        .has_selection = g_selected.has_value(),
+        .has_hover = g_hover.has_value(),
+        .has_result = !g_result.empty(),
+        .context_menu_open = context_menu_active(),
+        .help_open = help_layer_open(),
+    };
+}
+
+auto bar_action_for( const ui2::world::key_entry &entry,
+                     const ui2::world::keybar_context &context ) -> std::string
+{
+    if( entry.id == ui2::world::key_id::dismiss ) {
+        if( context.help_open ) {
+            return _( "关闭键位表" );
+        }
+        if( context.context_menu_open ) {
+            return _( "关闭菜单" );
+        }
+        if( context.has_selection ) {
+            return _( "清除选格" );
+        }
+        if( context.has_result ) {
+            return _( "清除提示" );
+        }
+        return _( "关闭面板" );
+    }
+    return entry.bar_action;
+}
+
+auto context_menu_entry_enabled( const std::vector<ui2::world::tile_action_item> &items,
+                                 int index ) -> bool
+{
+    if( index < 0 || index > static_cast<int>( items.size() ) ) {
+        return false;
+    }
+    if( index == static_cast<int>( items.size() ) ) {
+        return true;
+    }
+    return items[static_cast<size_t>( index )].enabled;
+}
+
+auto context_menu_first_enabled( const std::vector<ui2::world::tile_action_item> &items ) -> int
+{
+    for( int index = 0; index < static_cast<int>( items.size() ); ++index ) {
+        if( items[static_cast<size_t>( index )].enabled ) {
+            return index;
+        }
+    }
+    return static_cast<int>( items.size() );
+}
+
+auto context_menu_move_cursor( const std::vector<ui2::world::tile_action_item> &items,
+                               int delta ) -> void
+{
+    const int total = static_cast<int>( items.size() ) + 1;
+    if( total <= 0 || delta == 0 ) {
+        return;
+    }
+    int start = g_context_cursor;
+    if( start < 0 || start >= total ) {
+        start = delta > 0 ? -1 : total;
+    }
+    for( int step = 1; step <= total; ++step ) {
+        int index = ( start + delta * step ) % total;
+        if( index < 0 ) {
+            index += total;
+        }
+        if( context_menu_entry_enabled( items, index ) ) {
+            g_context_cursor = index;
+            return;
+        }
+    }
+}
+
+auto context_menu_activate_cursor( const std::vector<ui2::world::tile_action_item> &items ) -> void
+{
+    if( g_context_cursor < 0 || g_context_cursor > static_cast<int>( items.size() ) ) {
+        g_context_cursor = context_menu_first_enabled( items );
+    }
+    const int cursor = g_context_cursor;
+    if( !context_menu_entry_enabled( items, cursor ) ) {
+        return;
+    }
+    if( cursor == static_cast<int>( items.size() ) ) {
+        g_context_open = false;
+        g_context_requested = false;
+        g_context_close_requested = popup_open_by_id( g_context_popup_id );
+        g_context_cursor = -1;
+        return;
+    }
+    queue( items[static_cast<size_t>( cursor )].kind );
+    g_context_open = false;
+    g_context_requested = false;
+    g_context_close_requested = popup_open_by_id( g_context_popup_id );
+    g_context_cursor = -1;
+}
+
+auto draw_tile_contents( const tripoint_bub_ms &p ) -> void
 {
     map &here = get_map();
     const tripoint_abs_ms p_abs = bub_to_abs( p );
-    ImGui::Text( "(%d, %d, %d)  ·  绝对 (%d, %d, %d)", p.x(), p.y(), p.z(),
-                 p_abs.x(), p_abs.y(), p_abs.z() );
+    ImGui::TextWrapped( "(%d, %d, %d)  ·  绝对 (%d, %d, %d)", p.x(), p.y(), p.z(),
+                        p_abs.x(), p_abs.y(), p_abs.z() );
 
     const ter_id terrain = here.ter( p );
     if( terrain ) {
-        ImGui::Text( "地形：%s", terrain->name() );
+        ImGui::TextWrapped( "地形：%s", terrain->name() );
         ImGui::TextDisabled( "  %s", terrain.id().str().c_str() );
     }
     const furn_id furn = here.furn( p );
     if( furn ) {
-        ImGui::Text( "家具：%s", furn.obj().name() );
+        ImGui::TextWrapped( "家具：%s", furn.obj().name() );
         ImGui::TextDisabled( "  %s", furn.id().str().c_str() );
     }
 
     const optional_vpart_position vp = here.veh_at( p );
     if( vp ) {
-        ImGui::Text( "载具：%s", vp->vehicle().disp_name().c_str() );
+        ImGui::TextWrapped( "载具：%s", ui2::plain_text( vp->vehicle().disp_name() ).c_str() );
     }
 
     if( const zone_data *zone = zone_manager::get_manager().get_zone_at( p_abs ) ) {
-        ImGui::Text( "区域：%s（%s，%s）", zone->get_name().c_str(),
-                     zone->get_type().c_str(), zone->get_enabled() ? "启用" : "停用" );
+        ImGui::TextWrapped( "区域：%s（%s，%s）", zone->get_name().c_str(),
+                            zone->get_type().c_str(), zone->get_enabled() ? "启用" : "停用" );
     }
 
     const map_stack items = here.i_at( p );
     if( !items.empty() ) {
         ImGui::Separator();
         ImGui::Text( "地面物品：%u 件", static_cast<unsigned>( items.size() ) );
-        if( ImGui::BeginChild( "##world_items", ImVec2( 0.0f, 92.0f ), true ) ) {
+        if( ImGui::BeginChild( "##world_items", ImVec2( 0.0f, 88.0f ), true,
+                               ImGuiWindowFlags_NoNavInputs ) ) {
             unsigned shown = 0;
             for( const item *it : items ) {
                 ImGui::BulletText( "%s ×%d",
-                                   remove_color_tags( it->type_name( it->count() ) ).c_str(),
+                                   ui2::plain_text( it->type_name( it->count() ) ).c_str(),
                                    it->count() );
                 if( ++shown >= 8 ) {
                     if( items.size() > shown ) {
@@ -251,76 +497,275 @@ void draw_tile_contents( const tripoint_bub_ms &p )
     if( critter != nullptr ) {
         ImGui::Separator();
         if( npc *who = dynamic_cast<npc *>( critter ) ) {
-            ImGui::Text( "NPC：%s", who->get_name().c_str() );
+            ImGui::TextWrapped( "NPC：%s", who->get_name().c_str() );
             ImGui::TextDisabled( "  态度：%s", npc_attitude_name( who->get_attitude() ).c_str() );
         } else {
-            ImGui::Text( "生物：%s", critter->disp_name().c_str() );
+            ImGui::TextWrapped( "生物：%s", ui2::plain_text( critter->disp_name() ).c_str() );
         }
     }
 }
 
-void draw_action_button( const char *label, ui2::world::action_kind kind, float width )
+auto draw_inline_actions( const std::vector<ui2::world::tile_action_item> &actions ) -> void
 {
-    const std::string reason = action_reason( kind );
-    ImGui::BeginDisabled( !reason.empty() );
-    if( ImGui::Button( label, ImVec2( width, 28.0f ) ) ) {
-        queue( kind );
+    const ImGuiStyle &style = ImGui::GetStyle();
+    const float button_height = std::max( 28.0f, ImGui::GetFrameHeight() + 4.0f );
+    const float region_right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
+    for( size_t i = 0; i < actions.size(); ++i ) {
+        const ui2::world::tile_action_item &act = actions[i];
+        const float min_width = act.kind == ui2::world::action_kind::open ||
+                                act.kind == ui2::world::action_kind::close ? 72.0f : 58.0f;
+        const float text_width = ImGui::CalcTextSize( act.label.c_str() ).x +
+                                 style.FramePadding.x * 2.0f + 8.0f;
+        const float width = std::max( min_width, text_width );
+        if( i > 0 ) {
+            const float next_x = ImGui::GetItemRectMax().x + style.ItemSpacing.x;
+            if( next_x + width <= region_right ) {
+                ImGui::SameLine();
+            }
+        }
+        ImGui::BeginDisabled( !act.enabled );
+        const std::string btn_id = act.label + "###world_act_" + act.action_id;
+        if( ImGui::Button( btn_id.c_str(), ImVec2( width, button_height ) ) ) {
+            queue( act.kind );
+        }
+        ImGui::EndDisabled();
+        if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) && !act.reason.empty() ) {
+            ImGui::SetTooltip( "%s", act.reason.c_str() );
+        }
     }
-    ImGui::EndDisabled();
-    if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) && !reason.empty() ) {
-        ImGui::SetTooltip( "%s", reason.c_str() );
+    ImGui::EndGroup();
+    g_layout.actions = rect_from_last_item();
+}
+
+auto draw_hover_action_directory( const std::vector<ui2::world::tile_action_item> &actions ) -> void
+{
+    std::string available;
+    for( const ui2::world::tile_action_item &act : actions ) {
+        if( !act.enabled ) {
+            continue;
+        }
+        if( !available.empty() ) {
+            available += " · ";
+        }
+        available += act.label + " (" + act.key_label + ")";
+    }
+    ImGui::Separator();
+    if( !available.empty() ) {
+        ImGui::TextWrapped( "选中后可用动作：%s", available.c_str() );
+    } else {
+        ImGui::TextDisabled( "选中后暂无直接可用动作（可先走到相邻格）" );
     }
 }
 
-void draw_context_menu()
+auto draw_key_table( const ImVec2 &display ) -> void
 {
+    const std::string help_title = std::string( _( "键位表" ) ) + "##world";
+    if( g_help_open && g_help_open_requested ) {
+        g_help_popup_id = ImGui::GetCurrentWindow()->GetID( help_title.c_str() );
+        ImGui::OpenPopup( help_title.c_str() );
+        g_help_open_requested = false;
+    }
+    if( help_layer_open() || g_help_close_requested ) {
+        ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
+                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+        ImGui::SetNextWindowSize(
+            ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
+            ImGuiCond_Always );
+        if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
+                                    ImGuiWindowFlags_NoSavedSettings ) ) {
+            ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，保持当前选格不变" ) );
+            const std::pair<ui2::world::key_group, const char *> groups[] = {
+                { ui2::world::key_group::nav, _( "选格导航" ) },
+                { ui2::world::key_group::action, _( "地块动作" ) },
+                { ui2::world::key_group::menu, _( "右键菜单" ) },
+                { ui2::world::key_group::panel, _( "面板" ) },
+            };
+            if( ImGui::BeginChild( "##world_keytable",
+                                   ImVec2( 0.0f, -ui2::layout::key_table_footer_height( 1, 1 ) ),
+                                   false ) ) {
+                for( const auto &[group, title] : groups ) {
+                    ImGui::Spacing();
+                    ImGui::SeparatorText( title );
+                    for( const ui2::world::key_entry &entry : ui2::world::key_table_entries() ) {
+                        if( entry.id != ui2::world::key_id::all_bindings && entry.group == group ) {
+                            ImGui::Text( "%s —— %s", entry.label.c_str(), entry.action.c_str() );
+                        }
+                    }
+                }
+            }
+            ImGui::EndChild();
+            ImGui::Separator();
+            ImGui::TextDisabled( "%s", _( "关闭后当前选中的地块保持不变。" ) );
+            const ui2::world::key_entry footer = ui2::world::key_table_all_bindings();
+            const std::string footer_button =
+                std::string( footer.action ) + "##world_all_bindings";
+            if( ImGui::Button( footer_button.c_str() ) ) {
+                ui2::world::activate_key_table_all_bindings();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled( "%s", footer.hint.c_str() );
+            if( g_help_close_requested ) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
+    g_help_close_requested = false;
+    if( g_help_popup_id != 0 && !popup_open_by_id( g_help_popup_id ) ) {
+        g_help_open = false;
+        g_help_open_requested = false;
+        g_help_popup_id = 0;
+    }
+}
+
+auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
+{
+    g_context_menu_state = {};
     if( g_context_requested ) {
         g_context_requested = false;
-        ImGui::OpenPopup( "##world_actions" );
+        g_context_close_requested = false;
+        g_context_popup_id = ImGui::GetID( k_context_popup_id );
+        ImGui::OpenPopup( k_context_popup_id );
         g_context_open = true;
     }
-    if( !g_context_open ) {
+    if( !g_context_open && !g_context_close_requested && !popup_open_by_id( g_context_popup_id ) ) {
         return;
     }
     if( !g_selected ) {
-        g_context_open = false;
+        clear_context_menu();
         return;
     }
-    const tripoint_bub_ms p = *g_selected;
-    ImGui::SetNextWindowPos( g_context_pos, ImGuiCond_Appearing );
-    if( !ImGui::BeginPopup( "##world_actions" ) ) {
+    const std::vector<ui2::world::tile_action_item> menu_items =
+        ui2::world::tile_actions_for( *g_selected );
+
+    if( !sdl_menu_key_this_frame && !g_context_close_requested ) {
+        if( ImGui::IsKeyPressed( ImGuiKey_Escape, false ) ) {
+            g_context_close_requested = true;
+        } else if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, false ) ) {
+            context_menu_move_cursor( menu_items, -1 );
+        } else if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, false ) ) {
+            context_menu_move_cursor( menu_items, 1 );
+        } else if( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                   ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ) {
+            context_menu_activate_cursor( menu_items );
+        }
+    }
+
+    const char *cancel_label = _( "取消" );
+    const ImGuiStyle &menu_style = ImGui::GetStyle();
+    float text_width = ImGui::CalcTextSize( cancel_label ).x;
+    text_width = std::max( text_width, ImGui::CalcTextSize( _( "地块动作" ) ).x );
+    for( const ui2::world::tile_action_item &act : menu_items ) {
+        text_width = std::max( text_width, ImGui::CalcTextSize( act.label.c_str() ).x );
+    }
+    // Conservative estimate for clamping so the menu never overflows either
+    // edge at 1920x1080 or 1366x768.
+    const ImVec2 estimate(
+        text_width + menu_style.FramePadding.x * 2.0f + menu_style.WindowPadding.x * 2.0f + 64.0f,
+        ( static_cast<float>( menu_items.size() ) + 2.0f ) *
+        ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
+        menu_style.WindowPadding.y * 2.0f + 36.0f );
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImVec2 menu_pos = g_context_pos;
+    if( menu_pos.x + estimate.x > display.x ) {
+        menu_pos.x = g_context_pos.x - estimate.x;
+    }
+    if( menu_pos.y + estimate.y > display.y ) {
+        menu_pos.y = g_context_pos.y - estimate.y;
+    }
+    menu_pos.x = std::clamp( menu_pos.x, 0.0f, std::max( 0.0f, display.x - estimate.x ) );
+    menu_pos.y = std::clamp( menu_pos.y, 0.0f, std::max( 0.0f, display.y - estimate.y ) );
+    ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
+
+    if( !ImGui::BeginPopup( k_context_popup_id, ImGuiWindowFlags_NoNavInputs ) ) {
         g_context_open = false;
+        g_context_close_requested = false;
+        g_context_cursor = -1;
+        g_context_popup_id = 0;
         return;
     }
-    ImGui::TextDisabled( "地块动作" );
+
+    g_context_open = true;
+    g_context_menu_state.valid = true;
+    g_context_menu_state.open = true;
+    const ImVec2 win_pos = ImGui::GetWindowPos();
+    const ImVec2 win_size = ImGui::GetWindowSize();
+    g_context_menu_state.window = ui2::world::layout_rect{
+        .x = win_pos.x, .y = win_pos.y, .width = win_size.x, .height = win_size.y,
+    };
+
+    if( g_context_cursor < 0 || g_context_cursor > static_cast<int>( menu_items.size() ) ) {
+        g_context_cursor = context_menu_first_enabled( menu_items );
+    }
+
+    ImGui::TextDisabled( "%s", _( "地块动作" ) );
     ImGui::Separator();
 
-    auto item = [&p]( const char *label, ui2::world::action_kind kind ) {
-        const std::string reason = action_reason( kind );
-        if( !reason.empty() ) {
-            ImGui::BeginDisabled();
+    bool close_now = g_context_close_requested;
+    for( size_t index = 0; index < menu_items.size(); ++index ) {
+        const ui2::world::tile_action_item &act = menu_items[index];
+        ImGui::BeginDisabled( !act.enabled );
+        const std::string menu_label = act.label + "###world_ctx_" + act.action_id;
+        const bool chosen = ImGui::MenuItem( menu_label.c_str(), act.key_label.c_str() );
+        if( !act.enabled && !act.reason.empty() &&
+            ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+            ImGui::SetTooltip( "%s", act.reason.c_str() );
         }
-        if( ImGui::MenuItem( label ) ) {
-            queue( kind );
-            ImGui::CloseCurrentPopup();
+        ImGui::EndDisabled();
+
+        const ui2::world::layout_rect item_rect = rect_from_last_item();
+        g_context_menu_state.items.push_back( ui2::world::context_menu_item_state{
+            .kind = act.kind,
+            .action_id = act.action_id,
+            .label = act.label,
+            .key_label = act.key_label,
+            .enabled = act.enabled,
+            .reason = act.reason,
+            .rect = item_rect,
+        } );
+        if( g_context_cursor == static_cast<int>( index ) ) {
+            ImGui::GetWindowDrawList()->AddRect(
+                ImVec2( item_rect.x, item_rect.y ),
+                ImVec2( item_rect.x + item_rect.width, item_rect.y + item_rect.height ),
+                ImGui::GetColorU32( ui2::style::accent ), 0.0f, 0, 1.5f );
         }
-        if( !reason.empty() ) {
-            ImGui::EndDisabled();
-            if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
-                ImGui::SetTooltip( "%s", reason.c_str() );
-            }
+        if( chosen && !close_now && act.enabled ) {
+            queue( act.kind );
+            close_now = true;
         }
-    };
-    item( "查看", ui2::world::action_kind::examine );
-    item( "拾取", ui2::world::action_kind::pickup );
-    item( action_label( ui2::world::action_kind::open, p ), ui2::world::action_kind::open );
-    item( action_label( ui2::world::action_kind::close, p ), ui2::world::action_kind::close );
-    item( "走到", ui2::world::action_kind::walk_to );
+    }
+
     ImGui::Separator();
-    if( ImGui::MenuItem( "取消" ) ) {
+    const bool cancel_chosen = ImGui::MenuItem( cancel_label );
+    const ui2::world::layout_rect cancel_rect = rect_from_last_item();
+    g_context_menu_state.cancel_visible = true;
+    g_context_menu_state.cancel_rect = cancel_rect;
+    if( g_context_cursor == static_cast<int>( menu_items.size() ) ) {
+        ImGui::GetWindowDrawList()->AddRect(
+            ImVec2( cancel_rect.x, cancel_rect.y ),
+            ImVec2( cancel_rect.x + cancel_rect.width, cancel_rect.y + cancel_rect.height ),
+            ImGui::GetColorU32( ui2::style::accent ), 0.0f, 0, 1.5f );
+    }
+    g_context_menu_state.cursor = g_context_cursor;
+
+    if( cancel_chosen || close_now ) {
         ImGui::CloseCurrentPopup();
+        g_context_open = false;
+        g_context_close_requested = false;
+        g_context_cursor = -1;
+        g_context_popup_id = 0;
+        g_context_menu_state.open = false;
     }
     ImGui::EndPopup();
+}
+
+auto normalize_key( int sdl_key ) -> int
+{
+    if( sdl_key >= 'A' && sdl_key <= 'Z' ) {
+        return std::tolower( sdl_key );
+    }
+    return sdl_key;
 }
 
 } // namespace
@@ -329,6 +774,17 @@ namespace ui2
 {
 namespace world
 {
+
+auto layout_rect::valid() const -> bool
+{
+    return width > 0.0f && height > 0.0f;
+}
+
+auto layout_rect::intersects( const layout_rect &other ) const -> bool
+{
+    return x < other.x + other.width && other.x < x + width &&
+           y < other.y + other.height && other.y < y + height;
+}
 
 auto is_open() -> bool
 {
@@ -351,8 +807,12 @@ void set_open( bool open )
         g_request = request{};
         g_result.clear();
         g_result_error = false;
-        g_context_requested = false;
-        g_context_open = false;
+        g_keybar_shown.clear();
+        g_inline_actions.clear();
+        g_hover_actions.clear();
+        g_layout = {};
+        clear_context_menu();
+        clear_help_layer();
     }
 }
 
@@ -368,8 +828,11 @@ void clear_hover()
 
 void on_left_click( const tripoint_bub_ms &pos )
 {
-    if( g_context_open ) {
+    if( context_menu_active() ) {
         g_context_open = false;
+        g_context_requested = false;
+        g_context_close_requested = true;
+        g_context_cursor = -1;
     }
     if( !g_selected || *g_selected != pos ) {
         g_selected = pos;
@@ -383,16 +846,356 @@ void on_right_click( const tripoint_bub_ms &pos )
 {
     g_selected = pos;
     g_result.clear();
+    if( help_layer_open() ) {
+        g_help_open = false;
+        g_help_open_requested = false;
+        g_help_close_requested = popup_open_by_id( g_help_popup_id );
+    }
     if( ImGui::GetCurrentContext() != nullptr ) {
         g_context_pos = ImGui::GetIO().MousePos;
     }
     g_context_requested = true;
+    g_context_close_requested = false;
+    g_context_cursor = -1;
+}
+
+auto tile_actions_for( const tripoint_bub_ms &pos ) -> std::vector<tile_action_item>
+{
+    const std::array<action_kind, 5> kinds = {
+        action_kind::examine,
+        action_kind::pickup,
+        action_kind::open,
+        action_kind::close,
+        action_kind::walk_to,
+    };
+    std::vector<tile_action_item> items;
+    items.reserve( kinds.size() );
+    for( const action_kind kind : kinds ) {
+        const std::string reason = action_reason_for( kind, pos );
+        items.push_back( tile_action_item{
+            .kind = kind,
+            .action_id = action_id_string( kind ),
+            .label = world_ready_now() ? action_label( kind, pos ) : std::string(),
+            .key_label = action_key_string( kind ),
+            .enabled = reason.empty(),
+            .reason = reason,
+        } );
+    }
+    return items;
+}
+
+auto inline_actions_for_test() -> std::vector<tile_action_item>
+{
+    return g_inline_actions;
+}
+
+auto hover_actions_for_test() -> std::vector<tile_action_item>
+{
+    return g_hover_actions;
+}
+
+auto context_menu_open() -> bool
+{
+    return context_menu_active();
+}
+
+auto context_menu_state_for_test() -> const world_context_menu_state & // *NOPAD*
+{
+    return g_context_menu_state;
+}
+
+auto selected_tile() -> std::optional<tripoint_bub_ms>
+{
+    return g_selected;
+}
+
+auto hovered_tile() -> std::optional<tripoint_bub_ms>
+{
+    return g_hover;
+}
+
+auto last_result() -> std::string
+{
+    return g_result;
+}
+
+auto preferred_panel_rect( float display_w, float display_h, float font_scale ) -> layout_rect
+{
+    const float margin = ui2::layout::panel_margin;
+    const float scale = std::max( 1.0f, font_scale );
+    const float max_h = std::max( 180.0f, display_h - 140.0f );
+    const ImVec2 size = ui2::layout::fit_panel(
+                            ImVec2( display_w, display_h ),
+                            ImVec2( 460.0f * scale, std::min( 580.0f * scale, max_h ) ),
+                            margin );
+    // Place the companion panel over the map's upper-right quadrant, clear of
+    // both the character sidebar and the shell bar, clamped inside the display.
+    const float x = std::clamp( display_w - 1100.0f, margin,
+                                std::max( margin, display_w - size.x - margin ) );
+    const float y = std::clamp( 116.0f, margin,
+                                std::max( margin, display_h - size.y - margin ) );
+    return layout_rect{ .x = x, .y = y, .width = size.x, .height = size.y };
+}
+
+auto last_layout() -> panel_layout
+{
+    return g_layout;
+}
+
+auto key_catalog() -> std::vector<key_entry>
+{
+    std::vector<key_entry> keys;
+    keys.reserve( 18 );
+
+    keys.push_back( { .id = key_id::move_up, .group = key_group::nav,
+                      .label = "↑", .action = _( "选中格上移一格" ),
+                      .bar_action = _( "上移" ), .sdl_key = SDLK_UP } );
+    keys.push_back( { .id = key_id::move_down, .group = key_group::nav,
+                      .label = "↓", .action = _( "选中格下移一格" ),
+                      .bar_action = _( "下移" ), .sdl_key = SDLK_DOWN } );
+    keys.push_back( { .id = key_id::move_left, .group = key_group::nav,
+                      .label = "←", .action = _( "选中格左移一格" ),
+                      .bar_action = _( "左移" ), .sdl_key = SDLK_LEFT } );
+    keys.push_back( { .id = key_id::move_right, .group = key_group::nav,
+                      .label = "→", .action = _( "选中格右移一格" ),
+                      .bar_action = _( "右移" ), .sdl_key = SDLK_RIGHT } );
+    keys.push_back( { .id = key_id::level_down, .group = key_group::nav,
+                      .label = "Shift+<", .action = _( "选中格下切一层" ),
+                      .bar_action = _( "下层" ), .sdl_key = SDLK_COMMA,
+                      .require_shift = true } );
+    keys.push_back( { .id = key_id::level_up, .group = key_group::nav,
+                      .label = "Shift+>", .action = _( "选中格上切一层" ),
+                      .bar_action = _( "上层" ), .sdl_key = SDLK_PERIOD,
+                      .require_shift = true } );
+
+    keys.push_back( { .id = key_id::act_examine, .group = key_group::action,
+                      .label = "E", .action = _( "查看当前选中地块" ),
+                      .bar_action = _( "查看" ), .sdl_key = 'e' } );
+    keys.push_back( { .id = key_id::act_pickup, .group = key_group::action,
+                      .label = "G", .action = _( "拾取当前选中地块物品" ),
+                      .bar_action = _( "拾取" ), .sdl_key = 'g' } );
+    keys.push_back( { .id = key_id::act_open, .group = key_group::action,
+                      .label = "O", .action = _( "打开当前选中地块门/窗/窗帘" ),
+                      .bar_action = _( "打开" ), .sdl_key = 'o' } );
+    keys.push_back( { .id = key_id::act_close, .group = key_group::action,
+                      .label = "C", .action = _( "关闭当前选中地块门/窗/窗帘" ),
+                      .bar_action = _( "关闭" ), .sdl_key = 'c' } );
+    keys.push_back( { .id = key_id::act_walk_to, .group = key_group::action,
+                      .label = "W", .action = _( "走到当前选中地块" ),
+                      .bar_action = _( "走到" ), .sdl_key = 'w' } );
+
+    keys.push_back( { .id = key_id::menu_up, .group = key_group::menu,
+                      .label = "↑", .action = _( "右键菜单上一项" ),
+                      .bar_action = _( "上项" ), .sdl_key = SDLK_UP } );
+    keys.push_back( { .id = key_id::menu_down, .group = key_group::menu,
+                      .label = "↓", .action = _( "右键菜单下一项" ),
+                      .bar_action = _( "下项" ), .sdl_key = SDLK_DOWN } );
+    keys.push_back( { .id = key_id::menu_confirm, .group = key_group::menu,
+                      .label = "Enter", .action = _( "执行右键菜单当前项" ),
+                      .bar_action = _( "执行" ), .sdl_key = SDLK_RETURN } );
+
+    keys.push_back( { .id = key_id::help_keys, .group = key_group::panel,
+                      .label = "F1", .action = _( "打开 / 关闭键位表" ),
+                      .bar_action = _( "键位表" ), .sdl_key = SDLK_F1 } );
+    keys.push_back( { .id = key_id::dismiss, .group = key_group::panel,
+                      .label = "Esc", .action = _( "逐层退出（键位表→菜单→选格→面板）" ),
+                      .bar_action = _( "逐层退出" ), .sdl_key = SDLK_ESCAPE } );
+    keys.push_back( { .id = key_id::hide_overlay, .group = key_group::panel,
+                      .label = "F10", .action = _( "隐藏界面回到地图" ),
+                      .bar_action = _( "隐藏界面" ), .sdl_key = SDLK_F10 } );
+    keys.push_back( { .id = key_id::all_bindings, .group = key_group::panel,
+                      .action = ui2::all_bindings::action_text(),
+                      .hint = ui2::all_bindings::hint_text() } );
+    return keys;
+}
+
+auto key_table_entries() -> std::vector<key_entry>
+{
+    return key_catalog();
+}
+
+auto key_handles( key_id id, const keybar_context &context ) -> bool
+{
+    if( id == key_id::all_bindings ) {
+        return false;
+    }
+    if( id == key_id::hide_overlay || id == key_id::dismiss ) {
+        return true;
+    }
+    if( context.help_open ) {
+        return id == key_id::help_keys;
+    }
+    if( context.context_menu_open ) {
+        return id == key_id::menu_up || id == key_id::menu_down || id == key_id::menu_confirm;
+    }
+    if( id == key_id::help_keys ) {
+        return true;
+    }
+    if( !context.world_ready ) {
+        return false;
+    }
+    switch( id ) {
+        case key_id::move_up:
+        case key_id::move_down:
+        case key_id::move_left:
+        case key_id::move_right:
+        case key_id::level_down:
+        case key_id::level_up:
+            return true;
+        case key_id::act_examine:
+        case key_id::act_pickup:
+        case key_id::act_open:
+        case key_id::act_close:
+        case key_id::act_walk_to:
+            return context.has_selection;
+        default:
+            return false;
+    }
+}
+
+auto key_dispatch_effect( key_id id, const keybar_context &context ) -> key_effect
+{
+    if( !key_handles( id, context ) ) {
+        return key_effect::none;
+    }
+    switch( id ) {
+        case key_id::move_up:
+        case key_id::move_down:
+        case key_id::move_left:
+        case key_id::move_right:
+        case key_id::level_down:
+        case key_id::level_up:
+            return key_effect::move_selection;
+        case key_id::act_examine:
+        case key_id::act_pickup:
+        case key_id::act_open:
+        case key_id::act_close:
+        case key_id::act_walk_to:
+            return key_effect::tile_action;
+        case key_id::menu_up:
+        case key_id::menu_down:
+            return key_effect::menu_nav;
+        case key_id::menu_confirm:
+            return key_effect::menu_activate;
+        case key_id::help_keys:
+            return key_effect::help;
+        case key_id::dismiss:
+            return key_effect::dismiss;
+        case key_id::hide_overlay:
+            return key_effect::overlay;
+        default:
+            return key_effect::none;
+    }
+}
+
+auto keybar_entries( const keybar_context &context ) -> std::vector<key_entry>
+{
+    std::vector<key_entry> shown;
+    const key_group order[] = { key_group::nav, key_group::action, key_group::menu,
+                                key_group::panel };
+    for( const key_group group : order ) {
+        for( const key_entry &entry : key_catalog() ) {
+            if( entry.group == group && key_handles( entry.id, context ) ) {
+                shown.push_back( entry );
+            }
+        }
+    }
+    return shown;
+}
+
+auto keybar_text( const keybar_context &context ) -> std::string
+{
+    std::string text;
+    for( const key_entry &entry : keybar_entries( context ) ) {
+        if( !text.empty() ) {
+            text += " · ";
+        }
+        text += entry.label + " " + bar_action_for( entry, context );
+    }
+    return text;
+}
+
+auto keybar_context_now() -> keybar_context
+{
+    return context_from_state();
+}
+
+auto key_for_key( int sdl_key, bool shift, const keybar_context &context )
+-> std::optional<key_id>
+{
+    if( sdl_key == SDLK_RETURN2 || sdl_key == SDLK_KP_ENTER ) {
+        if( key_handles( key_id::menu_confirm, context ) ) {
+            return key_id::menu_confirm;
+        }
+        return std::nullopt;
+    }
+    const int normalized = normalize_key( sdl_key );
+    for( const key_entry &entry : key_catalog() ) {
+        if( entry.sdl_key == 0 || entry.sdl_key != normalized ) {
+            continue;
+        }
+        if( entry.require_shift && !shift ) {
+            continue;
+        }
+        if( key_handles( entry.id, context ) ) {
+            return entry.id;
+        }
+    }
+    return std::nullopt;
+}
+
+auto keybar_shown_text() -> std::string
+{
+    return g_keybar_shown;
+}
+
+auto keys_help_open() -> bool
+{
+    return help_layer_open();
+}
+
+auto key_table_all_bindings() -> key_entry
+{
+    const std::vector<key_entry> catalog = key_catalog();
+    const auto found = std::ranges::find( catalog, key_id::all_bindings, &key_entry::id );
+    return found == catalog.end() ? key_entry{} : *found;
+}
+
+auto activate_key_table_all_bindings() -> void
+{
+    ui2::all_bindings::request_open();
+    g_help_open = false;
+    g_help_open_requested = false;
+    g_help_close_requested = true;
+}
+
+auto all_bindings_pending() -> bool
+{
+    return ui2::all_bindings::is_pending();
+}
+
+auto reopen_key_table_after_all_bindings() -> void
+{
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
+    g_help_open = true;
+    g_help_open_requested = true;
+    g_help_close_requested = false;
 }
 
 auto handle_escape() -> bool
 {
-    if( g_context_open ) {
+    if( help_layer_open() ) {
+        g_help_open = false;
+        g_help_open_requested = false;
+        g_help_close_requested = popup_open_by_id( g_help_popup_id );
+        return true;
+    }
+    if( context_menu_active() ) {
         g_context_open = false;
+        g_context_requested = false;
+        g_context_close_requested = popup_open_by_id( g_context_popup_id );
+        g_context_cursor = -1;
         return true;
     }
     if( g_selected ) {
@@ -409,59 +1212,128 @@ auto handle_escape() -> bool
 
 auto handle_key( int sdl_key, bool shift ) -> bool
 {
-    if( !g_open || g_context_open || g == nullptr || get_avatar().get_body().empty() ) {
+    if( !g_open ) {
         return false;
     }
-    if( ImGui::GetCurrentContext() != nullptr &&
-        ( ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel ) ||
-          ImGui::IsAnyItemActive() ) ) {
+    if( foreign_popup_open() ) {
         return false;
     }
-    switch( sdl_key ) {
-        case SDLK_UP:
-            move_selection( 0, -1, 0 );
+    const keybar_context context = context_from_state();
+    if( !context.help_open && !context.context_menu_open &&
+        sdl_key != SDLK_F1 && sdl_key != SDLK_ESCAPE &&
+        ImGui::GetCurrentContext() != nullptr && ImGui::IsAnyItemActive() ) {
+        return false;
+    }
+
+    const std::optional<key_id> mapped = key_for_key( sdl_key, shift, context );
+    if( !mapped.has_value() ) {
+        // While our F1 help modal or right-click menu is open, swallow
+        // unmapped keys so letters never leak to the map or shell behind them.
+        if( context.context_menu_open ) {
+            g_context_sdl_key_seen = true;
             return true;
-        case SDLK_DOWN:
-            move_selection( 0, 1, 0 );
+        }
+        return context.help_open;
+    }
+
+    const key_id id = *mapped;
+    const key_effect effect = key_dispatch_effect( id, context );
+    if( effect == key_effect::none ) {
+        return context.context_menu_open || context.help_open;
+    }
+
+    switch( effect ) {
+        case key_effect::help:
+            if( help_layer_open() ) {
+                g_help_open = false;
+                g_help_open_requested = false;
+                g_help_close_requested = popup_open_by_id( g_help_popup_id );
+            } else {
+                if( context_menu_active() ) {
+                    g_context_open = false;
+                    g_context_requested = false;
+                    g_context_close_requested = popup_open_by_id( g_context_popup_id );
+                    g_context_cursor = -1;
+                }
+                g_help_open = true;
+                g_help_open_requested = true;
+                g_help_close_requested = false;
+            }
             return true;
-        case SDLK_LEFT:
-            move_selection( -1, 0, 0 );
-            return true;
-        case SDLK_RIGHT:
-            move_selection( 1, 0, 0 );
-            return true;
-        case SDLK_COMMA:
-            if( shift ) {
-                move_selection( 0, 0, -1 );
+        case key_effect::dismiss:
+            if( context.context_menu_open ) {
+                g_context_sdl_key_seen = true;
+            }
+            if( handle_escape() ) {
                 return true;
             }
-            return false;
-        case SDLK_PERIOD:
-            if( shift ) {
-                move_selection( 0, 0, 1 );
+            if( !ui2::shell::handle_escape( false ) ) {
+                ui2::shell::close_all();
+            }
+            return true;
+        case key_effect::menu_nav:
+        case key_effect::menu_activate: {
+            g_context_sdl_key_seen = true;
+            if( !g_selected ) {
+                clear_context_menu();
                 return true;
             }
-            return false;
-        case 'e':
-        case 'E':
-            queue( action_kind::examine );
+            const std::vector<tile_action_item> items = tile_actions_for( *g_selected );
+            if( id == key_id::menu_up ) {
+                context_menu_move_cursor( items, -1 );
+            } else if( id == key_id::menu_down ) {
+                context_menu_move_cursor( items, 1 );
+            } else if( id == key_id::menu_confirm ) {
+                context_menu_activate_cursor( items );
+            }
             return true;
-        case 'g':
-        case 'G':
-            queue( action_kind::pickup );
+        }
+        case key_effect::move_selection:
+            switch( id ) {
+                case key_id::move_up:
+                    move_selection( 0, -1, 0 );
+                    return true;
+                case key_id::move_down:
+                    move_selection( 0, 1, 0 );
+                    return true;
+                case key_id::move_left:
+                    move_selection( -1, 0, 0 );
+                    return true;
+                case key_id::move_right:
+                    move_selection( 1, 0, 0 );
+                    return true;
+                case key_id::level_down:
+                    move_selection( 0, 0, -1 );
+                    return true;
+                case key_id::level_up:
+                    move_selection( 0, 0, 1 );
+                    return true;
+                default:
+                    return false;
+            }
+        case key_effect::tile_action:
+            switch( id ) {
+                case key_id::act_examine:
+                    queue( action_kind::examine );
+                    return true;
+                case key_id::act_pickup:
+                    queue( action_kind::pickup );
+                    return true;
+                case key_id::act_open:
+                    queue( action_kind::open );
+                    return true;
+                case key_id::act_close:
+                    queue( action_kind::close );
+                    return true;
+                case key_id::act_walk_to:
+                    queue( action_kind::walk_to );
+                    return true;
+                default:
+                    return false;
+            }
+        case key_effect::overlay:
             return true;
-        case 'o':
-        case 'O':
-            queue( action_kind::open );
-            return true;
-        case 'c':
-        case 'C':
-            queue( action_kind::close );
-            return true;
-        case 'w':
-        case 'W':
-            queue( action_kind::walk_to );
-            return true;
+        case key_effect::none:
         default:
             return false;
     }
@@ -472,95 +1344,163 @@ void draw()
     if( !g_open ) {
         return;
     }
+    if( ui2::all_bindings::take_reopen_request() ) {
+        g_help_open = true;
+        g_help_open_requested = true;
+        g_help_close_requested = false;
+    }
+
+    const bool sdl_menu_key_this_frame = g_context_sdl_key_seen;
+    g_context_sdl_key_seen = false;
+
     const ImGuiIO &io = ImGui::GetIO();
-    const float panel_width = 430.0f;
-    const float panel_height = std::max( 180.0f, std::min( 560.0f, io.DisplaySize.y - 150.0f ) );
-    // Place the panel over the map's upper-right quadrant, clear of both the
-    // character sidebar and the cabinet row the player usually inspects.
-    const float panel_x = std::max( 16.0f, io.DisplaySize.x - 1100.0f );
-    g_panel_min = ImVec2( panel_x, 116.0f );
-    g_panel_max = ImVec2( panel_x + panel_width, 116.0f + panel_height );
+    const ImVec2 display = io.DisplaySize;
+    const layout_rect target = preferred_panel_rect( display.x, display.y,
+                               ImGui::GetStyle().FontScaleMain );
+    g_panel_min = ImVec2( target.x, target.y );
+    g_panel_max = ImVec2( target.x + target.width, target.y + target.height );
     ImGui::SetNextWindowPos( g_panel_min, ImGuiCond_Always );
-    ImGui::SetNextWindowSize( ImVec2( panel_width, panel_height ), ImGuiCond_Always );
+    ImGui::SetNextWindowSize( ImVec2( target.width, target.height ), ImGuiCond_Always );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoScrollbar |
+                                   ImGuiWindowFlags_NoScrollWithMouse |
+                                   ImGuiWindowFlags_NoNavInputs;
+
+    g_layout = {};
+    g_inline_actions.clear();
+    g_hover_actions.clear();
+    g_keybar_shown.clear();
+
     if( !ImGui::Begin( "##world_inspect", nullptr, flags ) ) {
         ImGui::End();
         return;
     }
 
-    ImGui::TextColored( style::accent, "世界查看" );
+    {
+        const ImVec2 pos = ImGui::GetWindowPos();
+        const ImVec2 win = ImGui::GetWindowSize();
+        g_layout.panel = layout_rect{ .x = pos.x, .y = pos.y, .width = win.x, .height = win.y };
+        g_panel_min = pos;
+        g_panel_max = ImVec2( pos.x + win.x, pos.y + win.y );
+    }
+
+    ImGui::TextColored( style::accent, "%s", _( "世界查看" ) );
     ImGui::SameLine();
     if( ImGui::SmallButton( "×" ) ) {
         set_open( false );
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled( "Esc 逐层退出" );
-    if( g == nullptr || get_avatar().get_body().empty() ) {
-        ImGui::Separator();
-        ImGui::TextDisabled( "请先载入或开始游戏后再使用世界查看。" );
         ImGui::End();
         return;
     }
-    ImGui::TextDisabled( "悬停高亮 · 单击选格 · 再次单击执行默认动作 · 右键动作菜单" );
-    ImGui::Separator();
+    ImGui::SameLine();
+    ImGui::TextDisabled( "%s", _( "F1 键位表 · Esc 逐层退出" ) );
 
-    if( !g_selected ) {
-        ImGui::TextColored( style::warning, "未选中地块" );
-        if( g_hover ) {
-            ImGui::TextDisabled( "悬停格（点击选中）" );
-            draw_tile_contents( *g_hover );
-        } else {
-            ImGui::TextWrapped( "把鼠标移到地图上，或按方向键移动选中格。" );
-        }
-    } else {
-        draw_tile_contents( *g_selected );
+    const ImGuiStyle &style = ImGui::GetStyle();
+    const bool keybar_visible = get_option<bool>( "UI2_KEYBAR" );
+    const keybar_context key_context = context_from_state();
+    const std::string keybar_line_text = keybar_visible ? keybar_text( key_context ) : std::string();
+    const float avail_width = std::max( 1.0f, ImGui::GetContentRegionAvail().x );
+    const float keybar_text_height = keybar_visible ?
+                                     ImGui::CalcTextSize( keybar_line_text.c_str(), nullptr,
+                                             false, avail_width ).y : 0.0f;
+    const float keybar_reserve = keybar_visible ?
+                                 keybar_text_height + style.ItemSpacing.y * 3.0f + 4.0f : 0.0f;
+
+    if( !world_ready_now() ) {
         ImGui::Separator();
-        ImGui::TextDisabled( "可用动作（禁用项会显示原因）" );
-        draw_action_button( "查看", action_kind::examine, 62.0f );
-        ImGui::SameLine();
-        draw_action_button( "拾取", action_kind::pickup, 62.0f );
-        ImGui::SameLine();
-        draw_action_button( action_label( action_kind::open, *g_selected ), action_kind::open, 84.0f );
-        ImGui::SameLine();
-        draw_action_button( action_label( action_kind::close, *g_selected ), action_kind::close, 84.0f );
-        ImGui::SameLine();
-        draw_action_button( "走到", action_kind::walk_to, 62.0f );
-
-        const avatar &you = get_avatar();
-        const bool near = adjacent( you, *g_selected );
-        if( can_open_at( you, *g_selected ) ) {
-            ImGui::TextDisabled( "%s：当前可开", action_label( action_kind::open, *g_selected ) );
-        } else if( can_close_at( you, *g_selected ) ) {
-            ImGui::TextDisabled( "%s：当前可关", action_label( action_kind::close, *g_selected ) );
-        } else if( near ) {
-            ImGui::TextDisabled( "门/窗/窗帘：相邻格没有可开关的目标" );
+        const float body_height = std::max( 40.0f, ImGui::GetContentRegionAvail().y - keybar_reserve );
+        if( ImGui::BeginChild( "##world_body", ImVec2( 0.0f, body_height ), false,
+                               ImGuiWindowFlags_NoNavInputs ) ) {
+            const ImVec2 pos = ImGui::GetWindowPos();
+            const ImVec2 win = ImGui::GetWindowSize();
+            g_layout.body = layout_rect{ .x = pos.x, .y = pos.y, .width = win.x, .height = win.y };
+            ImGui::TextDisabled( "%s", _( "请先载入或开始游戏后再使用世界查看。" ) );
         }
-
-        if( !near ) {
-            ImGui::TextColored( style::warning, "距离：%d 格，查看/拾取/开门/关门需相邻",
-                                square_dist( g_selected->xy(), you.bub_pos().xy() ) );
+        ImGui::EndChild();
+        draw_key_table( display );
+        if( keybar_visible ) {
+            g_keybar_shown = keybar_line_text;
+            ImGui::Separator();
+            ImGui::TextWrapped( "%s", g_keybar_shown.c_str() );
+            g_layout.keybar = rect_from_last_item();
         }
-        ImGui::TextDisabled( "快捷键：E 查看 · G 拾取 · O 开门 · C 关门 · W 走到" );
+        ImGui::End();
+        return;
     }
 
-    if( !g_result.empty() ) {
+    ImGui::TextWrapped( "%s", _( "悬停高亮 · 单击选格 · 再次单击执行默认动作 · 右键动作菜单" ) );
+    ImGui::Separator();
+
+    const float body_height = std::max( 60.0f, ImGui::GetContentRegionAvail().y - keybar_reserve );
+    if( ImGui::BeginChild( "##world_body", ImVec2( 0.0f, body_height ), false,
+                           ImGuiWindowFlags_NoNavInputs ) ) {
+        const ImVec2 pos = ImGui::GetWindowPos();
+        const ImVec2 win = ImGui::GetWindowSize();
+        g_layout.body = layout_rect{ .x = pos.x, .y = pos.y, .width = win.x, .height = win.y };
+
+        if( !g_selected ) {
+            ImGui::TextColored( style::warning, "%s", _( "未选中地块" ) );
+            if( g_hover ) {
+                ImGui::TextDisabled( "%s", _( "悬停格（点击选中）" ) );
+                draw_tile_contents( *g_hover );
+                g_hover_actions = tile_actions_for( *g_hover );
+                draw_hover_action_directory( g_hover_actions );
+            } else {
+                ImGui::TextWrapped( "%s", _( "把鼠标移到地图上，或按方向键移动选中格。" ) );
+            }
+        } else {
+            draw_tile_contents( *g_selected );
+            ImGui::Separator();
+            ImGui::TextDisabled( "%s", _( "可用动作（禁用项悬停显示原因）" ) );
+            g_inline_actions = tile_actions_for( *g_selected );
+            draw_inline_actions( g_inline_actions );
+
+            const avatar &you = get_avatar();
+            const bool near = adjacent( you, *g_selected );
+            if( can_open_at( you, *g_selected ) ) {
+                ImGui::TextDisabled( "%s：当前可开",
+                                     action_label( action_kind::open, *g_selected ) );
+            } else if( can_close_at( you, *g_selected ) ) {
+                ImGui::TextDisabled( "%s：当前可关",
+                                     action_label( action_kind::close, *g_selected ) );
+            } else if( near ) {
+                ImGui::TextDisabled( "%s", _( "门/窗/窗帘：相邻格没有可开关的目标" ) );
+            }
+
+            if( !near ) {
+                ImGui::TextColored( style::warning, "距离：%d 格，查看/拾取/开门/关门需相邻",
+                                    square_dist( g_selected->xy(), you.bub_pos().xy() ) );
+            }
+        }
+
+        if( !g_result.empty() ) {
+            ImGui::Separator();
+            ImGui::TextColored( g_result_error ? style::danger : style::accent, "%s",
+                                g_result.c_str() );
+        }
+    }
+    ImGui::EndChild();
+
+    draw_key_table( display );
+
+    if( keybar_visible ) {
+        g_keybar_shown = keybar_line_text;
         ImGui::Separator();
-        ImGui::TextColored( g_result_error ? style::danger : style::accent, "%s",
-                            g_result.c_str() );
+        ImGui::TextWrapped( "%s", g_keybar_shown.c_str() );
+        g_layout.keybar = rect_from_last_item();
     }
 
     ImGui::End();
 
-    // Keyboard shortcuts (arrows, Shift+< / >, E/G/O/C/W) are owned by
-    // handle_key() at the SDL event layer; do not re-poll ImGui::IsKeyPressed
-    // here or a single keypress fires twice.
-    draw_context_menu();
+    // Keyboard shortcuts (arrows, Shift+< / >, E/G/O/C/W, F1, Esc, menu nav)
+    // are owned by handle_key() at the SDL event layer; draw_context_menu()
+    // falls back to ImGui keys only when no SDL key was dispatched this frame.
+    draw_context_menu( sdl_menu_key_this_frame );
 }
 
 void highlight_tile()
 {
-    if( !g_open || g == nullptr || get_avatar().get_body().empty() ) {
+    if( !g_open || !world_ready_now() ) {
         return;
     }
     if( g_selected ) {
@@ -572,11 +1512,19 @@ void highlight_tile()
 
 auto has_request() -> bool
 {
-    return g_request.kind != action_kind::none;
+    return g_request.kind != action_kind::none || ( g_open && ui2::all_bindings::is_pending() );
 }
 
 auto take_request( request &out ) -> bool
 {
+    if( g_open && ui2::all_bindings::is_pending() ) {
+        ui2::all_bindings::take();
+        out = request{};
+        if( world_ready_now() ) {
+            out.target = get_avatar().bub_pos();
+        }
+        return true;
+    }
     if( g_request.kind == action_kind::none ) {
         return false;
     }
@@ -598,8 +1546,12 @@ void reset_session()
     g_request = request{};
     g_result.clear();
     g_result_error = false;
-    g_context_requested = false;
-    g_context_open = false;
+    g_keybar_shown.clear();
+    g_inline_actions.clear();
+    g_hover_actions.clear();
+    g_layout = {};
+    clear_context_menu();
+    clear_help_layer();
 }
 
 } // namespace world
