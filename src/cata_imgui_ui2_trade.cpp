@@ -152,6 +152,8 @@ void refresh_cached_state( npc &target )
 
 void draw_pricing_list( npc_trading::trade_state &state, const npc &target, bool is_theirs )
 {
+    g_inline_row_action_query = {};
+    g_inline_row_actions.clear();
     normalize_selected_row();
     std::vector<item_pricing> &items = is_theirs ? state.theirs : state.yours;
     const std::vector<size_t> rows = visible_rows_for( items );
@@ -170,8 +172,11 @@ void draw_pricing_list( npc_trading::trade_state &state, const npc &target, bool
         } );
         const std::vector<ui2::trade::row_action_item> action_items =
             ui2::trade::row_action_items( ui2::trade::row_action_offers( action_query ) );
-        g_inline_row_action_query = action_query;
-        g_inline_row_actions = action_items;
+        const bool row_focused = g_selected_row == static_cast<int>( pos );
+        if( row_focused ) {
+            g_inline_row_action_query = action_query;
+            g_inline_row_actions = action_items;
+        }
         const auto action_item = [&action_items]( ui2::trade::row_action_id id )
         -> const ui2::trade::row_action_item * {
             const auto found = std::ranges::find( action_items, id,
@@ -185,7 +190,6 @@ void draw_pricing_list( npc_trading::trade_state &state, const npc &target, bool
         const ui2::trade::row_action_item *plus_item =
             action_item( ui2::trade::row_action_id::qty_plus );
         bool checked = cur_qty > 0;
-        const bool row_focused = g_selected_row == static_cast<int>( pos );
 
         ImGui::PushID( static_cast<int>( i ) );
         if( row_focused ) {

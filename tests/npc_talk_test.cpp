@@ -1964,8 +1964,17 @@ TEST_CASE( "trade row action catalog is shared by inline controls and context me
         fresh->set_owner( talker_npc );
         talker_npc.i_add( std::move( fresh ) );
     }
+    // Keep the list multi-row so the focused-row snapshot is tested against a
+    // non-last row, not just the loop's last iteration.
+    auto trailing = item::spawn( "rag" );
+    trailing->set_var( "trade_row_action_tag", "tail" );
+    trailing->set_owner( talker_npc );
+    talker_npc.i_add( std::move( trailing ) );
+
     int pair_index = -1;
     int pair_visible_index = -1;
+    int first_visible_index = -1;
+    int last_visible_index = -1;
     int visible_before = 0;
     const npc_trading::trade_state preview = ui2::trade::build_preview( talker_npc );
     for( std::size_t i = 0; i < preview.theirs.size(); ++i ) {
@@ -1976,11 +1985,18 @@ TEST_CASE( "trade row action catalog is shared by inline controls and context me
             pair_visible_index = visible_before;
         }
         if( !ip.locs.empty() && ip.locs.front() != nullptr ) {
+            if( first_visible_index < 0 ) {
+                first_visible_index = static_cast<int>( i );
+            }
+            last_visible_index = static_cast<int>( i );
             ++visible_before;
         }
     }
     REQUIRE( pair_index >= 0 );
     REQUIRE( pair_visible_index >= 0 );
+    REQUIRE( visible_before >= 2 );
+    REQUIRE( first_visible_index >= 0 );
+    REQUIRE( first_visible_index < last_visible_index );
 
     ui2::shell::open( ui2::shell::panel::trade );
     REQUIRE( ui2::trade::is_open() );
@@ -2003,14 +2019,22 @@ TEST_CASE( "trade row action catalog is shared by inline controls and context me
     };
     frame();
     frame();
+    REQUIRE( ui2::trade::selected_row() == 0 );
+    const ui2::trade::row_action_query first_query =
+        ui2::trade::inline_row_action_query_for_test();
+    REQUIRE( first_query.has_row );
+    CHECK( first_query.item_index == static_cast<std::size_t>( first_visible_index ) );
+    CHECK( first_query.item_index != static_cast<std::size_t>( last_visible_index ) );
 
     for( int step = 0; step < pair_visible_index; ++step ) {
         REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
     }
+    frame();
     REQUIRE( ui2::trade::selected_row() == pair_visible_index );
     const ui2::trade::row_action_query zero_query =
         ui2::trade::inline_row_action_query_for_test();
     REQUIRE( zero_query.has_row );
+    CHECK( zero_query.item_index == static_cast<std::size_t>( pair_index ) );
     REQUIRE( zero_query.max_quantity >= 2 );
     REQUIRE( zero_query.quantity == 0 );
     const std::vector<ui2::trade::row_action_item> zero_inline =

@@ -705,7 +705,8 @@ std::vector<row_action_item>
 auto row_action_query_of( const panel_state &state ) -> row_action_query
 {
     const int selected = ui2::list::true_index( state.matches, state.viewport.selected );
-    const bool has_selected = selected >= 0 && selected < static_cast<int>( state.matches.size() );
+    const bool has_selected = selected >= 0 &&
+                              selected < static_cast<int>( state.model.size() );
     const bool picked = has_selected &&
                         state.model.row( static_cast<std::size_t>( selected ) ).pick;
     return {
