@@ -2095,4 +2095,677 @@ TEST_CASE( "trade row action catalog is shared by inline controls and context me
     const ui2::trade::row_action_query restored = make_query();
     CHECK( restored.quantity == selected.quantity );
 }
+
+TEST_CASE( "trade row right-click menu shares inline actions and never commits",
+           "[ui][trade]" )
+{
+    struct trade_context_menu_cleanup {
+        ~trade_context_menu_cleanup() {
+            ui2::trade::set_open( false );
+            ui2::shell::close_all();
+            ui2::reset_session();
+            clear_all_state();
+        }
+    } cleanup;
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_all_state();
+    ui2::reset_session();
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+
+    // Give the NPC both a single non-splittable item and a splittable pair, and
+    // give the avatar a splittable pair so both tabs can be exercised.
+    auto single = item::spawn( "rag" );
+    single->set_var( "trade_ctx_tag", "npc_single" );
+    single->set_owner( talker_npc );
+    talker_npc.i_add( std::move( single ) );
+    for( auto copy = 0; copy < 3; ++copy ) {
+        auto fresh = item::spawn( "paper" );
+        fresh->set_var( "trade_ctx_tag", "npc_pair" );
+        fresh->set_owner( talker_npc );
+        talker_npc.i_add( std::move( fresh ) );
+    }
+    for( auto copy = 0; copy < 2; ++copy ) {
+        auto ours = item::spawn( "rag" );
+        ours->set_var( "trade_ctx_tag", "you_pair" );
+        ours->set_owner( you );
+        you.i_add( std::move( ours ) );
+    }
+
+    const auto count_tagged = []( const Character &who, const std::string &tag ) -> int {
+        const auto matches = who.items_with( [&tag]( const item & it ) {
+            return it.get_var( "trade_ctx_tag" ) == tag;
+        } );
+        auto total = 0;
+        for( const auto *it : matches ) {
+            total += it->count();
+        }
+        return total;
+    };
+    const auto npc_single_before = count_tagged( talker_npc, "npc_single" );
+    const auto npc_pair_before = count_tagged( talker_npc, "npc_pair" );
+    const auto you_pair_before = count_tagged( you, "you_pair" );
+    REQUIRE( npc_single_before == 1 );
+    REQUIRE( npc_pair_before >= 3 );
+    REQUIRE( you_pair_before == 2 );
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    auto &io = ImGui::GetIO();
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    const auto find_row_rect = []( int visible_row ) -> ui2::trade::trade_row_rect {
+        const auto &rects = ui2::trade::row_rects_for_test();
+        const auto found = std::ranges::find( rects, visible_row,
+                                              &ui2::trade::trade_row_rect::visible_row );
+        REQUIRE( found != rects.end() );
+        return *found;
+    };
+    const auto check_menu_matches_inline = []( const ui2::trade::trade_context_menu_state &menu ) {
+        const auto inline_query = ui2::trade::inline_row_action_query_for_test();
+        REQUIRE( inline_query.has_row );
+        const auto inline_items = ui2::trade::inline_row_actions_for_test();
+        const auto shared_items = ui2::trade::context_menu_row_actions( inline_query );
+        REQUIRE( menu.items.size() == inline_items.size() );
+        REQUIRE( inline_items.size() == shared_items.size() );
+        REQUIRE( menu.items.size() == 3 );
+        for( auto i = std::size_t{ 0 }; i < inline_items.size(); ++i ) {
+            INFO( "trade context menu item index " << i );
+            CHECK( inline_items[i].id == shared_items[i].id );
+            CHECK( inline_items[i].action_id == shared_items[i].action_id );
+            CHECK( inline_items[i].label == shared_items[i].label );
+            CHECK( inline_items[i].enabled == shared_items[i].enabled );
+            CHECK( inline_items[i].reason == shared_items[i].reason );
+            CHECK( menu.items[i].id == inline_items[i].id );
+            CHECK( menu.items[i].action_id == inline_items[i].action_id );
+            CHECK( menu.items[i].label == inline_items[i].label );
+            CHECK( menu.items[i].enabled == inline_items[i].enabled );
+            CHECK( menu.items[i].reason == inline_items[i].reason );
+            CHECK( menu.items[i].rect.x1 > menu.items[i].rect.x0 );
+            CHECK( menu.items[i].rect.y1 > menu.items[i].rect.y0 );
+        }
+        CHECK( menu.cancel_visible );
+        CHECK( menu.cancel_rect.x1 > menu.cancel_rect.x0 );
+        CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+    };
+
+    frame();
+    frame();
+    REQUIRE( ui2::trade::selected_row() == 0 );
+
+    // Locate the splittable row in the live visible list so we right-click a
+    // non-first row whenever possible.
+    auto splittable_row = -1;
+    auto single_row = -1;
+    const auto preview = ui2::trade::build_preview( talker_npc );
+    for( const auto &r : ui2::trade::row_rects_for_test() ) {
+        REQUIRE( r.item_index < preview.theirs.size() );
+        const auto &ip = preview.theirs[r.item_index];
+        const auto max_qty = ip.charges > 0 ? ip.charges : std::max( ip.count, 1 );
+        if( max_qty >= 2 && splittable_row < 0 ) {
+            splittable_row = r.visible_row;
+        } else if( max_qty == 1 && single_row < 0 ) {
+            single_row = r.visible_row;
+        }
+    }
+    REQUIRE( splittable_row >= 0 );
+    REQUIRE( single_row >= 0 );
+
+    // Move selection away from the splittable row so right click must switch
+    // selection first.
+    if( ui2::trade::selected_row() == splittable_row ) {
+        REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+        frame();
+    }
+    REQUIRE( ui2::trade::selected_row() != splittable_row );
+
+    const auto split_geom = find_row_rect( splittable_row );
+    const auto click_x = ( split_geom.text_rect.x0 + split_geom.text_rect.x1 ) * 0.5f;
+    const auto click_y = ( split_geom.text_rect.y0 + split_geom.text_rect.y1 ) * 0.5f;
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    REQUIRE( ui2::trade::selected_row() == splittable_row );
+    CHECK( ui2::trade::selected_quantity() == 0 );
+    REQUIRE( ui2::trade::context_menu_open() );
+    const auto menu = ui2::trade::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+    CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+    check_menu_matches_inline( menu );
+    // Disabled qty_minus stays visible with its shared refusal reason.
+    CHECK( menu.items[0].id == ui2::trade::row_action_id::item_toggle );
+    CHECK( menu.items[0].enabled );
+    CHECK( menu.items[1].id == ui2::trade::row_action_id::qty_minus );
+    CHECK_FALSE( menu.items[1].enabled );
+    CHECK_FALSE( menu.items[1].reason.empty() );
+    CHECK( menu.items[2].id == ui2::trade::row_action_id::qty_plus );
+    CHECK( menu.items[2].enabled );
+
+    // Clicking the disabled qty_minus entry has no effect and does not commit.
+    click_button( ImGuiMouseButton_Left,
+                  ( menu.items[1].rect.x0 + menu.items[1].rect.x1 ) * 0.5f,
+                  ( menu.items[1].rect.y0 + menu.items[1].rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_quantity() == 0 );
+    CHECK( count_tagged( talker_npc, "npc_pair" ) == npc_pair_before );
+
+    // Clicking the trailing cancel entry closes the menu without changing state.
+    click_button( ImGuiMouseButton_Left,
+                  ( menu.cancel_rect.x0 + menu.cancel_rect.x1 ) * 0.5f,
+                  ( menu.cancel_rect.y0 + menu.cancel_rect.y1 ) * 0.5f );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    CHECK_FALSE( ui2::trade::context_menu_state_for_test().open );
+    CHECK( ui2::trade::selected_row() == splittable_row );
+    CHECK( ui2::trade::selected_quantity() == 0 );
+
+    // Reopen and click qty_plus: updates quantity, closes menu, never commits.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    const auto reopened = ui2::trade::context_menu_state_for_test();
+    REQUIRE( reopened.open );
+    REQUIRE( reopened.items.size() == 3 );
+    REQUIRE( reopened.items[2].enabled );
+    click_button( ImGuiMouseButton_Left,
+                  ( reopened.items[2].rect.x0 + reopened.items[2].rect.x1 ) * 0.5f,
+                  ( reopened.items[2].rect.y0 + reopened.items[2].rect.y1 ) * 0.5f );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    CHECK( ui2::trade::selected_quantity() == 1 );
+    CHECK( ui2::trade::keybar_context_now().can_commit );
+    CHECK( count_tagged( talker_npc, "npc_pair" ) == npc_pair_before );
+    CHECK( count_tagged( talker_npc, "npc_single" ) == npc_single_before );
+
+    // Right-clicking the non-splittable row exposes both qty_minus and qty_plus
+    // disabled with their refusal reasons, and clicking outside closes cleanly.
+    const auto single_geom = find_row_rect( single_row );
+    click_button( ImGuiMouseButton_Right,
+                  ( single_geom.text_rect.x0 + single_geom.text_rect.x1 ) * 0.5f,
+                  ( single_geom.text_rect.y0 + single_geom.text_rect.y1 ) * 0.5f );
+    REQUIRE( ui2::trade::selected_row() == single_row );
+    const auto single_menu = ui2::trade::context_menu_state_for_test();
+    REQUIRE( single_menu.open );
+    check_menu_matches_inline( single_menu );
+    CHECK( single_menu.items[0].enabled );
+    CHECK_FALSE( single_menu.items[1].enabled );
+    CHECK_FALSE( single_menu.items[1].reason.empty() );
+    CHECK_FALSE( single_menu.items[2].enabled );
+    CHECK_FALSE( single_menu.items[2].reason.empty() );
+    click_button( ImGuiMouseButton_Left, 4.0f, 4.0f );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    CHECK( ui2::trade::selected_row() == single_row );
+    CHECK( count_tagged( talker_npc, "npc_pair" ) == npc_pair_before );
+    CHECK( count_tagged( talker_npc, "npc_single" ) == npc_single_before );
+
+    // Switch to the avatar's tab and confirm right click shares the same source.
+    ui2::trade::set_tab( ui2::trade::list_tab::yours );
+    frame();
+    frame();
+    REQUIRE_FALSE( ui2::trade::row_rects_for_test().empty() );
+    const auto yours_geom = ui2::trade::row_rects_for_test().front();
+    click_button( ImGuiMouseButton_Right,
+                  ( yours_geom.text_rect.x0 + yours_geom.text_rect.x1 ) * 0.5f,
+                  ( yours_geom.text_rect.y0 + yours_geom.text_rect.y1 ) * 0.5f );
+    const auto yours_menu = ui2::trade::context_menu_state_for_test();
+    REQUIRE( yours_menu.open );
+    check_menu_matches_inline( yours_menu );
+    CHECK( count_tagged( you, "you_pair" ) == you_pair_before );
+}
+
+TEST_CASE( "trade context menu blocks shortcuts and confirm key without committing",
+           "[ui][trade]" )
+{
+    struct trade_context_menu_cleanup {
+        ~trade_context_menu_cleanup() {
+            ui2::trade::set_open( false );
+            ui2::shell::close_all();
+            ui2::reset_session();
+            clear_all_state();
+        }
+    } cleanup;
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_all_state();
+    ui2::reset_session();
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    // Create 35 distinct rows (each with 2 stacked items so qty_minus/qty_plus
+    // can both be exercised) so the list has real scroll offset.
+    for( auto i = 0; i < 35; ++i ) {
+        for( auto copy = 0; copy < 2; ++copy ) {
+            auto fresh = item::spawn( "paper" );
+            fresh->set_var( "trade_scroll_row", std::to_string( i ) );
+            fresh->set_owner( talker_npc );
+            talker_npc.i_add( std::move( fresh ) );
+        }
+    }
+    const auto count_npc_papers = [&]() -> int {
+        const auto matches = talker_npc.items_with( []( const item & it ) {
+            return !it.get_var( "trade_scroll_row" ).empty();
+        } );
+        auto total = 0;
+        for( const auto *it : matches ) {
+            total += it->count();
+        }
+        return total;
+    };
+    const auto count_you_papers = [&]() -> int {
+        const auto matches = you.items_with( []( const item & it ) {
+            return !it.get_var( "trade_scroll_row" ).empty();
+        } );
+        auto total = 0;
+        for( const auto *it : matches ) {
+            total += it->count();
+        }
+        return total;
+    };
+    const auto npc_papers_before = count_npc_papers();
+    const auto you_papers_before = count_you_papers();
+    REQUIRE( npc_papers_before >= 70 );
+    REQUIRE( you_papers_before == 0 );
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    // Scroll down to row 25 and select 1 unit so can_commit is true while both
+    // qty_minus and qty_plus remain enabled.
+    for( auto i = 0; i < 25; ++i ) {
+        REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    }
+    frame();
+    frame();
+    frame();
+    const auto selected_before = ui2::trade::selected_row();
+    const auto scroll_before = ui2::trade::list_scroll_y();
+    REQUIRE( selected_before == 25 );
+    REQUIRE( scroll_before > 0.0f );
+    REQUIRE( ui2::trade::handle_key( SDLK_EQUALS, false, false ) );
+    frame();
+    const auto qty_before = ui2::trade::selected_quantity();
+    REQUIRE( qty_before == 1 );
+    REQUIRE( ui2::trade::keybar_context_now().can_commit );
+
+    const auto &rects = ui2::trade::row_rects_for_test();
+    const auto selected_rect = std::ranges::find( rects, selected_before,
+                               &ui2::trade::trade_row_rect::visible_row );
+    REQUIRE( selected_rect != rects.end() );
+    auto &io = ImGui::GetIO();
+    const auto click_x = ( selected_rect->text_rect.x0 + selected_rect->text_rect.x1 ) * 0.5f;
+    const auto click_y = ( selected_rect->text_rect.y0 + selected_rect->text_rect.y1 ) * 0.5f;
+    const auto open_menu = [&]() {
+        io.AddMousePosEvent( click_x, click_y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+        REQUIRE( ui2::trade::context_menu_open() );
+        REQUIRE( ui2::trade::context_menu_state_for_test().open );
+    };
+
+    open_menu();
+    REQUIRE( ui2::trade::context_menu_state_for_test().cursor == 0 );
+
+    // Every letter shortcut and panel action key is swallowed while the menu is
+    // open: no commit, no reset, no legacy handoff, no F1 table, no list motion.
+    const int blocked_keys[] = {
+        SDLK_E, SDLK_W, SDLK_T, SDLK_C, SDLK_D, SDLK_R, SDLK_L,
+        SDLK_SPACE, SDLK_MINUS, SDLK_EQUALS, SDLK_KP_MINUS, SDLK_KP_PLUS,
+        SDLK_LEFTBRACKET, SDLK_RIGHTBRACKET, SDLK_F1,
+    };
+    for( const auto key : blocked_keys ) {
+        INFO( "blocked trade menu key " << key );
+        CHECK( ui2::trade::handle_key( key, false, false ) );
+        CHECK( ui2::trade::context_menu_state_for_test().open );
+        CHECK( ui2::trade::selected_row() == selected_before );
+        CHECK( ui2::trade::selected_quantity() == qty_before );
+        CHECK( ui2::trade::list_scroll_y() == scroll_before );
+        CHECK_FALSE( ui2::trade::keys_help_open() );
+        CHECK_FALSE( ui2::trade::has_deferred_action() );
+        CHECK( count_npc_papers() == npc_papers_before );
+        CHECK( count_you_papers() == you_papers_before );
+    }
+    const char *blocked_texts[] = { "E", "e", "W", "T", "C", "D", "r", "l", "a", "1" };
+    for( const auto *typed : blocked_texts ) {
+        INFO( "blocked trade menu text " << typed );
+        CHECK( ui2::trade::handle_text( typed ) );
+        CHECK( ui2::trade::context_menu_state_for_test().open );
+        CHECK( ui2::trade::selected_row() == selected_before );
+        CHECK( ui2::trade::selected_quantity() == qty_before );
+        CHECK( ui2::trade::list_scroll_y() == scroll_before );
+        CHECK( count_npc_papers() == npc_papers_before );
+        CHECK( count_you_papers() == you_papers_before );
+    }
+    CHECK( ui2::trade::handle_wheel( -1.0f ) );
+    CHECK( ui2::trade::context_menu_state_for_test().open );
+    CHECK( ui2::trade::selected_row() == selected_before );
+    CHECK( ui2::trade::list_scroll_y() == scroll_before );
+    frame();
+
+    // Up/Down navigate only menu items (0 -> 1 -> 2 -> 3 cancel) without moving
+    // the trade list or scrolling it.
+    REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::trade::context_menu_state_for_test().cursor == 1 );
+    CHECK( ui2::trade::selected_row() == selected_before );
+    CHECK( ui2::trade::list_scroll_y() == scroll_before );
+    REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::trade::context_menu_state_for_test().cursor == 2 );
+    REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::trade::context_menu_state_for_test().cursor == 3 );
+    REQUIRE( ui2::trade::handle_key( SDLK_UP, false, false ) );
+    frame();
+    CHECK( ui2::trade::context_menu_state_for_test().cursor == 2 );
+    REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::trade::context_menu_state_for_test().cursor == 3 );
+
+    // Confirming Enter on the cancel entry closes only the menu and NEVER
+    // triggers trade commit even though can_commit is true.
+    REQUIRE( ui2::trade::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( ui2::trade::handle_text( "\r" ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    CHECK( ui2::trade::is_open() );
+    CHECK( ui2::trade::selected_row() == selected_before );
+    CHECK( ui2::trade::selected_quantity() == qty_before );
+    CHECK( ui2::trade::list_scroll_y() == scroll_before );
+    CHECK( count_npc_papers() == npc_papers_before );
+    CHECK( count_you_papers() == you_papers_before );
+
+    // Confirming KP_ENTER on a row action (qty_plus) executes only the row
+    // action and still never commits the trade.
+    open_menu();
+    REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    REQUIRE( ui2::trade::context_menu_state_for_test().cursor == 2 );
+    REQUIRE( ui2::trade::handle_key( SDLK_KP_ENTER, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    CHECK( ui2::trade::selected_quantity() == qty_before + 1 );
+    CHECK( count_npc_papers() == npc_papers_before );
+    CHECK( count_you_papers() == you_papers_before );
+
+    // Escape prioritizes closing only the context menu and preserves selection,
+    // quantity and scroll position without closing the trade panel.
+    open_menu();
+    REQUIRE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    CHECK_FALSE( ui2::trade::context_menu_state_for_test().open );
+    CHECK( ui2::trade::is_open() );
+    CHECK( ui2::trade::selected_row() == selected_before );
+    CHECK( ui2::trade::selected_quantity() == qty_before + 1 );
+    CHECK( ui2::trade::list_scroll_y() == scroll_before );
+    CHECK( count_npc_papers() == npc_papers_before );
+    CHECK( count_you_papers() == you_papers_before );
+
+    // Once closed, normal list navigation resumes.
+    REQUIRE( ui2::trade::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::trade::selected_row() == selected_before + 1 );
+}
+
+TEST_CASE( "trade context menu clamps inside 1920x1080 and 1366x768 displays",
+           "[ui][trade]" )
+{
+    struct trade_context_menu_cleanup {
+        ~trade_context_menu_cleanup() {
+            ui2::trade::set_open( false );
+            ui2::shell::close_all();
+            ui2::reset_session();
+            clear_all_state();
+        }
+    } cleanup;
+
+    const ImVec2 displays[] = { ImVec2( 1920.0f, 1080.0f ), ImVec2( 1366.0f, 768.0f ) };
+    for( const auto display : displays ) {
+        trade_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        auto &io = ImGui::GetIO();
+        io.DisplaySize = display;
+
+        clear_all_state();
+        ui2::reset_session();
+        dialogue d;
+        npc &talker_npc = prep_test( d );
+        avatar &you = get_avatar();
+        talker_npc.setpos( you.bub_pos() + tripoint_east );
+        talker_npc.op_of_u.owed = 100000;
+        for( auto i = 0; i < 30; ++i ) {
+            auto fresh = item::spawn( "paper" );
+            fresh->set_var( "trade_bounds_row", std::to_string( i ) );
+            fresh->set_owner( talker_npc );
+            talker_npc.i_add( std::move( fresh ) );
+        }
+
+        ui2::shell::open( ui2::shell::panel::trade );
+        REQUIRE( ui2::trade::is_open() );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            ui2::trade::draw();
+            ImGui::EndFrame();
+        };
+        frame();
+        frame();
+
+        // Pin the trade window flush with the bottom-right display corner so
+        // right-clicking the last visible row's right edge forces clamping on
+        // both axes.
+        ImGui::SetWindowPos( "交易 (实时交互)###ui2_trade_window",
+                             ImVec2( display.x - 940.0f, display.y - 560.0f ),
+                             ImGuiCond_Always );
+        frame();
+        frame();
+
+        REQUIRE_FALSE( ui2::trade::row_rects_for_test().empty() );
+        const auto last_row = ui2::trade::row_rects_for_test().back().rect;
+        const auto click_x = last_row.x1 - 2.0f;
+        const auto click_y = last_row.y1 - 2.0f;
+        io.AddMousePosEvent( click_x, click_y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+
+        const auto menu = ui2::trade::context_menu_state_for_test();
+        INFO( "display " << display.x << "x" << display.y );
+        REQUIRE( menu.open );
+        REQUIRE( menu.valid );
+        CHECK( menu.window.x0 >= 0.0f );
+        CHECK( menu.window.y0 >= 0.0f );
+        CHECK( menu.window.x1 <= display.x + 0.5f );
+        CHECK( menu.window.y1 <= display.y + 0.5f );
+        CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+        CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+        REQUIRE( menu.items.size() == 3 );
+        for( auto i = std::size_t{ 0 }; i < menu.items.size(); ++i ) {
+            const auto &item = menu.items[i];
+            CAPTURE( item.action_id );
+            CHECK( item.rect.x0 >= menu.window.x0 - 0.5f );
+            CHECK( item.rect.y0 >= menu.window.y0 - 0.5f );
+            CHECK( item.rect.x1 <= menu.window.x1 + 0.5f );
+            CHECK( item.rect.y1 <= menu.window.y1 + 0.5f );
+            CHECK( item.rect.x1 > item.rect.x0 );
+            CHECK( item.rect.y1 > item.rect.y0 );
+            CHECK_FALSE( item.label.empty() );
+            if( i > 0 ) {
+                CHECK( item.rect.y0 >= menu.items[i - 1].rect.y1 - 0.5f );
+            }
+        }
+        CHECK( menu.cancel_visible );
+        CHECK( menu.cancel_rect.x0 >= menu.window.x0 - 0.5f );
+        CHECK( menu.cancel_rect.x1 <= menu.window.x1 + 0.5f );
+        CHECK( menu.cancel_rect.y0 >= menu.items.back().rect.y1 - 0.5f );
+        CHECK( menu.cancel_rect.y1 <= menu.window.y1 + 0.5f );
+        CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+
+        REQUIRE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+        frame();
+        frame();
+        CHECK_FALSE( ui2::trade::context_menu_state_for_test().open );
+    }
+}
+
+TEST_CASE( "trade right-click menu preserves left-click selection and quantity controls",
+           "[ui][trade]" )
+{
+    struct trade_context_menu_cleanup {
+        ~trade_context_menu_cleanup() {
+            ui2::trade::set_open( false );
+            ui2::shell::close_all();
+            ui2::reset_session();
+            clear_all_state();
+        }
+    } cleanup;
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_all_state();
+    ui2::reset_session();
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    for( auto row = 0; row < 3; ++row ) {
+        for( auto copy = 0; copy < 3; ++copy ) {
+            auto fresh = item::spawn( "paper" );
+            fresh->set_var( "trade_left_row", std::to_string( row ) );
+            fresh->set_owner( talker_npc );
+            talker_npc.i_add( std::move( fresh ) );
+        }
+    }
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    auto &io = ImGui::GetIO();
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    const auto find_row_rect = []( int visible_row ) -> ui2::trade::trade_row_rect {
+        const auto &rects = ui2::trade::row_rects_for_test();
+        const auto found = std::ranges::find( rects, visible_row,
+                                              &ui2::trade::trade_row_rect::visible_row );
+        REQUIRE( found != rects.end() );
+        return *found;
+    };
+
+    frame();
+    frame();
+    REQUIRE( ui2::trade::selected_row() == 0 );
+    REQUIRE( ui2::trade::row_rects_for_test().size() >= 3 );
+
+    // Plain left click selects row 2 without opening the menu or changing qty.
+    const auto row_two = find_row_rect( 2 );
+    click_button( ImGuiMouseButton_Left,
+                  ( row_two.text_rect.x0 + row_two.text_rect.x1 ) * 0.5f,
+                  ( row_two.text_rect.y0 + row_two.text_rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_row() == 2 );
+    CHECK( ui2::trade::selected_quantity() == 0 );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+
+    // Double click selects row 1 without opening the menu or changing qty.
+    const auto row_one = find_row_rect( 1 );
+    const auto row_one_x = ( row_one.text_rect.x0 + row_one.text_rect.x1 ) * 0.5f;
+    const auto row_one_y = ( row_one.text_rect.y0 + row_one.text_rect.y1 ) * 0.5f;
+    click_button( ImGuiMouseButton_Left, row_one_x, row_one_y );
+    click_button( ImGuiMouseButton_Left, row_one_x, row_one_y );
+    CHECK( ui2::trade::selected_row() == 1 );
+    CHECK( ui2::trade::selected_quantity() == 0 );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+
+    // Inline + / - buttons and checkbox continue to adjust quantity directly.
+    const auto preview = ui2::trade::build_preview( talker_npc );
+    const auto split_it = std::ranges::find_if( ui2::trade::row_rects_for_test(),
+    []( const ui2::trade::trade_row_rect & r ) {
+        return r.plus_rect.x1 > r.plus_rect.x0 && r.minus_rect.x1 > r.minus_rect.x0;
+    } );
+    REQUIRE( split_it != ui2::trade::row_rects_for_test().end() );
+    const auto split_row = *split_it;
+    REQUIRE( split_row.item_index < preview.theirs.size() );
+    const auto &split_ip = preview.theirs[split_row.item_index];
+    const auto expected_max = split_ip.charges > 0 ? split_ip.charges :
+                              std::max( split_ip.count, 1 );
+    REQUIRE( expected_max >= 2 );
+    REQUIRE( split_row.checkbox_rect.x1 > split_row.checkbox_rect.x0 );
+    click_button( ImGuiMouseButton_Left,
+                  ( split_row.plus_rect.x0 + split_row.plus_rect.x1 ) * 0.5f,
+                  ( split_row.plus_rect.y0 + split_row.plus_rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_row() == split_row.visible_row );
+    CHECK( ui2::trade::selected_quantity() == 1 );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+
+    click_button( ImGuiMouseButton_Left,
+                  ( split_row.plus_rect.x0 + split_row.plus_rect.x1 ) * 0.5f,
+                  ( split_row.plus_rect.y0 + split_row.plus_rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_quantity() == 2 );
+
+    click_button( ImGuiMouseButton_Left,
+                  ( split_row.minus_rect.x0 + split_row.minus_rect.x1 ) * 0.5f,
+                  ( split_row.minus_rect.y0 + split_row.minus_rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_quantity() == 1 );
+
+    // Checkbox toggles the row off (qty -> 0) and back to max.
+    click_button( ImGuiMouseButton_Left,
+                  ( split_row.checkbox_rect.x0 + split_row.checkbox_rect.x1 ) * 0.5f,
+                  ( split_row.checkbox_rect.y0 + split_row.checkbox_rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_quantity() == 0 );
+    click_button( ImGuiMouseButton_Left,
+                  ( split_row.checkbox_rect.x0 + split_row.checkbox_rect.x1 ) * 0.5f,
+                  ( split_row.checkbox_rect.y0 + split_row.checkbox_rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_quantity() == expected_max );
+
+    // Right click opens the menu and Escape returns cleanly to left-click use.
+    const auto row_zero = find_row_rect( 0 );
+    click_button( ImGuiMouseButton_Right,
+                  ( row_zero.text_rect.x0 + row_zero.text_rect.x1 ) * 0.5f,
+                  ( row_zero.text_rect.y0 + row_zero.text_rect.y1 ) * 0.5f );
+    REQUIRE( ui2::trade::context_menu_open() );
+    CHECK( ui2::trade::selected_row() == 0 );
+    REQUIRE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    click_button( ImGuiMouseButton_Left,
+                  ( row_two.text_rect.x0 + row_two.text_rect.x1 ) * 0.5f,
+                  ( row_two.text_rect.y0 + row_two.text_rect.y1 ) * 0.5f );
+    CHECK( ui2::trade::selected_row() == 2 );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+}
 #endif

@@ -174,6 +174,8 @@ auto reopen_key_table_after_all_bindings() -> void;
 
 /// Event-layer routing. Returns true when the panel owns the event.
 auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
+auto handle_text( const char *text ) -> bool;
+auto handle_wheel( float delta ) -> bool;
 
 /// Index into the active tab's visible pricing rows, or -1 when there are none.
 auto selected_row() -> int;
@@ -253,6 +255,64 @@ auto activate_row_action( const row_action_query &query, row_action_id id ) -> b
 /// read.
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;
 auto inline_row_action_query_for_test() -> row_action_query;
+
+/// Pixel rectangle in ImGui draw space. Kept free of imgui.h so the header
+/// stays safe for every translation unit that includes it.
+struct context_menu_rect {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
+
+/// One visible trade pricing row's clickable geometry from the last drawn frame.
+struct trade_row_rect {
+    int visible_row = -1;
+    std::size_t item_index = 0;
+    bool is_theirs = true;
+    context_menu_rect rect;
+    context_menu_rect checkbox_rect;
+    context_menu_rect minus_rect;
+    context_menu_rect plus_rect;
+    context_menu_rect text_rect;
+};
+
+/// Test hook: row rectangles the last drawn frame submitted, so a regression
+/// can click the real row geometry instead of hard-coded pixels.
+auto row_rects_for_test() -> const std::vector<trade_row_rect>&; // *NOPAD*
+
+/// One row-action entry as shown in the right-click menu. The id, label,
+/// availability and refusal reason are copied verbatim from the shared row
+/// action list; the rect is the drawn menu item's rectangle.
+struct context_menu_item_state {
+    row_action_id id = row_action_id::item_toggle;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+    context_menu_rect rect;
+};
+
+/// Right-click menu telemetry from the last drawn frame. `items` are the row
+/// actions in inline-control order (disabled entries included); the trailing
+/// "取消" entry is recorded separately because it is not a row action. `cursor`
+/// indexes `items`, or `items.size()` for the cancel entry, and -1 when none.
+struct trade_context_menu_state {
+    bool valid = false;
+    bool open = false;
+    int cursor = -1;
+    context_menu_rect pointer;
+    context_menu_rect window;
+    std::vector<context_menu_item_state> items;
+    bool cancel_visible = false;
+    context_menu_rect cancel_rect;
+};
+
+/// State of the row right-click menu from the last drawn frame.
+auto context_menu_state_for_test() -> const trade_context_menu_state&; // *NOPAD*
+
+/// True while the right-click menu owns panel keyboard/mouse input.
+auto context_menu_open() -> bool;
 
 /// Y scroll of the trade detail/list child in the last drawn frame. The F1
 /// modal must not move it.

@@ -16,6 +16,7 @@
 #include "avatar.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_layout.h"
+#include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_text.h"
 #include "game.h"
 #include "item.h"
@@ -60,10 +61,71 @@ bool g_tab_switch_requested = false;
 // closing the table must not move it.
 float g_list_scroll_y = 0.0f;
 // The row-action list and query the inline row controls read in the last drawn
-// row. Kept for the same-source regression against the future right-click menu
-// entry point.
+// row. Kept for the same-source regression against the right-click menu.
 std::vector<ui2::trade::row_action_item> g_inline_row_actions;
 ui2::trade::row_action_query g_inline_row_action_query;
+
+// Row right-click context menu. One popup id serves every row: a right click
+// selects the row, remembers the pointer and opens the menu after the detail
+// child, so its geometry is not clipped by the list. The items come from the
+// same row_action_items() catalog the inline controls draw, and never commit
+// the trade.
+bool g_context_menu_requested = false;
+bool g_context_menu_close_requested = false;
+bool g_context_menu_open = false;
+// A real SDL key was already dispatched by handle_key() since the last frame,
+// so draw() must not replay the same press through ImGui::IsKeyPressed().
+bool g_context_menu_sdl_key_seen = false;
+bool g_swallow_enter_text = false;
+ImVec2 g_context_menu_pos( 0.0f, 0.0f );
+ImVec2 g_context_menu_last_size( 0.0f, 0.0f );
+int g_context_menu_cursor = -1;
+ui2::trade::trade_context_menu_state g_context_menu_state;
+std::vector<ui2::trade::trade_row_rect> g_row_rects;
+
+auto context_menu_active() -> bool
+{
+    return g_context_menu_open || g_context_menu_requested ||
+           g_context_menu_close_requested;
+}
+
+auto clear_context_menu() -> void
+{
+    g_context_menu_requested = false;
+    g_context_menu_close_requested = false;
+    g_context_menu_open = false;
+    g_context_menu_sdl_key_seen = false;
+    g_swallow_enter_text = false;
+    g_context_menu_pos = ImVec2( 0.0f, 0.0f );
+    g_context_menu_last_size = ImVec2( 0.0f, 0.0f );
+    g_context_menu_cursor = -1;
+    g_context_menu_state = {};
+    g_row_rects.clear();
+}
+
+auto rect_from_imvec( const ImVec2 &min_pt, const ImVec2 &max_pt ) -> ui2::trade::context_menu_rect
+{
+    return {
+        .x0 = min_pt.x,
+        .y0 = min_pt.y,
+        .x1 = max_pt.x,
+        .y1 = max_pt.y,
+    };
+}
+
+auto clip_rect_to( const ui2::trade::context_menu_rect &rect,
+                   const ImVec2 &clip_min, const ImVec2 &clip_max ) -> ui2::trade::context_menu_rect
+{
+    if( rect.x1 <= rect.x0 || rect.y1 <= rect.y0 ) {
+        return {};
+    }
+    return {
+        .x0 = std::max( rect.x0, clip_min.x ),
+        .y0 = std::max( rect.y0, clip_min.y ),
+        .x1 = std::min( rect.x1, clip_max.x ),
+        .y1 = std::min( rect.y1, clip_max.y ),
+    };
+}
 
 // One source for the trade status lines shared by the buttons and the keyboard
 // dispatch; each call resolves the current translation at use time.
@@ -197,43 +259,134 @@ void draw_pricing_list( npc_trading::trade_state &state, const npc &target, bool
         } else {
             ImGui::TextDisabled( " " );
         }
+        auto row_min = ImGui::GetItemRectMin();
+        auto row_max = ImGui::GetItemRectMax();
+        const auto extend_row_rect = [&]() {
+            const auto item_min = ImGui::GetItemRectMin();
+            const auto item_max = ImGui::GetItemRectMax();
+            row_min.x = std::min( row_min.x, item_min.x );
+            row_min.y = std::min( row_min.y, item_min.y );
+            row_max.x = std::max( row_max.x, item_max.x );
+            row_max.y = std::max( row_max.y, item_max.y );
+        };
+        auto row_right_clicked = ImGui::IsItemClicked( ImGuiMouseButton_Right );
+
         ImGui::SameLine();
-        if( ImGui::Checkbox( "##sel", &checked ) ) {
+        if( ImGui::Checkbox( "##sel", &checked ) && !context_menu_active() ) {
             g_selected_row = static_cast<int>( pos );
             if( toggle_item != nullptr && toggle_item->enabled ) {
                 ui2::trade::activate_row_action( action_query, toggle_item->id );
             }
         }
+        const auto checkbox_rect = rect_from_imvec( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+        extend_row_rect();
+        row_right_clicked = row_right_clicked || ImGui::IsItemClicked( ImGuiMouseButton_Right );
+
+        auto minus_rect = ui2::trade::context_menu_rect{};
+        auto plus_rect = ui2::trade::context_menu_rect{};
         if( max_qty > 1 ) {
             ImGui::SameLine();
             ImGui::BeginDisabled( minus_item == nullptr || !minus_item->enabled );
-            if( ImGui::SmallButton( minus_item != nullptr ? minus_item->label.c_str() : "" ) ) {
+            if( ImGui::SmallButton( minus_item != nullptr ? minus_item->label.c_str() : "" ) &&
+                !context_menu_active() ) {
                 g_selected_row = static_cast<int>( pos );
                 if( minus_item != nullptr && minus_item->enabled ) {
                     ui2::trade::activate_row_action( action_query, minus_item->id );
                 }
             }
+            if( minus_item != nullptr && !minus_item->enabled && !minus_item->reason.empty() &&
+                ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                ImGui::SetTooltip( "%s", minus_item->reason.c_str() );
+            }
             ImGui::EndDisabled();
+            minus_rect = rect_from_imvec( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+            extend_row_rect();
+            row_right_clicked = row_right_clicked || ImGui::IsItemClicked( ImGuiMouseButton_Right );
+
             ImGui::SameLine();
             ImGui::Text( "%d/%d", cur_qty, max_qty );
+            extend_row_rect();
+            row_right_clicked = row_right_clicked || ImGui::IsItemClicked( ImGuiMouseButton_Right );
+
             ImGui::SameLine();
             ImGui::BeginDisabled( plus_item == nullptr || !plus_item->enabled );
-            if( ImGui::SmallButton( plus_item != nullptr ? plus_item->label.c_str() : "" ) ) {
+            if( ImGui::SmallButton( plus_item != nullptr ? plus_item->label.c_str() : "" ) &&
+                !context_menu_active() ) {
                 g_selected_row = static_cast<int>( pos );
                 if( plus_item != nullptr && plus_item->enabled ) {
                     ui2::trade::activate_row_action( action_query, plus_item->id );
                 }
             }
+            if( plus_item != nullptr && !plus_item->enabled && !plus_item->reason.empty() &&
+                ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                ImGui::SetTooltip( "%s", plus_item->reason.c_str() );
+            }
             ImGui::EndDisabled();
+            plus_rect = rect_from_imvec( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+            extend_row_rect();
+            row_right_clicked = row_right_clicked || ImGui::IsItemClicked( ImGuiMouseButton_Right );
         }
         ImGui::SameLine();
         const double unit_val = static_cast<double>( ip.price ) / 100.0;
         const double total_val = unit_val * max_qty;
         const int weight_g = units::to_gram( ip.weight );
         const int vol_ml = units::to_milliliter( ip.vol );
-        ImGui::Text( "%s x%d  │  单价 $%.2f / 小计 $%.2f  │  %dg / %dml",
-                     name.c_str(), max_qty, unit_val, total_val,
-                     weight_g, vol_ml );
+        char row_text[512];
+        std::snprintf( row_text, sizeof( row_text ),
+                       "%s x%d  │  单价 $%.2f / 小计 $%.2f  │  %dg / %dml##trade_row",
+                       name.c_str(), max_qty, unit_val, total_val,
+                       weight_g, vol_ml );
+        const auto row_clicked = ImGui::Selectable( row_text, row_focused );
+        const auto text_rect = rect_from_imvec( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+        extend_row_rect();
+        row_right_clicked = row_right_clicked || ImGui::IsItemClicked( ImGuiMouseButton_Right );
+
+        const auto clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
+        const auto clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
+        const auto clipped = ui2::trade::trade_row_rect{
+            .visible_row = static_cast<int>( pos ),
+            .item_index = i,
+            .is_theirs = is_theirs,
+            .rect = clip_rect_to( rect_from_imvec( row_min, row_max ), clip_min, clip_max ),
+            .checkbox_rect = clip_rect_to( checkbox_rect, clip_min, clip_max ),
+            .minus_rect = clip_rect_to( minus_rect, clip_min, clip_max ),
+            .plus_rect = clip_rect_to( plus_rect, clip_min, clip_max ),
+            .text_rect = clip_rect_to( text_rect, clip_min, clip_max ),
+        };
+        const auto rect_visible = clipped.rect.x1 > clipped.rect.x0 &&
+                                  clipped.rect.y1 > clipped.rect.y0;
+        if( rect_visible ) {
+            g_row_rects.push_back( clipped );
+        }
+        if( !row_right_clicked && rect_visible &&
+            ImGui::IsWindowHovered( ImGuiHoveredFlags_AllowWhenBlockedByActiveItem ) &&
+            ImGui::IsMouseClicked( ImGuiMouseButton_Right ) ) {
+            const auto mouse = ImGui::GetIO().MousePos;
+            if( mouse.x >= clipped.rect.x0 && mouse.x <= clipped.rect.x1 &&
+                mouse.y >= clipped.rect.y0 && mouse.y <= clipped.rect.y1 ) {
+                row_right_clicked = true;
+            }
+        }
+        // While the menu is up the list behind it stays frozen: a click outside
+        // closes the menu without changing selection or running any action.
+        if( !context_menu_active() ) {
+            if( row_clicked ) {
+                g_selected_row = static_cast<int>( pos );
+            }
+            if( row_right_clicked ) {
+                // Right click selects the row without running a row action or
+                // committing the trade, then opens the shared-catalog menu at
+                // the pointer.
+                g_selected_row = static_cast<int>( pos );
+                g_inline_row_action_query = action_query;
+                g_inline_row_actions = action_items;
+                g_context_menu_pos = ImGui::GetIO().MousePos;
+                g_context_menu_last_size = ImVec2( 0.0f, 0.0f );
+                g_context_menu_requested = true;
+                g_context_menu_close_requested = false;
+                g_context_menu_cursor = -1;
+            }
+        }
         if( row_focused && g_scroll_to_row ) {
             // Only a navigation key asks for this; F1/Escape never do.
             ImGui::SetScrollHereY( 0.5f );
@@ -271,6 +424,26 @@ auto selected_pricing_row() -> item_pricing * // *NOPAD*
         return nullptr;
     }
     return &active_items()[rows[g_selected_row]];
+}
+
+/// The query the active tab's selected pricing row offers. Both inline row
+/// controls and the right-click menu read this single source.
+auto row_action_query_now() -> ui2::trade::row_action_query
+{
+    if( !g_state_valid || g_cached_npc != g_selected || g_selected == nullptr ) {
+        return {};
+    }
+    const auto is_theirs = g_tab == ui2::trade::list_tab::theirs;
+    const auto rows = visible_rows_for( is_theirs ? g_state.theirs : g_state.yours );
+    if( g_selected_row < 0 || g_selected_row >= static_cast<int>( rows.size() ) ) {
+        return {};
+    }
+    return ui2::trade::make_row_action_query( {
+        .state = &g_state,
+        .target = g_selected,
+        .is_theirs = is_theirs,
+        .item_index = rows[static_cast<std::size_t>( g_selected_row )],
+    } );
 }
 
 void toggle_selected_item()
@@ -334,6 +507,7 @@ void set_open( bool open )
         g_tab_switch_requested = false;
         g_inline_row_actions.clear();
         g_inline_row_action_query = {};
+        clear_context_menu();
     }
 }
 
@@ -358,6 +532,7 @@ void reset_session()
     g_list_scroll_y = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
+    clear_context_menu();
 }
 
 void set_tab( list_tab tab )
@@ -366,6 +541,7 @@ void set_tab( list_tab tab )
         g_tab = tab;
         g_selected_row = 0;
         g_tab_switch_requested = true;
+        clear_context_menu();
     }
 }
 
@@ -629,6 +805,87 @@ auto inline_row_action_query_for_test() -> row_action_query
 {
     return g_inline_row_action_query;
 }
+
+auto row_rects_for_test() -> const std::vector<trade_row_rect>& // *NOPAD*
+{
+    return g_row_rects;
+}
+
+auto context_menu_state_for_test() -> const trade_context_menu_state& // *NOPAD*
+{
+    return g_context_menu_state;
+}
+
+auto context_menu_open() -> bool
+{
+    return context_menu_active();
+}
+
+namespace
+{
+
+auto context_menu_entry_enabled( const std::vector<row_action_item> &items, int index ) -> bool
+{
+    if( index < 0 || index > static_cast<int>( items.size() ) ) {
+        return false;
+    }
+    // The final entry is the always-available cancel item.
+    if( index == static_cast<int>( items.size() ) ) {
+        return true;
+    }
+    return items[static_cast<std::size_t>( index )].enabled;
+}
+
+auto context_menu_first_enabled( const std::vector<row_action_item> &items ) -> int
+{
+    for( auto index = 0; index < static_cast<int>( items.size() ); ++index ) {
+        if( items[static_cast<std::size_t>( index )].enabled ) {
+            return index;
+        }
+    }
+    return static_cast<int>( items.size() );
+}
+
+auto context_menu_move_cursor( const std::vector<row_action_item> &items, int delta ) -> void
+{
+    const auto total = static_cast<int>( items.size() ) + 1;
+    if( total <= 0 || delta == 0 ) {
+        return;
+    }
+    auto start = g_context_menu_cursor;
+    if( start < 0 || start >= total ) {
+        start = delta > 0 ? -1 : total;
+    }
+    for( auto step = 1; step <= total; ++step ) {
+        auto index = ( start + delta * step ) % total;
+        if( index < 0 ) {
+            index += total;
+        }
+        if( context_menu_entry_enabled( items, index ) ) {
+            g_context_menu_cursor = index;
+            return;
+        }
+    }
+}
+
+auto context_menu_activate_cursor( const row_action_query &query,
+                                   const std::vector<row_action_item> &items ) -> void
+{
+    const auto cursor = g_context_menu_cursor;
+    if( !context_menu_entry_enabled( items, cursor ) ) {
+        return;
+    }
+    if( cursor == static_cast<int>( items.size() ) ) {
+        g_context_menu_close_requested = true;
+        return;
+    }
+    // Row context menu actions only edit row selection/quantity and never
+    // commit the trade.
+    activate_row_action( query, items[static_cast<std::size_t>( cursor )].id );
+    g_context_menu_close_requested = true;
+}
+
+} // namespace
 
 bool has_selected_items( const npc_trading::trade_state &state )
 {
@@ -939,6 +1196,34 @@ auto handle_key( int sdl_key, bool /*shift*/, bool /*num_lock*/ ) -> bool
     if( !g_open ) {
         return false;
     }
+    if( context_menu_active() ) {
+        // The row menu owns the keyboard while it is up: letters, panel action
+        // keys and trade confirmation never reach the panel behind it. Only
+        // menu navigation, menu confirm and a layered Escape are dispatched.
+        g_context_menu_sdl_key_seen = true;
+        const auto query = row_action_query_now();
+        const auto menu_items = context_menu_row_actions( query );
+        switch( sdl_key ) {
+            case SDLK_ESCAPE:
+                g_context_menu_close_requested = true;
+                break;
+            case SDLK_UP:
+                context_menu_move_cursor( menu_items, -1 );
+                break;
+            case SDLK_DOWN:
+                context_menu_move_cursor( menu_items, 1 );
+                break;
+            case SDLK_RETURN:
+            case SDLK_RETURN2:
+            case SDLK_KP_ENTER:
+                g_swallow_enter_text = true;
+                context_menu_activate_cursor( query, menu_items );
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
     // The catalog is also the one key map: the bar's label and this lookup are
     // the same entry, so a displayed key cannot be unmapped or vice versa.
     std::optional<key_id> id;
@@ -1044,6 +1329,33 @@ auto handle_key( int sdl_key, bool /*shift*/, bool /*num_lock*/ ) -> bool
     return false;
 }
 
+auto handle_text( const char *text ) -> bool
+{
+    if( !g_open ) {
+        return false;
+    }
+    if( context_menu_active() ) {
+        g_swallow_enter_text = false;
+        return true;
+    }
+    if( g_swallow_enter_text ) {
+        g_swallow_enter_text = false;
+        const auto typed = std::string( text != nullptr ? text : "" );
+        if( typed == "\r" || typed == "\n" ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+auto handle_wheel( float /*delta*/ ) -> bool
+{
+    if( !g_open ) {
+        return false;
+    }
+    return context_menu_active();
+}
+
 auto selected_row() -> int
 {
     return g_selected_row;
@@ -1073,6 +1385,9 @@ void draw()
     if( ui2::all_bindings::take_reopen_request() ) {
         g_help_requested = true;
     }
+    g_row_rects.clear();
+    const auto sdl_menu_key_this_frame = g_context_menu_sdl_key_seen;
+    g_context_menu_sdl_key_seen = false;
 
     ImGui::SetNextWindowPos( ImVec2( 12.0f, 132.0f ), ImGuiCond_FirstUseEver );
     ImGui::SetNextWindowSize( ImVec2( 940.0f, 560.0f ), ImGuiCond_FirstUseEver );
@@ -1082,11 +1397,13 @@ void draw()
         g_help_requested = false;
         g_help_shown = false;
         g_keybar_shown.clear();
+        clear_context_menu();
         ImGui::End();
         return;
     }
 
     if( g == nullptr ) {
+        clear_context_menu();
         ImGui::TextDisabled( "世界尚未载入。" );
         ImGui::End();
         return;
@@ -1097,6 +1414,7 @@ void draw()
         g_selected = nearby.empty() ? nullptr : nearby.front();
         g_state_valid = false;
         g_selected_row = -1;
+        clear_context_menu();
     }
 
     ImGui::SetNextItemWidth( 240.0f );
@@ -1104,7 +1422,7 @@ void draw()
                               g_filter, IM_ARRAYSIZE( g_filter ) );
     if( g_filter[0] != '\0' ) {
         ImGui::SameLine();
-        if( ImGui::Button( "清空" ) ) {
+        if( ImGui::Button( "清空" ) && !context_menu_active() ) {
             g_filter[0] = '\0';
         }
     }
@@ -1125,7 +1443,8 @@ void draw()
     const float inner_height = std::max( 1.0f,
                                          ImGui::GetContentRegionAvail().y - keybar_height );
 
-    ImGui::BeginChild( "##trade_npc_list", ImVec2( 240.0f, inner_height ), true );
+    const auto child_flags = context_menu_active() ? ImGuiWindowFlags_NoScrollWithMouse : 0;
+    ImGui::BeginChild( "##trade_npc_list", ImVec2( 240.0f, inner_height ), true, child_flags );
     if( nearby.empty() ) {
         // Long CJK prompts exceed the 240 px column on one line: wrap at the
         // child's right edge instead of letting the text clip.
@@ -1141,7 +1460,7 @@ void draw()
             char label[256];
             std::snprintf( label, sizeof( label ), "%s [%s · %d格]##npc_%zu",
                            guy->get_name().c_str(), tag, dist, i );
-            if( ImGui::Selectable( label, g_selected == guy ) ) {
+            if( ImGui::Selectable( label, g_selected == guy ) && !context_menu_active() ) {
                 g_selected = guy;
                 g_state_valid = false;
                 g_status_msg.clear();
@@ -1152,8 +1471,9 @@ void draw()
     ImGui::EndChild();
 
     ImGui::SameLine();
-    ImGui::BeginChild( "##trade_detail", ImVec2( 0.0f, inner_height ), true );
+    ImGui::BeginChild( "##trade_detail", ImVec2( 0.0f, inner_height ), true, child_flags );
     if( g_selected == nullptr ) {
+        clear_context_menu();
         ImGui::TextDisabled( "选择左侧 NPC 进行实时交易。" );
     } else {
         npc &target = *g_selected;
@@ -1170,7 +1490,7 @@ void draw()
                             target.get_name().c_str() );
         ImGui::SameLine();
         ImGui::BeginDisabled( !acceptable );
-        if( ImGui::Button( "确认交易" ) ) {
+        if( ImGui::Button( "确认交易" ) && !context_menu_active() ) {
             if( commit_trade( g_state, target ) ) {
                 refresh_cached_state( target );
                 g_status_msg = status_trade_committed();
@@ -1180,12 +1500,12 @@ void draw()
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if( ImGui::Button( "重置选择" ) ) {
+        if( ImGui::Button( "重置选择" ) && !context_menu_active() ) {
             refresh_cached_state( target );
             g_status_msg = status_selection_reset();
         }
         ImGui::SameLine();
-        if( ImGui::Button( "打开完整交易界面…" ) ) {
+        if( ImGui::Button( "打开完整交易界面…" ) && !context_menu_active() ) {
             g_pending_legacy_trade = &target;
         }
 
@@ -1230,6 +1550,157 @@ void draw()
     }
     g_list_scroll_y = ImGui::GetScrollY();
     ImGui::EndChild();
+
+    // Row right-click menu. One popup id serves every row: a right click
+    // selects the row and opens the menu here, after the detail child, so its
+    // geometry is not clipped. Every action entry comes from the same shared
+    // row-action list the inline row controls read; "取消" is the trailing
+    // entry. Interacting with the menu never commits the trade.
+    {
+        g_context_menu_state = {};
+        g_context_menu_state.pointer = {
+            .x0 = g_context_menu_pos.x, .y0 = g_context_menu_pos.y,
+            .x1 = g_context_menu_pos.x, .y1 = g_context_menu_pos.y,
+        };
+        const auto *row_menu_id = "##trade_row_context";
+        const auto opened_now = g_context_menu_requested;
+        if( opened_now ) {
+            g_context_menu_requested = false;
+            ImGui::OpenPopup( row_menu_id );
+        }
+        if( opened_now || g_context_menu_open || g_context_menu_close_requested ) {
+            const auto menu_query = row_action_query_now();
+            const auto menu_items = context_menu_row_actions( menu_query );
+            if( opened_now ) {
+                g_context_menu_cursor = context_menu_first_enabled( menu_items );
+            }
+            if( !sdl_menu_key_this_frame && g_context_menu_open ) {
+                // Tests and platforms that deliver keys to ImGui directly still
+                // navigate the menu. Real SDL input already ran handle_key()
+                // this frame, so it is never applied twice.
+                if( ImGui::IsKeyPressed( ImGuiKey_Escape, false ) ) {
+                    g_context_menu_close_requested = true;
+                } else if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, false ) ) {
+                    context_menu_move_cursor( menu_items, -1 );
+                } else if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, false ) ) {
+                    context_menu_move_cursor( menu_items, 1 );
+                } else if( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
+                           ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ) {
+                    context_menu_activate_cursor( menu_query, menu_items );
+                }
+            }
+            const auto *cancel_label = _( "取消" );
+            const auto &menu_style = ImGui::GetStyle();
+            auto text_width = ImGui::CalcTextSize( cancel_label ).x;
+            for( const auto &item : menu_items ) {
+                text_width = std::max( text_width,
+                                       ImGui::CalcTextSize( item.label.c_str() ).x );
+            }
+            // Conservative estimate used only for clamping: the popup still
+            // auto-sizes itself, and the extra padding keeps the whole window
+            // inside the display on both bottom and right edges.
+            const auto estimate = ImVec2(
+                std::max( text_width + menu_style.FramePadding.x * 2.0f +
+                          menu_style.WindowPadding.x * 2.0f + 64.0f,
+                          g_context_menu_last_size.x ),
+                std::max( ( static_cast<float>( menu_items.size() ) + 1.0f ) *
+                          ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
+                          menu_style.WindowPadding.y * 2.0f + 32.0f,
+                          g_context_menu_last_size.y ) );
+            const auto menu_display = ImGui::GetIO().DisplaySize;
+            auto menu_pos = ImVec2( g_context_menu_pos.x, g_context_menu_pos.y );
+            if( menu_pos.x + estimate.x > menu_display.x ) {
+                menu_pos.x = g_context_menu_pos.x - estimate.x;
+            }
+            if( menu_pos.y + estimate.y > menu_display.y ) {
+                menu_pos.y = g_context_menu_pos.y - estimate.y;
+            }
+            menu_pos.x = std::clamp( menu_pos.x, 0.0f,
+                                     std::max( 0.0f, menu_display.x - estimate.x ) );
+            menu_pos.y = std::clamp( menu_pos.y, 0.0f,
+                                     std::max( 0.0f, menu_display.y - estimate.y ) );
+            ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
+            if( ImGui::BeginPopup( row_menu_id ) ) {
+                g_context_menu_state.valid = true;
+                const auto win_pos = ImGui::GetWindowPos();
+                const auto win_size = ImGui::GetWindowSize();
+                g_context_menu_last_size = win_size;
+                g_context_menu_state.window = {
+                    .x0 = win_pos.x, .y0 = win_pos.y,
+                    .x1 = win_pos.x + win_size.x, .y1 = win_pos.y + win_size.y,
+                };
+                if( g_context_menu_cursor < 0 ||
+                    g_context_menu_cursor > static_cast<int>( menu_items.size() ) ) {
+                    g_context_menu_cursor = context_menu_first_enabled( menu_items );
+                }
+                auto close_requested = g_context_menu_close_requested;
+                for( auto index = std::size_t{ 0 }; index < menu_items.size(); ++index ) {
+                    const auto &item = menu_items[index];
+                    ImGui::BeginDisabled( !item.enabled );
+                    const auto chosen = ImGui::MenuItem( item.label.c_str() );
+                    if( !item.enabled && !item.reason.empty() &&
+                        ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                        ImGui::SetTooltip( "%s", item.reason.c_str() );
+                    }
+                    ImGui::EndDisabled();
+                    const auto item_min = ImGui::GetItemRectMin();
+                    const auto item_max = ImGui::GetItemRectMax();
+                    g_context_menu_state.items.push_back( {
+                        .id = item.id,
+                        .action_id = item.action_id,
+                        .label = item.label,
+                        .enabled = item.enabled,
+                        .reason = item.reason,
+                        .rect = { .x0 = item_min.x, .y0 = item_min.y,
+                                  .x1 = item_max.x, .y1 = item_max.y },
+                    } );
+                    if( g_context_menu_cursor == static_cast<int>( index ) ) {
+                        ImGui::GetWindowDrawList()->AddRect(
+                            item_min, item_max, ImGui::GetColorU32( style::accent ),
+                            0.0f, 0, 1.5f );
+                    }
+                    if( chosen && !close_requested && item.enabled ) {
+                        activate_row_action( menu_query, item.id );
+                        g_context_menu_close_requested = true;
+                        close_requested = true;
+                    }
+                }
+                ImGui::Separator();
+                const auto cancel_chosen = ImGui::MenuItem( cancel_label );
+                const auto cancel_min = ImGui::GetItemRectMin();
+                const auto cancel_max = ImGui::GetItemRectMax();
+                g_context_menu_state.cancel_visible = true;
+                g_context_menu_state.cancel_rect = {
+                    .x0 = cancel_min.x, .y0 = cancel_min.y,
+                    .x1 = cancel_max.x, .y1 = cancel_max.y,
+                };
+                if( g_context_menu_cursor == static_cast<int>( menu_items.size() ) ) {
+                    ImGui::GetWindowDrawList()->AddRect(
+                        cancel_min, cancel_max, ImGui::GetColorU32( style::accent ),
+                        0.0f, 0, 1.5f );
+                }
+                if( cancel_chosen || close_requested ) {
+                    g_context_menu_close_requested = true;
+                }
+                if( g_context_menu_close_requested ) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            g_context_menu_open = ImGui::IsPopupOpen( row_menu_id );
+            if( !g_context_menu_open ) {
+                g_context_menu_cursor = -1;
+                g_context_menu_last_size = ImVec2( 0.0f, 0.0f );
+            }
+            g_context_menu_close_requested = false;
+        } else {
+            g_context_menu_open = false;
+            g_context_menu_cursor = -1;
+            g_context_menu_close_requested = false;
+        }
+        g_context_menu_state.open = g_context_menu_open;
+        g_context_menu_state.cursor = g_context_menu_cursor;
+    }
 
     // F1 key table. It renders the same catalog the dispatch gate reads, so a
     // listed key cannot be a key the panel stopped handling. Escape or F1
