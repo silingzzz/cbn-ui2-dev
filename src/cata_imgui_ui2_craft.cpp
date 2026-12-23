@@ -222,15 +222,12 @@ void refresh_model()
     }
     ui2::list::clamp_view( g_viewport, g_matches.size() );
     if( !g_matches.empty() ) {
+        // Do not re-anchor the selection every frame: starting a craft deducts
+        // components, which can make the selected recipe disappear from the
+        // craftable set mid-activity. Only follow the selection when it is
+        // still visible; when the filter itself changed it was reset above.
         const int display = display_of_selected();
-        if( display < 0 ) {
-            g_viewport.selected = std::clamp(
-                                      g_viewport.selected, 0,
-                                      static_cast<int>( g_matches.size() ) - 1 );
-            const auto source = static_cast<std::size_t>(
-                                    g_matches[static_cast<std::size_t>( g_viewport.selected )] );
-            g_selected = g_candidates[source];
-        } else if( g_viewport.selected != display ) {
+        if( display >= 0 && g_viewport.selected != display ) {
             g_viewport.focus( display );
         }
     }

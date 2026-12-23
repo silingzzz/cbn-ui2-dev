@@ -1680,4 +1680,63 @@ TEST_CASE( "ui2 craft Enter only selects and Esc never starts or cancels",
     c::reset_session();
     clear_all_state();
 }
+
+TEST_CASE( "ui2 craft keeps selection when only-craftable filter loses the recipe",
+           "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    clear_all_state();
+    ui2::reset_session();
+    tools.push_back( item::spawn( "rock" ) );
+    tools.push_back( item::spawn( "rock" ) );
+    tools.push_back( item::spawn( "2x4" ) );
+    tools.push_back( item::spawn( "thread", calendar::turn, 100 ) );
+    prep_craft( recipe_id( "primitive_hammer" ), tools, true );
+    set_time( midday );
+    avatar &you = get_avatar();
+    you.learn_recipe( &recipe_id( "primitive_hammer" ).obj() );
+    you.learn_recipe( &recipe_id( "needle_wood" ).obj() );
+    you.i_add( item::spawn( "splinter" ) );
+    you.i_add( item::spawn( "scissors" ) );
+    you.invalidate_crafting_inventory();
+
+    c::set_open( true );
+    // Tab backwards from the list reaches the only-craftable checkbox; Space
+    // enables the filter through the same dispatch the panel uses.
+    REQUIRE( c::handle_key( SDLK_TAB, true, false ) );
+    REQUIRE( c::focused_slot() == c::focus_slot::only_craftable );
+    REQUIRE( c::handle_key( SDLK_SPACE, false, false ) );
+    REQUIRE( c::handle_key( SDLK_TAB, false, false ) );
+    REQUIRE( c::focused_slot() == c::focus_slot::list );
+
+    const std::string expected_name =
+        recipe_id( "primitive_hammer" ).obj().result_name();
+    bool selected_expected = c::selected_recipe_name() == expected_name;
+    for( int step = 0; !selected_expected && step < c::visible_row_count(); ++step ) {
+        REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+        selected_expected = c::selected_recipe_name() == expected_name;
+    }
+    REQUIRE( selected_expected );
+    REQUIRE( c::selected_row() >= 0 );
+    // The wooden needle stays craftable with the splinter/scissors inventory.
+    REQUIRE( c::visible_row_count() >= 2 );
+
+    // Spending the stone hammer's components makes it vanish from the
+    // only-craftable view while the wooden needle remains listed.
+    you.inv_clear();
+    you.wear_item( item::spawn( "backpack" ), false );
+    you.i_add( item::spawn( "splinter" ) );
+    you.i_add( item::spawn( "scissors" ) );
+    you.invalidate_crafting_inventory();
+
+    CHECK( c::visible_row_count() > 0 );
+    CHECK( c::selected_row() == -1 );
+    CHECK( c::selected_recipe_name() == expected_name );
+    CHECK( c::keybar_context_now().has_selection );
+    CHECK_FALSE( c::keybar_context_now().can_start );
+
+    c::reset_session();
+    clear_all_state();
+}
 #endif
