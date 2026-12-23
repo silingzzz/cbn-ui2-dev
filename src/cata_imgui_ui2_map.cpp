@@ -4,6 +4,7 @@
 
 #include <imgui.h>
 
+#include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_map.h"
 #include "cata_imgui_ui2_text.h"
 #include "cata_imgui_ui2_world.h"
@@ -16,12 +17,15 @@
 #include "npc.h"
 #include "vehicle/vehicle.h"
 
+#include <algorithm>
 #include <optional>
 
 namespace
 {
 
 std::optional<tripoint_bub_ms> g_hover;
+ui2::mapview::card_rect g_last_rect;
+int g_last_flags = 0;
 
 } // namespace
 
@@ -38,22 +42,45 @@ void set_hover( const tripoint_bub_ms &pos )
 void clear_hover()
 {
     g_hover.reset();
+    g_last_rect = {};
+    g_last_flags = 0;
+}
+
+auto last_card_rect() -> card_rect
+{
+    return g_last_rect;
+}
+
+auto last_card_flags() -> int
+{
+    return g_last_flags;
 }
 
 void draw()
 {
+    g_last_rect = {};
+    g_last_flags = 0;
     // The world inspector owns tile readout while it is open; two floating
     // cards describing the same tile just fight for the same corner.
     if( ui2::world::is_open() ) {
         return;
     }
-    if( !g_hover || ImGui::GetIO().WantCaptureMouse ) {
+    if( !g_hover || g == nullptr || ImGui::GetIO().WantCaptureMouse ) {
         return;
     }
     const tripoint_bub_ms p = *g_hover;
     map &here = get_map();
 
-    ImGui::SetNextWindowPos( ImVec2( 1250.0f, 690.0f ), ImGuiCond_Always );
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float margin = ui2::layout::panel_margin;
+    const float scale = std::max( 1.0f, ImGui::GetStyle().FontScaleMain );
+    const ImVec2 max_size = ui2::layout::fit_panel(
+                                display, ImVec2( 360.0f * scale, display.y - margin * 2.0f ),
+                                margin );
+    const ImVec2 anchor( std::max( margin, display.x - margin ),
+                         std::max( margin, display.y - margin ) );
+    ImGui::SetNextWindowPos( anchor, ImGuiCond_Always, ImVec2( 1.0f, 1.0f ) );
+    ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ), max_size );
     ImGui::SetNextWindowBgAlpha( 0.88f );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -62,6 +89,14 @@ void draw()
         ImGui::End();
         return;
     }
+    const ImVec2 win_pos = ImGui::GetWindowPos();
+    const ImVec2 win_size = ImGui::GetWindowSize();
+    g_last_rect = card_rect{ .x = win_pos.x, .y = win_pos.y,
+                             .width = win_size.x, .height = win_size.y };
+    g_last_flags = static_cast<int>( flags );
+
+    const float wrap_x = std::max( 60.0f, max_size.x - ImGui::GetStyle().WindowPadding.x * 2.0f );
+    ImGui::PushTextWrapPos( wrap_x );
 
     ImGui::TextColored( ImVec4( 0.7f, 0.9f, 1.0f, 1.0f ), "地图对象" );
     const tripoint_abs_ms p_abs = bub_to_abs( p );
@@ -119,6 +154,7 @@ void draw()
                      zone->get_type().c_str(), zone->get_enabled() ? "启用" : "停用" );
     }
 
+    ImGui::PopTextWrapPos();
     ImGui::End();
 }
 

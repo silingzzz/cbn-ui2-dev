@@ -1084,16 +1084,19 @@ auto process_event( const SDL_Event &event ) -> bool
                                       ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
                 return consume_key( "vehicle_key" );
             }
+            // The world inspector layers its F1 key table, right-click tile
+            // menu, tile selection and map-navigation / tile-action shortcuts
+            // here so Escape unwinds one layer at a time without dropping tile
+            // selection while F1 or the menu closes, and E/G/O/C/W never leak
+            // to legacy bindings.
+            if( g_open && ui2::world::is_open() &&
+                ui2::world::handle_key( static_cast<int>( event.key.key ),
+                                        ( event.key.mod & SDL_KMOD_SHIFT ) != 0 ) ) {
+                return consume_key( "world_hotkey" );
+            }
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::shell::handle_escape( io.WantTextInput ) ) {
                 return consume_key( "shell_escape" );
-            }
-            // World-panel shortcuts must be consumed at the event layer: the
-            // game also polls SDL keyboard state, so ImGui alone cannot stop
-            // E/G/O/C/W from falling through to the legacy bindings.
-            if( ui2::world::handle_key( static_cast<int>( event.key.key ),
-                                        ( event.key.mod & SDL_KMOD_SHIFT ) != 0 ) ) {
-                return consume_key( "world_hotkey" );
             }
             // The shell bar is part of the modal overlay, so the game's direct
             // panel hotkeys never reach game::handle_action while it is visible.
