@@ -19,6 +19,7 @@
 
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
+#include "cata_imgui_ui2_character.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_interaction.h"
@@ -1032,6 +1033,17 @@ auto process_event( const SDL_Event &event ) -> bool
                                            ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
                                            ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
                 return consume_key( "messages_key" );
+            }
+            // The character panel dispatches its own key catalog (navigation,
+            // focus cycle, row switch activation, F1 table and layered Escape)
+            // here. While the filter box owns the keyboard it still consumes
+            // F1/Tab/Escape and declines letters so ImGui text input receives
+            // them without touching any bionic or mutation switch.
+            if( g_open && ui2::character::is_open() &&
+                ui2::character::handle_key( static_cast<int>( event.key.key ),
+                                            ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                            ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "character_key" );
             }
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::shell::handle_escape( io.WantTextInput ) ) {
