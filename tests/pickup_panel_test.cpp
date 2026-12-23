@@ -960,3 +960,78 @@ TEST_CASE( "pickup key bar and dispatch share one key predicate", "[pickup][ui]"
     CHECK( pp::apply_action( state, "LEFT", 0 ) == pp::effect::changed );
     CHECK_FALSE( picked_row_count( state ) > 0 );
 }
+
+TEST_CASE( "pickup row action catalog is shared by inline bar and context menu",
+           "[pickup][ui]" )
+{
+    namespace pp = ui2::pickup_panel;
+    pickup_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_all_state();
+    pp::reset_session();
+
+    pickup_panel_draw_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::pickup_panel::draw();
+        ImGui::EndFrame();
+    };
+    const auto check_same_source = []( const std::vector<pp::row_action_item> &inline_items,
+    const std::vector<pp::row_action_item> &menu_items ) {
+        REQUIRE( inline_items.size() == menu_items.size() );
+        for( std::size_t i = 0; i < inline_items.size(); ++i ) {
+            INFO( "row action index " << i );
+            CHECK( inline_items[i].id == menu_items[i].id );
+            CHECK( inline_items[i].action_id == menu_items[i].action_id );
+            CHECK( inline_items[i].label == menu_items[i].label );
+            CHECK( inline_items[i].enabled == menu_items[i].enabled );
+            CHECK( inline_items[i].reason == menu_items[i].reason );
+        }
+    };
+
+    frame();
+    const pp::row_action_query unpicked_query = pp::inline_row_action_query_for_test();
+    REQUIRE( unpicked_query.has_rows );
+    REQUIRE( unpicked_query.has_selected_row );
+    REQUIRE_FALSE( unpicked_query.selected_picked );
+    const std::vector<pp::row_action_item> unpicked_inline =
+        pp::inline_row_actions_for_test();
+    const std::vector<pp::row_action_item> unpicked_menu =
+        pp::context_menu_row_actions( unpicked_query );
+    check_same_source( unpicked_inline, unpicked_menu );
+    REQUIRE( unpicked_inline.size() == 4 );
+    CHECK( unpicked_inline[0].id == pp::row_action_id::mark );
+    CHECK( unpicked_inline[0].action_id == "mark" );
+    CHECK( unpicked_inline[0].enabled );
+    CHECK( unpicked_inline[1].id == pp::row_action_id::unmark );
+    CHECK_FALSE( unpicked_inline[1].enabled );
+    CHECK_FALSE( unpicked_inline[1].reason.empty() );
+    CHECK( unpicked_inline[2].id == pp::row_action_id::wear );
+    CHECK( unpicked_inline[2].enabled );
+    CHECK( unpicked_inline[3].id == pp::row_action_id::wield );
+    CHECK( unpicked_inline[3].enabled );
+
+    // Mark through the real event-layer dispatch, then the same action list
+    // swaps availability while inline and menu stay proven identical.
+    REQUIRE( pp::handle_key( SDLK_RIGHT, false, false ) );
+    frame();
+    const pp::row_action_query picked_query = pp::inline_row_action_query_for_test();
+    REQUIRE( picked_query.selected_picked );
+    const std::vector<pp::row_action_item> picked_inline =
+        pp::inline_row_actions_for_test();
+    const std::vector<pp::row_action_item> picked_menu =
+        pp::context_menu_row_actions( picked_query );
+    check_same_source( picked_inline, picked_menu );
+    CHECK_FALSE( picked_inline[0].enabled );
+    CHECK_FALSE( picked_inline[0].reason.empty() );
+    CHECK( picked_inline[1].enabled );
+    CHECK( std::string( picked_inline[0].label ) ==
+           std::string( unpicked_inline[0].label ) );
+
+    pp::reset_session();
+}

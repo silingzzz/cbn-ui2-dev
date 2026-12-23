@@ -59,6 +59,11 @@ bool g_tab_switch_requested = false;
 // Recorded inside the detail/list child for the F1 regression: opening and
 // closing the table must not move it.
 float g_list_scroll_y = 0.0f;
+// The row-action list and query the inline row controls read in the last drawn
+// row. Kept for the same-source regression against the future right-click menu
+// entry point.
+std::vector<ui2::trade::row_action_item> g_inline_row_actions;
+ui2::trade::row_action_query g_inline_row_action_query;
 
 // One source for the trade status lines shared by the buttons and the keyboard
 // dispatch; each call resolves the current translation at use time.
@@ -157,6 +162,28 @@ void draw_pricing_list( npc_trading::trade_state &state, const npc &target, bool
         const std::string name = ui2::plain_text( it->display_name() );
         const int max_qty = max_qty_for( ip );
         const int cur_qty = selected_qty_for( ip, is_theirs );
+        const ui2::trade::row_action_query action_query = ui2::trade::make_row_action_query( {
+            .state = &state,
+            .target = &target,
+            .is_theirs = is_theirs,
+            .item_index = i,
+        } );
+        const std::vector<ui2::trade::row_action_item> action_items =
+            ui2::trade::row_action_items( ui2::trade::row_action_offers( action_query ) );
+        g_inline_row_action_query = action_query;
+        g_inline_row_actions = action_items;
+        const auto action_item = [&action_items]( ui2::trade::row_action_id id )
+        -> const ui2::trade::row_action_item * {
+            const auto found = std::ranges::find( action_items, id,
+                                                 &ui2::trade::row_action_item::id );
+            return found == action_items.end() ? nullptr : &*found;
+        };
+        const ui2::trade::row_action_item *toggle_item =
+            action_item( ui2::trade::row_action_id::item_toggle );
+        const ui2::trade::row_action_item *minus_item =
+            action_item( ui2::trade::row_action_id::qty_minus );
+        const ui2::trade::row_action_item *plus_item =
+            action_item( ui2::trade::row_action_id::qty_plus );
         bool checked = cur_qty > 0;
         const bool row_focused = g_selected_row == static_cast<int>( pos );
 
@@ -169,23 +196,29 @@ void draw_pricing_list( npc_trading::trade_state &state, const npc &target, bool
         ImGui::SameLine();
         if( ImGui::Checkbox( "##sel", &checked ) ) {
             g_selected_row = static_cast<int>( pos );
-            ui2::trade::set_item_selection( state, target, is_theirs, i, checked ? max_qty : 0 );
+            if( toggle_item != nullptr && toggle_item->enabled ) {
+                ui2::trade::activate_row_action( action_query, toggle_item->id );
+            }
         }
         if( max_qty > 1 ) {
             ImGui::SameLine();
-            ImGui::BeginDisabled( cur_qty <= 0 );
-            if( ImGui::SmallButton( "-" ) ) {
+            ImGui::BeginDisabled( minus_item == nullptr || !minus_item->enabled );
+            if( ImGui::SmallButton( minus_item != nullptr ? minus_item->label.c_str() : "" ) ) {
                 g_selected_row = static_cast<int>( pos );
-                ui2::trade::set_item_selection( state, target, is_theirs, i, cur_qty - 1 );
+                if( minus_item != nullptr && minus_item->enabled ) {
+                    ui2::trade::activate_row_action( action_query, minus_item->id );
+                }
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::Text( "%d/%d", cur_qty, max_qty );
             ImGui::SameLine();
-            ImGui::BeginDisabled( cur_qty >= max_qty );
-            if( ImGui::SmallButton( "+" ) ) {
+            ImGui::BeginDisabled( plus_item == nullptr || !plus_item->enabled );
+            if( ImGui::SmallButton( plus_item != nullptr ? plus_item->label.c_str() : "" ) ) {
                 g_selected_row = static_cast<int>( pos );
-                ui2::trade::set_item_selection( state, target, is_theirs, i, cur_qty + 1 );
+                if( plus_item != nullptr && plus_item->enabled ) {
+                    ui2::trade::activate_row_action( action_query, plus_item->id );
+                }
             }
             ImGui::EndDisabled();
         }
@@ -295,6 +328,8 @@ void set_open( bool open )
         g_keybar_shown.clear();
         g_scroll_to_row = false;
         g_tab_switch_requested = false;
+        g_inline_row_actions.clear();
+        g_inline_row_action_query = {};
     }
 }
 
@@ -317,6 +352,8 @@ void reset_session()
     g_scroll_to_row = false;
     g_tab_switch_requested = false;
     g_list_scroll_y = 0.0f;
+    g_inline_row_actions.clear();
+    g_inline_row_action_query = {};
 }
 
 void set_tab( list_tab tab )
@@ -429,6 +466,164 @@ bool set_item_selection( npc_trading::trade_state &state, const npc &target, boo
     ip.selected = clamped > 0;
     recalculate_balance_and_capacity( state, target );
     return true;
+}
+
+namespace
+{
+
+auto trade_row_action_id_text( row_action_id id ) -> const char *
+{
+    switch( id ) {
+        case row_action_id::item_toggle:
+            return "item_toggle";
+        case row_action_id::qty_minus:
+            return "qty_minus";
+        case row_action_id::qty_plus:
+            return "qty_plus";
+    }
+    return "item_toggle";
+}
+
+auto trade_row_action_label( row_action_id id ) -> const char *
+{
+    switch( id ) {
+        case row_action_id::item_toggle:
+            return _( "勾选 / 取消选中行" );
+        case row_action_id::qty_minus:
+            return "-";
+        case row_action_id::qty_plus:
+            return "+";
+    }
+    return "";
+}
+
+auto trade_row_action_availability( const row_action_states &states, row_action_id id ) ->
+const row_action_availability & // *NOPAD*
+{
+    switch( id ) {
+        case row_action_id::item_toggle:
+            return states.item_toggle;
+        case row_action_id::qty_minus:
+            return states.qty_minus;
+        case row_action_id::qty_plus:
+            return states.qty_plus;
+    }
+    return states.item_toggle;
+}
+
+} // namespace
+
+auto make_row_action_query( const row_action_query_options &options ) -> row_action_query
+{
+    row_action_query query;
+    if( options.state == nullptr || options.target == nullptr ) {
+        return query;
+    }
+    const std::vector<item_pricing> &items =
+        options.is_theirs ? options.state->theirs : options.state->yours;
+    if( options.item_index >= items.size() ) {
+        return query;
+    }
+    const item_pricing &ip = items[options.item_index];
+    query.has_row = !ip.locs.empty() && ip.locs.front() != nullptr;
+    if( !query.has_row ) {
+        return query;
+    }
+    query.quantity = selected_qty_for( ip, options.is_theirs );
+    query.max_quantity = max_qty_for( ip );
+    query.state = options.state;
+    query.target = options.target;
+    query.is_theirs = options.is_theirs;
+    query.item_index = options.item_index;
+    return query;
+}
+
+auto row_action_offers( const row_action_query &query ) -> row_action_states
+{
+    row_action_states states;
+    if( !query.has_row ) {
+        states.item_toggle.reason = "未选中可交易物品";
+        states.qty_minus.reason = "未选中可交易物品";
+        states.qty_plus.reason = "未选中可交易物品";
+        return states;
+    }
+    states.item_toggle = { .enabled = true };
+    const bool splittable = query.max_quantity > 1;
+    states.qty_minus = {
+        .enabled = splittable && query.quantity > 0,
+        .reason = !splittable ? "该物品不可拆分数量" :
+        ( query.quantity <= 0 ? "数量已是 0" : "" ),
+    };
+    states.qty_plus = {
+        .enabled = splittable && query.quantity < query.max_quantity,
+        .reason = !splittable ? "该物品不可拆分数量" :
+        ( query.quantity >= query.max_quantity ? "已达最大数量" : "" ),
+    };
+    return states;
+}
+
+auto row_action_items( const row_action_states &states ) -> std::vector<row_action_item>
+{
+    const row_action_id order[] = {
+        row_action_id::item_toggle,
+        row_action_id::qty_minus,
+        row_action_id::qty_plus,
+    };
+    std::vector<row_action_item> items;
+    items.reserve( std::size( order ) );
+    for( const row_action_id id : order ) {
+        const row_action_availability &availability =
+            trade_row_action_availability( states, id );
+        items.push_back( {
+            .id = id,
+            .action_id = trade_row_action_id_text( id ),
+            .label = trade_row_action_label( id ),
+            .enabled = availability.enabled,
+            .reason = availability.reason,
+        } );
+    }
+    return items;
+}
+
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>
+{
+    return row_action_items( row_action_offers( query ) );
+}
+
+auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool
+{
+    if( query.state == nullptr || query.target == nullptr || !query.has_row ) {
+        return false;
+    }
+    const row_action_states states = row_action_offers( query );
+    if( !trade_row_action_availability( states, id ).enabled ) {
+        return false;
+    }
+    int next = query.quantity;
+    switch( id ) {
+        case row_action_id::item_toggle:
+            next = query.quantity > 0 ? 0 : query.max_quantity;
+            break;
+        case row_action_id::qty_minus:
+            next = std::max( 0, query.quantity - 1 );
+            break;
+        case row_action_id::qty_plus:
+            next = query.quantity + 1;
+            break;
+    }
+    return set_item_selection( *query.state, *query.target, query.is_theirs,
+                               query.item_index, next );
+}
+
+auto inline_row_actions_for_test() -> std::vector<row_action_item>
+{
+    return g_inline_row_actions;
+}
+
+auto inline_row_action_query_for_test() -> row_action_query
+{
+    return g_inline_row_action_query;
 }
 
 bool has_selected_items( const npc_trading::trade_state &state )

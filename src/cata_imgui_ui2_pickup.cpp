@@ -64,6 +64,11 @@ bool g_help_requested = false;
 bool g_help_close_requested = false;
 bool g_help_shown = false;
 std::string g_keybar_shown;
+// The row-action list the inline action bar read in the last drawn frame, plus
+// the query that produced it. Kept for the same-source regression against the
+// future right-click menu entry point.
+std::vector<row_action_item> g_inline_row_actions;
+row_action_query g_inline_row_action_query;
 
 enum class request_kind : int {
     none = 0,
@@ -387,6 +392,8 @@ void set_open( bool open )
         g_help_close_requested = false;
         g_help_shown = false;
         g_keybar_shown.clear();
+        g_inline_row_actions.clear();
+        g_inline_row_action_query = {};
     }
 }
 
@@ -432,6 +439,8 @@ void reset_session()
     g_help_close_requested = false;
     g_help_shown = false;
     g_keybar_shown.clear();
+    g_inline_row_actions.clear();
+    g_inline_row_action_query = {};
 }
 
 auto selected_true_index( const panel_state &state ) -> int
@@ -570,6 +579,171 @@ auto apply_filter( panel_state &state, const std::string &text ) -> bool
     ui2::list::reset_view( state.viewport );
     state.scroll = 0;
     return true;
+}
+
+namespace
+{
+
+auto pickup_row_action_id_text( row_action_id id ) -> const char *
+{
+    switch( id ) {
+        case row_action_id::mark:
+            return "mark";
+        case row_action_id::unmark:
+            return "unmark";
+        case row_action_id::wear:
+            return "wear";
+        case row_action_id::wield:
+            return "wield";
+    }
+    return "mark";
+}
+
+auto pickup_row_action_label( row_action_id id ) -> std::string
+{
+    const input_context ctxt = make_context();
+    switch( id ) {
+        case row_action_id::mark:
+            return string_format( _( "[%s] Mark" ), key_label( ctxt, "RIGHT", "→" ).c_str() );
+        case row_action_id::unmark:
+            return string_format( _( "[%s] Unmark" ), key_label( ctxt, "LEFT", "←" ).c_str() );
+        case row_action_id::wear:
+            return _( "立即穿上选中行" );
+        case row_action_id::wield:
+            return _( "立即持握选中行" );
+    }
+    return {};
+}
+
+auto pickup_row_action_availability( const row_action_states &states, row_action_id id ) ->
+const row_action_availability & // *NOPAD*
+{
+    switch( id ) {
+        case row_action_id::mark:
+            return states.mark;
+        case row_action_id::unmark:
+            return states.unmark;
+        case row_action_id::wear:
+            return states.wear;
+        case row_action_id::wield:
+            return states.wield;
+    }
+    return states.mark;
+}
+
+auto pickup_row_action_label_of( const std::vector<row_action_item> &items, row_action_id id ) ->
+const std::string & // *NOPAD*
+{
+    const auto found = std::ranges::find( items, id, &row_action_item::id );
+    static const std::string empty;
+    return found == items.end() ? empty : found->label;
+}
+
+} // namespace
+
+auto row_action_offers( const row_action_query &query ) -> row_action_states
+{
+    row_action_states states;
+    if( !query.has_rows ) {
+        states.mark.reason = "没有可选物品";
+        states.unmark.reason = "没有可选物品";
+        states.wear.reason = "没有可选物品";
+        states.wield.reason = "没有可选物品";
+        return states;
+    }
+    if( query.help_open ) {
+        states.mark.reason = "键位表打开时不可用";
+        states.unmark.reason = "键位表打开时不可用";
+        states.wear.reason = "键位表打开时不可用";
+        states.wield.reason = "键位表打开时不可用";
+        return states;
+    }
+    if( !query.has_selected_row ) {
+        states.mark.reason = "未选中行";
+        states.unmark.reason = "未选中行";
+        states.wear.reason = "未选中行";
+        states.wield.reason = "未选中行";
+        return states;
+    }
+    states.mark = { .enabled = !query.selected_picked,
+                    .reason = query.selected_picked ? "当前行已标记" : "" };
+    states.unmark = { .enabled = query.selected_picked,
+                      .reason = query.selected_picked ? "" : "当前行未标记" };
+    states.wear = { .enabled = true };
+    states.wield = { .enabled = true };
+    return states;
+}
+
+auto row_action_items( const row_action_states &states ) -> std::vector<row_action_item>
+{
+    const row_action_id order[] = {
+        row_action_id::mark, row_action_id::unmark,
+        row_action_id::wear, row_action_id::wield,
+    };
+    std::vector<row_action_item> items;
+    items.reserve( std::size( order ) );
+    for( const row_action_id id : order ) {
+        const row_action_availability &availability =
+            pickup_row_action_availability( states, id );
+        items.push_back( {
+            .id = id,
+            .action_id = pickup_row_action_id_text( id ),
+            .label = pickup_row_action_label( id ),
+            .enabled = availability.enabled,
+            .reason = availability.reason,
+        } );
+    }
+    return items;
+}
+
+auto context_menu_row_actions( const row_action_query &query ) ->
+std::vector<row_action_item>
+{
+    return row_action_items( row_action_offers( query ) );
+}
+
+auto row_action_query_of( const panel_state &state ) -> row_action_query
+{
+    const int selected = ui2::list::true_index( state.matches, state.viewport.selected );
+    const bool has_selected = selected >= 0 && selected < static_cast<int>( state.matches.size() );
+    const bool picked = has_selected &&
+                        state.model.row( static_cast<std::size_t>( selected ) ).pick;
+    return {
+        .has_rows = !state.matches.empty(),
+        .has_selected_row = has_selected,
+        .selected_picked = picked,
+        .help_open = g_help_shown,
+    };
+}
+
+auto activate_row_action( const row_action_query &query, panel_state &state,
+                          row_action_id id ) -> effect
+{
+    const row_action_states states = row_action_offers( query );
+    if( !pickup_row_action_availability( states, id ).enabled ) {
+        return effect::none;
+    }
+    switch( id ) {
+        case row_action_id::mark:
+            return apply_action( state, "RIGHT", 0 );
+        case row_action_id::unmark:
+            return apply_action( state, "LEFT", 0 );
+        case row_action_id::wear:
+            return apply_action( state, "WEAR", 0 );
+        case row_action_id::wield:
+            return apply_action( state, "WIELD", 0 );
+    }
+    return effect::none;
+}
+
+auto inline_row_actions_for_test() -> std::vector<row_action_item>
+{
+    return g_inline_row_actions;
+}
+
+auto inline_row_action_query_for_test() -> row_action_query
+{
+    return g_inline_row_action_query;
 }
 
 auto key_catalog() -> std::vector<key_entry>
@@ -1049,16 +1223,21 @@ void draw()
     }
     ImGui::EndChild();
 
-    const auto unmark = string_format( _( "[%s] Unmark" ), ctxt.get_desc( "LEFT", 1 ).c_str() );
+    const row_action_query action_query = row_action_query_of( state );
+    const std::vector<row_action_item> action_items =
+        row_action_items( row_action_offers( action_query ) );
+    g_inline_row_action_query = action_query;
+    g_inline_row_actions = action_items;
+    const std::string &unmark = pickup_row_action_label_of( action_items, row_action_id::unmark );
+    const std::string &mark = pickup_row_action_label_of( action_items, row_action_id::mark );
     const auto help = string_format( _( "[%s] Help" ),
                                             ctxt.get_desc( "HELP_KEYBINDINGS", 1 ).c_str() );
-    const auto mark = string_format( _( "[%s] Mark" ), ctxt.get_desc( "RIGHT", 1 ).c_str() );
     const auto prev = string_format( _( "[%s] Prev" ), ctxt.get_desc( "PREV_TAB", 1 ).c_str() );
     const auto all = string_format( _( "[%s] All" ), ctxt.get_desc( "SELECT_ALL", 1 ).c_str() );
     const auto next = string_format( _( "[%s] Next" ), ctxt.get_desc( "NEXT_TAB", 1 ).c_str() );
 
     if( ImGui::Button( unmark.c_str() ) ) {
-        handle_effect( apply_action( state, "LEFT", 0 ) );
+        handle_effect( activate_row_action( action_query, state, row_action_id::unmark ) );
     }
     ImGui::SameLine();
     if( ImGui::Button( help.c_str() ) ) {
@@ -1066,7 +1245,7 @@ void draw()
     }
     ImGui::SameLine();
     if( ImGui::Button( mark.c_str() ) ) {
-        handle_effect( apply_action( state, "RIGHT", 0 ) );
+        handle_effect( activate_row_action( action_query, state, row_action_id::mark ) );
     }
     if( ImGui::Button( prev.c_str() ) ) {
         handle_effect( apply_action( state, "PREV_TAB", 0 ) );
