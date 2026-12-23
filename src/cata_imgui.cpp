@@ -803,21 +803,25 @@ auto process_event( const SDL_Event &event ) -> bool
 
     const bool key_down = event.type == SDL_EVENT_KEY_DOWN;
     const bool key_up = event.type == SDL_EVENT_KEY_UP;
+    bool guarded_key_down = false;
+    bool guarded_key_up = false;
     if( key_down || key_up ) {
-        const size_t slot = key_slot( event.key.scancode );
         if( key_down ) {
-            if( g_key_repeat_guard.on_down( event.key.scancode ) ) {
-                // Any remainder of a press that already closed a layer is
-                // swallowed, including a repeat arriving after the panel or
-                // overlay disappeared.
-                trace_key( event, event.key.repeat ? "repeat_guard" : "key_guard" );
-                return true;
-            }
-        } else if( g_key_repeat_guard.on_up( event.key.scancode ) ) {
-            key_owner_table[slot] = KEY_OWNER_NONE;
-            trace_key( event, "repeat_guard_release" );
-            return true;
+            // A guarded repeat/duplicate press is consumed below *after* the
+            // backend has still seen the event; the backend key state must not
+            // be skipped or a later independent press would look stuck down.
+            guarded_key_down = g_key_repeat_guard.on_down( event.key.scancode );
+        } else {
+            // Feeds ImGui below too: swallowing the release only protects the
+            // game world, it must never leave ImGui's internal key latched.
+            guarded_key_up = g_key_repeat_guard.on_up( event.key.scancode );
         }
+    }
+    if( event.type == SDL_EVENT_WINDOW_FOCUS_LOST ) {
+        // Focus loss has no matching KEY_UP; drop both the held/repeat state
+        // and the routed ownership so the next independent press is fresh.
+        g_key_repeat_guard.clear();
+        clear_key_owners_preserving_presses();
     }
 
     // Mouse coordinates arrive in *window* space, while ImGui draws in the
@@ -912,6 +916,19 @@ auto process_event( const SDL_Event &event ) -> bool
     ImGui_ImplSDL3_ProcessEvent( to_feed );
     if( trace_on() ) {
         trace_maybe_log();
+    }
+
+    if( guarded_key_down ) {
+        // The repeat/release tail of a press that already closed a layer is
+        // still fed to ImGui above so its key state stays coherent; only the
+        // game/overlay route is stopped here.
+        trace_key( event, event.key.repeat ? "repeat_guard" : "key_guard" );
+        return true;
+    }
+    if( guarded_key_up ) {
+        key_owner_table[key_slot( event.key.scancode )] = KEY_OWNER_NONE;
+        trace_key( event, "repeat_guard_release" );
+        return true;
     }
 
     if( event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F10 ) {

@@ -107,6 +107,8 @@ float g_panel_display_h = 0.0f;
 ImGuiID g_confirm_popup_id = 0;
 ImGuiID g_help_popup_id = 0;
 ui2::craft::screen_rect g_queue_add_rect;
+ui2::craft::screen_rect g_queue_start_rect;
+std::string g_queue_start_label;
 ui2::craft::screen_rect g_confirm_yes_rect;
 ui2::craft::screen_rect g_confirm_no_rect;
 
@@ -330,13 +332,18 @@ void draw_focus_ring( bool focused )
         ImGui::GetColorU32( ImVec4( 1.0f, 0.78f, 0.25f, 1.0f ) ), 2.0f, 0, 2.0f );
 }
 
+void clear_queue_pause_state();
+
 void queue_current()
 {
     if( g_selected == nullptr ) {
         return;
     }
     g_queue.push_back( queue_entry{ g_selected, g_batch } );
-    g_queue_blocked = false;
+    // Any of the queue mutations (enqueue, reorder, remove) clears the pause
+    // flag and its pause notice through the same path so a paused queue cannot
+    // stay blocked after the player edits it.
+    clear_queue_pause_state();
 }
 
 void set_notice( std::string text, bool queue_pause = false )
@@ -354,6 +361,9 @@ void clear_notice()
 void clear_queue_pause_state()
 {
     g_queue_blocked = false;
+    if( g_queue.empty() ) {
+        g_queue_resume_pending = false;
+    }
     if( g_notice_is_queue_pause ) {
         clear_notice();
     }
@@ -363,7 +373,6 @@ void clear_queue_state_when_empty()
 {
     if( g_queue.empty() ) {
         clear_queue_pause_state();
-        g_queue_resume_pending = false;
     }
 }
 
@@ -524,6 +533,8 @@ void reset_session()
     g_confirm_popup_id = 0;
     g_help_popup_id = 0;
     g_queue_add_rect = {};
+    g_queue_start_rect = {};
+    g_queue_start_label.clear();
     g_confirm_yes_rect = {};
     g_confirm_no_rect = {};
     g_candidates.clear();
@@ -1201,6 +1212,16 @@ auto queue_add_button_rect() -> screen_rect
     return g_queue_add_rect;
 }
 
+auto queue_start_button_rect() -> screen_rect
+{
+    return g_queue_start_rect;
+}
+
+auto queue_start_button_label() -> std::string
+{
+    return g_queue_start_label;
+}
+
 void draw()
 {
     if( !g_open ) {
@@ -1315,6 +1336,10 @@ void draw()
     if( g_selected == nullptr ) {
         ImGui::EndDisabled();
     }
+    const bool show_queue_start = !g_queue.empty() &&
+                                  ( !now_crafting || g_queue_blocked || g_queue_resume_pending );
+    g_queue_start_rect = {};
+    g_queue_start_label.clear();
     if( now_crafting ) {
         ImGui::SameLine();
         if( ImGui::Button( "取消当前制作（丢弃已预扣组件）", ImVec2( 340.0f, 0.0f ) ) ) {
@@ -1325,15 +1350,28 @@ void draw()
         }
         draw_focus_ring( g_focus == focus_slot::cancel_craft );
         ImGui::SameLine();
-        ImGui::TextDisabled( "取消会丢弃已预扣的组件。" );
-    } else if( g_queue_blocked && !g_queue.empty() ) {
+        ImGui::TextDisabled( "%s", _( "取消会丢弃已预扣的组件。" ) );
+    }
+    if( show_queue_start ) {
+        // Queue entries are never started implicitly while idle. Show the
+        // explicit action as soon as anything is queued (or paused), so the
+        // player can accumulate entries and then choose when the queue starts.
         ImGui::SameLine();
-        if( ImGui::Button( "继续队列", ImVec2( 160.0f, 0.0f ) ) ) {
+        const char *start_label = g_queue_blocked ? _( "继续队列" ) : _( "开始队列" );
+        if( ImGui::Button( start_label, ImVec2( 160.0f, 0.0f ) ) ) {
             clear_queue_pause_state();
             g_queue_resume_pending = true;
         }
+        g_queue_start_rect = current_item_rect();
+        g_queue_start_label = start_label;
         ImGui::SameLine();
-        ImGui::TextDisabled( "队列已暂停；继续后会尝试下一项。" );
+        if( g_queue_blocked ) {
+            ImGui::TextDisabled( "%s", _( "队列已暂停；继续后会尝试下一项。" ) );
+        } else if( g_queue_resume_pending ) {
+            ImGui::TextDisabled( "%s", _( "已请求开始队列，等待处理。" ) );
+        } else {
+            ImGui::TextDisabled( "%s", _( "队列已保留；点击开始后按顺序制作。" ) );
+        }
     }
     if( !g_notice.empty() ) {
         ImGui::TextColored( ImVec4( 0.55f, 0.85f, 0.55f, 1.0f ), "%s", g_notice.c_str() );
@@ -1503,7 +1541,7 @@ void draw()
                 if( is_crafting ) {
                     ImGui::TextDisabled( "制作进行中；进度与剩余步数见上，可用顶部按钮取消。" );
                 } else {
-                    ImGui::TextDisabled( "加入队列会保留配方；可置顶 / 上移 / 移除。" );
+                    ImGui::TextDisabled( "%s", _( "加入队列会保留配方；可置顶 / 上移 / 移除。" ) );
                 }
             }
         }

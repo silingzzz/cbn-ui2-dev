@@ -228,6 +228,13 @@ auto confirm_button_rect( bool confirm ) -> screen_rect;
 /// Last drawn "加入队列（当前配方 ×N）" button rectangle.
 auto queue_add_button_rect() -> screen_rect;
 
+/// Last drawn queue start/resume button rectangle (empty when hidden because
+/// crafting is already active or the queue is empty).
+auto queue_start_button_rect() -> screen_rect;
+
+/// Last drawn queue start/resume button label ("开始队列" / "继续队列").
+auto queue_start_button_label() -> std::string;
+
 /// Height the right column keeps free above its scrolling detail body for the
 /// queue title, separator and three queue rows.
 auto queue_reserved_height( float text_line_height, float frame_height, float item_spacing ) -> float;

@@ -1409,6 +1409,92 @@ struct craft_imgui_test_context {
     }
 };
 
+/// Real SDL window + software renderer + cata_imgui backend for tests that
+/// drive cata_imgui::process_event end to end. The destructor tears the backend
+/// down and restores CBN_IMGUI before the SDL objects disappear, so a failed
+/// assertion cannot leak an initialized overlay into later test cases.
+struct cata_imgui_runtime_fixture {
+    SDL_Window *window = nullptr;
+    SDL_Renderer *renderer = nullptr;
+    std::string saved_env;
+    bool had_env = false;
+    bool init_attempted = false;
+    bool valid_ = false;
+
+    cata_imgui_runtime_fixture() {
+        const char *old_env = SDL_getenv( "CBN_IMGUI" );
+        had_env = old_env != nullptr;
+        saved_env = had_env ? old_env : "";
+        SDL_setenv_unsafe( "CBN_IMGUI", "1", 1 );
+        cata_imgui::reset_prototype_explicit_for_test();
+        window = SDL_CreateWindow( "cata_imgui_event_test", 800, 600, SDL_WINDOW_HIDDEN );
+        if( window != nullptr ) {
+            renderer = SDL_CreateRenderer( window, "software" );
+        }
+        if( renderer != nullptr ) {
+            init_attempted = true;
+            cata_imgui::init( window, renderer );
+            valid_ = cata_imgui::initialized();
+        }
+    }
+
+    ~cata_imgui_runtime_fixture() {
+        if( init_attempted && cata_imgui::initialized() ) {
+            ui2::shell::close_all();
+            ui2::shell::reset_session();
+            cata_imgui::shutdown();
+        }
+        if( had_env ) {
+            SDL_setenv_unsafe( "CBN_IMGUI", saved_env.c_str(), 1 );
+        } else {
+            SDL_unsetenv_unsafe( "CBN_IMGUI" );
+        }
+        if( renderer != nullptr ) {
+            SDL_DestroyRenderer( renderer );
+        }
+        if( window != nullptr ) {
+            SDL_DestroyWindow( window );
+        }
+    }
+
+    cata_imgui_runtime_fixture( const cata_imgui_runtime_fixture & ) = delete;
+    auto operator=( const cata_imgui_runtime_fixture & ) -> cata_imgui_runtime_fixture & = delete;
+
+    auto valid() const -> bool {
+        return valid_ && window != nullptr && renderer != nullptr;
+    }
+};
+
+SDL_Event make_key_event( SDL_Window *window, Uint32 type, SDL_Keycode key,
+                          SDL_Scancode scancode, bool repeat = false )
+{
+    SDL_Event event{};
+    event.type = type;
+    event.key.windowID = SDL_GetWindowID( window );
+    event.key.key = key;
+    event.key.scancode = scancode;
+    event.key.repeat = repeat;
+    event.key.mod = SDL_KMOD_NONE;
+    return event;
+}
+
+/// Flush queued ImGui input events without drawing a panel frame, then return
+/// the internal key state for `im_key`.
+auto imgui_key_down( ImGuiKey im_key, SDL_Window *window ) -> bool
+{
+    ImGuiIO &io = ImGui::GetIO();
+    int w = 0;
+    int h = 0;
+    SDL_GetWindowSize( window, &w, &h );
+    io.DisplaySize = ImVec2( static_cast<float>( std::max( w, 1 ) ),
+                             static_cast<float>( std::max( h, 1 ) ) );
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    const bool down = ImGui::IsKeyDown( im_key );
+    ImGui::EndFrame();
+    return down;
+}
+
 } // namespace
 
 TEST_CASE( "ui2 craft key bar and dispatch share one predicate", "[craft][ui]" )
@@ -2177,6 +2263,54 @@ TEST_CASE( "ui2 craft enqueue keeps queue rows and never auto-starts while idle"
     CHECK_FALSE( c::has_deferred_action() );
     CHECK( c::is_open() );
     CHECK_FALSE( you.activity );
+
+    // With two entries still queued and idle, the explicit start button is
+    // visible, enabled, and starts the front entry only when clicked.
+    frame();
+    const c::screen_rect start_button = c::queue_start_button_rect();
+    REQUIRE_FALSE( start_button.empty() );
+    CHECK( c::queue_start_button_label() == "开始队列" );
+    const float sx = ( start_button.x0 + start_button.x1 ) * 0.5f;
+    const float sy = ( start_button.y0 + start_button.y1 ) * 0.5f;
+    io.AddMousePosEvent( sx, sy );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+    CHECK( c::queue_count() == 2 );
+    REQUIRE( c::take_deferred_action() );
+    REQUIRE( you.activity );
+    CHECK( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+    CHECK( c::queue_count() == 1 );
+    CHECK_FALSE( c::is_open() );
+
+    // Cancelling the running craft pauses the remaining queue; reopening the
+    // panel shows the enabled resume button and clicking it requests resume.
+    c::request_cancel();
+    REQUIRE( c::take_deferred_cancel() );
+    CHECK_FALSE( you.activity );
+    CHECK( c::queue_paused() );
+    CHECK( c::notice_text().find( "队列暂停" ) != std::string::npos );
+    c::set_open( true );
+    frame();
+    const c::screen_rect resume_button = c::queue_start_button_rect();
+    REQUIRE_FALSE( resume_button.empty() );
+    CHECK( c::queue_start_button_label() == "继续队列" );
+    const float rx = ( resume_button.x0 + resume_button.x1 ) * 0.5f;
+    const float ry = ( resume_button.y0 + resume_button.y1 ) * 0.5f;
+    io.AddMousePosEvent( rx, ry );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK_FALSE( c::queue_paused() );
+    CHECK( c::notice_text().empty() );
+    CHECK( c::has_deferred_action() );
+    CHECK( c::queue_count() == 1 );
 }
 
 TEST_CASE( "ui2 craft Escape unwinds one layer per press",
@@ -2185,6 +2319,17 @@ TEST_CASE( "ui2 craft Escape unwinds one layer per press",
     namespace c = ui2::craft;
     std::vector<detached_ptr<item>> tools;
     make_ui2_craft_fixture( tools );
+    const bool was_imgui_open = cata_imgui::is_open();
+    const bool was_bar_visible = ui2::shell::is_shell_bar_visible();
+    const auto restore_ui = on_out_of_scope( [&]() {
+        ui2::shell::close_all();
+        ui2::reset_session();
+        ui2::shell::set_shell_bar_visible( was_bar_visible );
+        if( cata_imgui::is_open() != was_imgui_open ) {
+            cata_imgui::toggle();
+        }
+        clear_all_state();
+    } );
     c::set_open( true );
     REQUIRE( select_ui2_craftable_recipe() );
     const int selected = c::selected_row();
@@ -2222,8 +2367,72 @@ TEST_CASE( "ui2 craft Escape unwinds one layer per press",
     CHECK( c::selected_row() == selected );
     REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
     CHECK_FALSE( c::is_open() );
-    c::reset_session();
-    clear_all_state();
+}
+
+TEST_CASE( "ui2 craft queue edits clear pause state through one path",
+           "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+    const bool was_imgui_open = cata_imgui::is_open();
+    const bool was_bar_visible = ui2::shell::is_shell_bar_visible();
+    const auto restore_ui = on_out_of_scope( [&]() {
+        ui2::shell::close_all();
+        ui2::reset_session();
+        ui2::shell::set_shell_bar_visible( was_bar_visible );
+        if( cata_imgui::is_open() != was_imgui_open ) {
+            cata_imgui::toggle();
+        }
+        clear_all_state();
+    } );
+
+    c::set_open( true );
+    REQUIRE( select_ui2_craftable_recipe() );
+    REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+    REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+    REQUIRE( c::queue_count() == 2 );
+
+    const auto pause_queue = [&]() {
+        you.make_craft( recipe_id( "primitive_hammer" ), 1 );
+        REQUIRE( you.activity );
+        c::request_cancel();
+        REQUIRE( c::take_deferred_cancel() );
+        REQUIRE( c::queue_paused() );
+        REQUIRE_FALSE( c::notice_text().empty() );
+    };
+
+    SECTION( "enqueue clears pause flag and pause notice" ) {
+        pause_queue();
+        REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+        CHECK( c::queue_count() == 3 );
+        CHECK_FALSE( c::queue_paused() );
+        CHECK( c::notice_text().empty() );
+    }
+    SECTION( "move to front clears pause flag and pause notice" ) {
+        pause_queue();
+        c::queue_move_to_front( 1 );
+        CHECK( c::queue_count() == 2 );
+        CHECK_FALSE( c::queue_paused() );
+        CHECK( c::notice_text().empty() );
+    }
+    SECTION( "move up clears pause flag and pause notice" ) {
+        pause_queue();
+        c::queue_move_up( 1 );
+        CHECK( c::queue_count() == 2 );
+        CHECK_FALSE( c::queue_paused() );
+        CHECK( c::notice_text().empty() );
+    }
+    SECTION( "remove last entry clears pause state and pending resume" ) {
+        pause_queue();
+        c::queue_remove( 0 );
+        c::queue_remove( 0 );
+        CHECK( c::queue_count() == 0 );
+        CHECK_FALSE( c::queue_paused() );
+        CHECK( c::notice_text().empty() );
+        CHECK_FALSE( c::has_deferred_action() );
+    }
 }
 
 TEST_CASE( "ui2 key repeat guard swallows repeats and release until key up",
@@ -2256,6 +2465,143 @@ TEST_CASE( "ui2 key repeat guard swallows repeats and release until key up",
     guard.clear();
     CHECK_FALSE( guard.on_down( SDL_SCANCODE_F1 ) );
     CHECK_FALSE( guard.on_up( SDL_SCANCODE_F1 ) );
+}
+
+TEST_CASE( "ui2 overlay key guard keeps ImGui key state and fresh presses alive",
+           "[craft][ui][overlay_kb]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+    cata_imgui_runtime_fixture runtime;
+    REQUIRE( runtime.valid() );
+    REQUIRE( cata_imgui::is_open() );
+    const auto restore_ui = on_out_of_scope( [&]() {
+        c::reset_session();
+        ui2::shell::close_all();
+        ui2::reset_session();
+        clear_all_state();
+    } );
+
+    SDL_Window *const window = runtime.window;
+    const Uint32 window_id = SDL_GetWindowID( window );
+    const auto reopen_craft = [&]() {
+        if( !cata_imgui::is_open() ) {
+            cata_imgui::toggle();
+        }
+        c::set_open( false );
+        c::reset_session();
+        ui2::shell::reset_session();
+        ui2::shell::open( ui2::shell::panel::craft );
+        REQUIRE( c::is_open() );
+        REQUIRE( cata_imgui::is_open() );
+    };
+
+    // Esc closes the craft panel and its repeat/release are swallowed from the
+    // world, but the backend still gets KEY_UP so ImGui does not latch Esc.
+    reopen_craft();
+    const SDL_Event esc_down = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_ESCAPE,
+                              SDL_SCANCODE_ESCAPE );
+    const SDL_Event esc_repeat = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_ESCAPE,
+                                SDL_SCANCODE_ESCAPE, true );
+    const SDL_Event esc_up = make_key_event( window, SDL_EVENT_KEY_UP, SDLK_ESCAPE,
+                            SDL_SCANCODE_ESCAPE );
+    CHECK( cata_imgui::process_event( esc_down ) );
+    CHECK_FALSE( c::is_open() );
+    CHECK( imgui_key_down( ImGuiKey_Escape, window ) );
+    CHECK( cata_imgui::process_event( esc_repeat ) );
+    CHECK( imgui_key_down( ImGuiKey_Escape, window ) );
+    CHECK( cata_imgui::process_event( esc_up ) );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_Escape, window ) );
+
+    // A fresh independent Esc works (closes the bare overlay) and its own
+    // guarded release still reaches ImGui so the next press can work too.
+    const SDL_Event fresh_esc = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_ESCAPE,
+                                SDL_SCANCODE_ESCAPE );
+    CHECK( cata_imgui::process_event( fresh_esc ) );
+    CHECK_FALSE( cata_imgui::is_open() );
+    CHECK( imgui_key_down( ImGuiKey_Escape, window ) );
+    CHECK( cata_imgui::process_event( esc_up ) );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_Escape, window ) );
+
+    // F1: the first press opens the table, the repeat and release are both
+    // swallowed from the panel/world, ImGui still releases the key, and the
+    // next fresh F1 press closes the table instead of being eaten.
+    reopen_craft();
+    REQUIRE_FALSE( c::keys_help_open() );
+    const SDL_Event f1_down = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_F1,
+                             SDL_SCANCODE_F1 );
+    const SDL_Event f1_repeat = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_F1,
+                               SDL_SCANCODE_F1, true );
+    const SDL_Event f1_up = make_key_event( window, SDL_EVENT_KEY_UP, SDLK_F1,
+                           SDL_SCANCODE_F1 );
+    CHECK( cata_imgui::process_event( f1_down ) );
+    CHECK( c::keys_help_open() );
+    CHECK( imgui_key_down( ImGuiKey_F1, window ) );
+    CHECK( cata_imgui::process_event( f1_repeat ) );
+    CHECK( c::keys_help_open() );
+    CHECK( cata_imgui::process_event( f1_up ) );
+    CHECK( c::keys_help_open() );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_F1, window ) );
+    const SDL_Event fresh_f1 = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_F1,
+                              SDL_SCANCODE_F1 );
+    CHECK( cata_imgui::process_event( fresh_f1 ) );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( imgui_key_down( ImGuiKey_F1, window ) );
+    CHECK( cata_imgui::process_event( f1_up ) );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_F1, window ) );
+
+    // Enter: accepting the confirm layer queues start; its repeat/release are
+    // swallowed without leaking to the world or latching ImGui's Enter state,
+    // so a fresh Enter can accept a newly opened confirmation again.
+    reopen_craft();
+    REQUIRE( select_ui2_craftable_recipe() );
+    REQUIRE( c::request_start( 1 ) );
+    REQUIRE( c::confirm_start_open() );
+    const SDL_Event enter_down = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_RETURN,
+                                SDL_SCANCODE_RETURN );
+    const SDL_Event enter_repeat = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_RETURN,
+                                  SDL_SCANCODE_RETURN, true );
+    const SDL_Event enter_up = make_key_event( window, SDL_EVENT_KEY_UP, SDLK_RETURN,
+                              SDL_SCANCODE_RETURN );
+    CHECK( cata_imgui::process_event( enter_down ) );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::has_deferred_action() );
+    CHECK( imgui_key_down( ImGuiKey_Enter, window ) );
+    CHECK( cata_imgui::process_event( enter_repeat ) );
+    CHECK( imgui_key_down( ImGuiKey_Enter, window ) );
+    CHECK( cata_imgui::process_event( enter_up ) );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_Enter, window ) );
+    REQUIRE( c::request_start( 1 ) );
+    REQUIRE( c::confirm_start_open() );
+    const SDL_Event fresh_enter = make_key_event( window, SDL_EVENT_KEY_DOWN, SDLK_RETURN,
+                                 SDL_SCANCODE_RETURN );
+    CHECK( cata_imgui::process_event( fresh_enter ) );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( imgui_key_down( ImGuiKey_Enter, window ) );
+    CHECK( cata_imgui::process_event( enter_up ) );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_Enter, window ) );
+
+    // Focus loss drops the held/repeat state and lets the backend clear its
+    // keyboard state; a fresh press afterwards is not swallowed by a stale
+    // guard and closes the table the first held F1 opened.
+    reopen_craft();
+    CHECK( cata_imgui::process_event( f1_down ) );
+    CHECK( c::keys_help_open() );
+    CHECK( imgui_key_down( ImGuiKey_F1, window ) );
+    SDL_Event focus_lost{};
+    focus_lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    focus_lost.window.windowID = window_id;
+    CHECK_FALSE( cata_imgui::process_event( focus_lost ) );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_F1, window ) );
+    CHECK( c::keys_help_open() );
+    CHECK( cata_imgui::process_event( fresh_f1 ) );
+    CHECK_FALSE( c::keys_help_open() );
+    CHECK( imgui_key_down( ImGuiKey_F1, window ) );
+    CHECK( cata_imgui::process_event( f1_up ) );
+    CHECK_FALSE( imgui_key_down( ImGuiKey_F1, window ) );
+    CHECK_FALSE( you.activity );
 }
 
 TEST_CASE( "ui2 craft panel clamps to the draw space after a window resize",
