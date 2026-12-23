@@ -2652,4 +2652,403 @@ TEST_CASE( "ui2 craft panel clamps to the draw space after a window resize",
     CHECK( panel->Pos.y + panel->Size.y <= 768.0f );
     CHECK( panel->Pos.x + panel->Size.x <= 1366.0f );
 }
+
+namespace {
+
+void learn_many_ui2_craft_recipes( int count )
+{
+    avatar &you = get_avatar();
+    auto learned = 0;
+    for( const auto &entry : recipe_dict ) {
+        if( learned >= count ) {
+            break;
+        }
+        const recipe &rec = entry.second;
+        if( rec.is_nested() || rec.obsolete || !rec.result().is_valid() ) {
+            continue;
+        }
+        you.learn_recipe( &rec );
+        ++learned;
+    }
+}
+
+struct craft_context_menu_restore {
+    bool was_imgui_open = false;
+    bool was_bar_visible = false;
+    craft_context_menu_restore()
+        : was_imgui_open( cata_imgui::is_open() )
+        , was_bar_visible( ui2::shell::is_shell_bar_visible() ) {}
+    ~craft_context_menu_restore() {
+        ui2::shell::close_all();
+        ui2::reset_session();
+        ui2::shell::set_shell_bar_visible( was_bar_visible );
+        if( cata_imgui::is_open() != was_imgui_open ) {
+            cata_imgui::toggle();
+        }
+        clear_all_state();
+    }
+};
+
+} // namespace
+
+TEST_CASE( "ui2 craft row right-click menu shares actions and never starts directly",
+           "[craft][ui][overlay_kb]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+    craft_imgui_test_context imgui;
+    craft_context_menu_restore restore;
+    REQUIRE( imgui.valid() );
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    c::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        c::draw();
+        ImGui::EndFrame();
+    };
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    frame();
+    frame();
+    REQUIRE( select_ui2_craftable_recipe() );
+    frame();
+    frame();
+    const int selected_before = c::selected_row();
+    const std::string recipe_before = c::selected_recipe_name();
+    REQUIRE( selected_before >= 0 );
+    REQUIRE_FALSE( recipe_before.empty() );
+    const auto &rects = c::row_rects_for_test();
+    const auto target_it = std::ranges::find( rects, selected_before,
+                             &c::craft_row_rect::display_row );
+    REQUIRE( target_it != rects.end() );
+    const float click_x = ( target_it->rect.x0 + target_it->rect.x1 ) * 0.5f;
+    const float click_y = ( target_it->rect.y0 + target_it->rect.y1 ) * 0.5f;
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+
+    REQUIRE( c::context_menu_open() );
+    const auto menu = c::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+    CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+    CHECK( c::selected_row() == selected_before );
+    CHECK( c::selected_recipe_name() == recipe_before );
+    CHECK( c::queue_count() == 0 );
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+
+    const auto inline_query = c::inline_row_action_query_for_test();
+    const auto inline_items = c::inline_row_actions_for_test();
+    const auto shared_items = c::context_menu_row_actions( inline_query );
+    REQUIRE( inline_items.size() == 2 );
+    REQUIRE( shared_items.size() == 2 );
+    REQUIRE( menu.items.size() == 2 );
+    for( auto i = std::size_t{ 0 }; i < shared_items.size(); ++i ) {
+        INFO( "craft context menu item index " << i );
+        CHECK( inline_items[i].id == shared_items[i].id );
+        CHECK( inline_items[i].action_id == shared_items[i].action_id );
+        CHECK( inline_items[i].label == shared_items[i].label );
+        CHECK( inline_items[i].enabled == shared_items[i].enabled );
+        CHECK( inline_items[i].reason == shared_items[i].reason );
+        CHECK( menu.items[i].id == inline_items[i].id );
+        CHECK( menu.items[i].action_id == inline_items[i].action_id );
+        CHECK( menu.items[i].label == inline_items[i].label );
+        CHECK( menu.items[i].enabled == inline_items[i].enabled );
+        CHECK( menu.items[i].reason == inline_items[i].reason );
+        CHECK( menu.items[i].rect.x1 > menu.items[i].rect.x0 );
+        CHECK( menu.items[i].rect.y1 > menu.items[i].rect.y0 );
+    }
+    CHECK( menu.items[0].id == c::row_action_id::queue_selected );
+    CHECK( menu.items[1].id == c::row_action_id::open_confirm );
+    CHECK( menu.cancel_visible );
+    CHECK( menu.cancel_rect.x1 > menu.cancel_rect.x0 );
+    CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+
+    // Safety floor: the row menu must never offer a direct start action.
+    for( const auto &item : menu.items ) {
+        CAPTURE( item.action_id, item.label );
+        CHECK( item.label.find( "直接开始制作" ) == std::string::npos );
+        CHECK( item.label.find( "直接" ) == std::string::npos );
+        CHECK( item.action_id.find( "direct" ) == std::string::npos );
+        CHECK( item.action_id.find( "start" ) == std::string::npos );
+        const bool allowed_action = item.id == c::row_action_id::queue_selected ||
+                                    item.id == c::row_action_id::open_confirm;
+        CHECK( allowed_action );
+    }
+
+    // Cancel closes only the menu; nothing starts or queues.
+    click_button( ImGuiMouseButton_Left,
+                  ( menu.cancel_rect.x0 + menu.cancel_rect.x1 ) * 0.5f,
+                  ( menu.cancel_rect.y0 + menu.cancel_rect.y1 ) * 0.5f );
+    CHECK_FALSE( c::context_menu_open() );
+    CHECK_FALSE( c::context_menu_state_for_test().open );
+    CHECK( c::is_open() );
+    CHECK( c::selected_recipe_name() == recipe_before );
+    CHECK( c::queue_count() == 0 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+
+    // The queue entry adds to the retained queue and never starts crafting.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    const auto queue_menu = c::context_menu_state_for_test();
+    REQUIRE( queue_menu.open );
+    REQUIRE( queue_menu.items.size() == 2 );
+    REQUIRE( queue_menu.items[0].enabled );
+    click_button( ImGuiMouseButton_Left,
+                  ( queue_menu.items[0].rect.x0 + queue_menu.items[0].rect.x1 ) * 0.5f,
+                  ( queue_menu.items[0].rect.y0 + queue_menu.items[0].rect.y1 ) * 0.5f );
+    CHECK_FALSE( c::context_menu_open() );
+    CHECK( c::queue_count() == 1 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+    CHECK_FALSE( c::confirm_start_open() );
+
+    // The confirm entry only opens the explicit confirmation layer; it never
+    // starts an activity or queues a deferred start by itself.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    REQUIRE( c::context_menu_open() );
+    REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    REQUIRE( c::context_menu_state_for_test().cursor == 1 );
+    REQUIRE( c::handle_key( SDLK_RETURN, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( c::context_menu_open() );
+    REQUIRE( c::confirm_start_open() );
+    CHECK( c::confirm_start_batch() == 1 );
+    CHECK_FALSE( c::has_deferred_action() );
+    CHECK_FALSE( you.activity );
+    CHECK( c::queue_count() == 1 );
+
+    // Escape closes only the confirmation layer and preserves selection.
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    CHECK_FALSE( c::confirm_start_open() );
+    CHECK( c::is_open() );
+    CHECK( c::selected_recipe_name() == recipe_before );
+}
+
+TEST_CASE( "ui2 craft context menu blocks shortcuts and Escape closes only the menu",
+           "[craft][ui][overlay_kb]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    learn_many_ui2_craft_recipes( 40 );
+    avatar &you = get_avatar();
+    craft_imgui_test_context imgui;
+    craft_context_menu_restore restore;
+    REQUIRE( imgui.valid() );
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    c::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        c::draw();
+        ImGui::EndFrame();
+    };
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    frame();
+    frame();
+    REQUIRE( select_ui2_craftable_recipe() );
+    frame();
+    for( int step = 0; step < 10; ++step ) {
+        REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+    }
+    frame();
+    frame();
+    // Keep the selected row craftable so both menu entries are enabled and
+    // Up/Down exercises both action entries before the cancel row.
+    REQUIRE( select_ui2_craftable_recipe() );
+    frame();
+    frame();
+    const int selected_before = c::selected_row();
+    const std::string recipe_before = c::selected_recipe_name();
+    const float scroll_before = c::list_scroll_y();
+    REQUIRE( selected_before >= 0 );
+
+    const auto &rects = c::row_rects_for_test();
+    const auto target_it = std::ranges::find( rects, selected_before,
+                             &c::craft_row_rect::display_row );
+    REQUIRE( target_it != rects.end() );
+    const float click_x = ( target_it->rect.x0 + target_it->rect.x1 ) * 0.5f;
+    const float click_y = ( target_it->rect.y0 + target_it->rect.y1 ) * 0.5f;
+    const auto open_menu = [&]() {
+        click_button( ImGuiMouseButton_Right, click_x, click_y );
+        REQUIRE( c::context_menu_open() );
+        REQUIRE( c::context_menu_state_for_test().open );
+    };
+    const auto state_unchanged = [&]() {
+        CHECK( c::is_open() );
+        CHECK( c::selected_row() == selected_before );
+        CHECK( c::selected_recipe_name() == recipe_before );
+        CHECK( c::list_scroll_y() == scroll_before );
+        CHECK( c::queue_count() == 0 );
+        CHECK_FALSE( c::confirm_start_open() );
+        CHECK_FALSE( c::keys_help_open() );
+        CHECK_FALSE( c::has_deferred_action() );
+        CHECK_FALSE( you.activity );
+    };
+
+    open_menu();
+    const int blocked_keys[] = {
+        SDLK_Q, SDLK_1, SDLK_N, SDLK_X, SDLK_F1, SDLK_TAB, SDLK_SPACE,
+        SDLK_HOME, SDLK_END, SDLK_PAGEUP, SDLK_PAGEDOWN,
+    };
+    for( const int key : blocked_keys ) {
+        INFO( "blocked craft menu key " << key );
+        CHECK( c::handle_key( key, false, false ) );
+        CHECK( c::context_menu_state_for_test().open );
+        state_unchanged();
+    }
+    for( const char *typed : { "Q", "1", "N", "x" } ) {
+        INFO( "blocked craft menu text " << typed );
+        CHECK( c::handle_text( typed ) );
+        CHECK( c::context_menu_state_for_test().open );
+        state_unchanged();
+    }
+    CHECK( c::handle_wheel( -1.0f ) );
+    frame();
+    CHECK( c::context_menu_state_for_test().open );
+    state_unchanged();
+
+    // Up/Down navigate only menu entries; list selection/scroll stay put.
+    REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( c::context_menu_state_for_test().cursor == 1 );
+    state_unchanged();
+    REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( c::context_menu_state_for_test().cursor == 2 );
+    REQUIRE( c::handle_key( SDLK_UP, false, false ) );
+    frame();
+    CHECK( c::context_menu_state_for_test().cursor == 1 );
+    REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    REQUIRE( c::context_menu_state_for_test().cursor == 2 );
+
+    // Enter on cancel closes only the menu, never starts crafting.
+    REQUIRE( c::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( c::handle_text( "\r" ) );
+    frame();
+    frame();
+    CHECK_FALSE( c::context_menu_open() );
+    CHECK_FALSE( c::context_menu_state_for_test().open );
+    state_unchanged();
+
+    // Escape prioritizes closing only the context menu, preserving selection
+    // and scroll while the panel and later navigation stay usable.
+    open_menu();
+    REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( c::context_menu_open() );
+    CHECK_FALSE( c::context_menu_state_for_test().open );
+    state_unchanged();
+    REQUIRE( c::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( c::selected_row() != selected_before );
+    CHECK( c::is_open() );
+}
+
+TEST_CASE( "ui2 craft context menu clamps inside 1920x1080 and 1366x768 displays",
+           "[craft][ui][overlay_kb]" )
+{
+    namespace c = ui2::craft;
+    const ImVec2 displays[] = { ImVec2( 1920.0f, 1080.0f ), ImVec2( 1366.0f, 768.0f ) };
+    for( const ImVec2 display : displays ) {
+        std::vector<detached_ptr<item>> tools;
+        make_ui2_craft_fixture( tools );
+        learn_many_ui2_craft_recipes( 40 );
+        craft_imgui_test_context imgui;
+        craft_context_menu_restore restore;
+        REQUIRE( imgui.valid() );
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = display;
+        c::set_open( true );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            c::draw();
+            ImGui::EndFrame();
+        };
+        frame();
+        frame();
+        REQUIRE( select_ui2_craftable_recipe() );
+        frame();
+        const c::panel_size panel = c::preferred_panel_size( display.x, display.y );
+        ImGui::SetWindowPos( "制作", ImVec2( display.x - panel.width, display.y - panel.height ),
+                             ImGuiCond_Always );
+        frame();
+        frame();
+        REQUIRE_FALSE( c::row_rects_for_test().empty() );
+        const auto last_it = std::ranges::max_element(
+                                 c::row_rects_for_test(), std::less<>{},
+                                 []( const c::craft_row_rect & r ) {
+            return r.rect.y1;
+        } );
+        const auto last_row = last_it->rect;
+        const float click_x = last_row.x1 - 2.0f;
+        const float click_y = last_row.y1 - 2.0f;
+        io.AddMousePosEvent( click_x, click_y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+
+        const auto menu = c::context_menu_state_for_test();
+        INFO( "display " << display.x << "x" << display.y );
+        REQUIRE( menu.open );
+        REQUIRE( menu.valid );
+        CHECK( menu.window.x0 >= 0.0f );
+        CHECK( menu.window.y0 >= 0.0f );
+        CHECK( menu.window.x1 <= display.x + 0.5f );
+        CHECK( menu.window.y1 <= display.y + 0.5f );
+        CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+        CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+        REQUIRE( menu.items.size() == 2 );
+        for( auto i = std::size_t{ 0 }; i < menu.items.size(); ++i ) {
+            const auto &item = menu.items[i];
+            CAPTURE( item.action_id );
+            CHECK( item.label.find( "直接开始制作" ) == std::string::npos );
+            CHECK( item.rect.x0 >= menu.window.x0 - 0.5f );
+            CHECK( item.rect.y0 >= menu.window.y0 - 0.5f );
+            CHECK( item.rect.x1 <= menu.window.x1 + 0.5f );
+            CHECK( item.rect.y1 <= menu.window.y1 + 0.5f );
+            CHECK( item.rect.x1 > item.rect.x0 );
+            CHECK( item.rect.y1 > item.rect.y0 );
+            CHECK_FALSE( item.label.empty() );
+            if( i > 0 ) {
+                CHECK( item.rect.y0 >= menu.items[i - 1].rect.y1 - 0.5f );
+            }
+        }
+        CHECK( menu.cancel_visible );
+        CHECK( menu.cancel_rect.x0 >= menu.window.x0 - 0.5f );
+        CHECK( menu.cancel_rect.x1 <= menu.window.x1 + 0.5f );
+        CHECK( menu.cancel_rect.y0 >= menu.items.back().rect.y1 - 0.5f );
+        CHECK( menu.cancel_rect.y1 <= menu.window.y1 + 0.5f );
+        CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+
+        REQUIRE( c::handle_key( SDLK_ESCAPE, false, false ) );
+        frame();
+        frame();
+        CHECK_FALSE( c::context_menu_state_for_test().open );
+    }
+}
 #endif
