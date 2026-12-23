@@ -417,6 +417,11 @@ TEST_CASE( "ui2 zone key catalog is the single source for bar and F1 table",
         .text_focused = false, .selecting = false, .confirm_open = true,
         .help_open = false, .focus = z::focus_slot::delete_zone,
     };
+    const z::keybar_context type_list_ctx{
+        .has_rows = true, .pending_rect = true, .has_selection = true,
+        .text_focused = false, .selecting = false, .confirm_open = false,
+        .help_open = false, .focus = z::focus_slot::list, .type_list_open = true,
+    };
     const z::keybar_context empty_ctx{
         .has_rows = false, .pending_rect = false, .has_selection = false,
         .text_focused = false, .selecting = false, .confirm_open = false,
@@ -425,7 +430,7 @@ TEST_CASE( "ui2 zone key catalog is the single source for bar and F1 table",
 
     const std::vector<z::keybar_context> contexts = {
         list_ctx, filter_ctx, new_name_ctx, pending_ctx, button_ctx,
-        selecting_ctx, help_ctx, confirm_ctx, empty_ctx,
+        selecting_ctx, help_ctx, confirm_ctx, type_list_ctx, empty_ctx,
     };
     for( const z::keybar_context &context : contexts ) {
         const std::vector<z::key_entry> bar = z::keybar_entries( context );
@@ -472,6 +477,8 @@ TEST_CASE( "ui2 zone key catalog is the single source for bar and F1 table",
                     action = "关闭键位表";
                 } else if( context.confirm_open ) {
                     action = "取消删除";
+                } else if( context.type_list_open ) {
+                    action = "关闭类型列表";
                 } else if( context.text_focused ) {
                     action = "退出输入";
                 }
@@ -523,6 +530,14 @@ TEST_CASE( "ui2 zone key catalog is the single source for bar and F1 table",
     CHECK( confirm_text.find( "Esc 取消删除" ) != std::string::npos );
     CHECK( confirm_text.find( "F1 键位表" ) == std::string::npos );
     CHECK( confirm_text.find( "Tab / Shift+Tab" ) == std::string::npos );
+
+    const std::string type_list_text = z::keybar_text( type_list_ctx );
+    CHECK( type_list_text.find( "选择区域类型…" ) != std::string::npos );
+    CHECK( type_list_text.find( "Esc 关闭类型列表" ) != std::string::npos );
+    CHECK( type_list_text.find( "↑ 上移" ) != std::string::npos );
+    CHECK( type_list_text.find( "Enter / Space 激活" ) != std::string::npos );
+    CHECK( type_list_text.find( "F1 键位表" ) == std::string::npos );
+    CHECK( type_list_text.find( "Tab / Shift+Tab" ) == std::string::npos );
 
     const std::string help_text = z::keybar_text( help_ctx );
     CHECK( help_text.find( "F1 键位表" ) != std::string::npos );
@@ -769,6 +784,262 @@ TEST_CASE( "ui2 zone layout and F1 table fit both displays without overlap",
         CHECK( find_active_window( "键位表" ) == nullptr );
         CHECK( z::is_open() );
     }
+}
+
+TEST_CASE( "ui2 zone focused inputs activate and accept text without leaking hotkeys",
+           "[ui][ui2_zone][overlay_kb]" )
+{
+    zone_test_scope scope;
+    add_default_zones();
+    const bool was_overlay = cata_imgui::is_open();
+    if( !was_overlay ) {
+        cata_imgui::toggle();
+    }
+    const auto restore_overlay = on_out_of_scope( [was_overlay]() {
+        if( cata_imgui::is_open() != was_overlay ) {
+            cata_imgui::toggle();
+        }
+    } );
+    zone_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+    z::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        z::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    // Tab to the filter box and settle: ImGui must really own the active input.
+    focus_slot_via_tabs( z::focus_slot::filter );
+    for( int settle = 0; settle < 3; ++settle ) {
+        frame();
+    }
+    REQUIRE( z::focused_slot() == z::focus_slot::filter );
+    REQUIRE( io.WantTextInput );
+    CHECK( cata_imgui::want_text_input() );
+    CHECK_FALSE( z::handle_key( 'i', false, false ) );
+    CHECK_FALSE( ui2::shell::handle_hotkey( {
+        .sdl_key = 'i',
+        .text_input = io.WantTextInput,
+        .repeat = false,
+        .ctrl = false,
+        .alt = false,
+    } ) );
+    io.AddInputCharactersUTF8( "loot" );
+    frame();
+    frame();
+    CHECK( z::filter_text() == "loot" );
+    CHECK( z::visible_zone_names() == std::vector<std::string>{ "仓库 杂物" } );
+
+    // Pending creation focuses the new-name box after selection completes; its
+    // text input must activate too, not stay a dead SetKeyboardFocusHere call.
+    z::set_pending_rect_for_test( tripoint_abs_ms( 1, 1, 0 ), tripoint_abs_ms( 2, 2, 0 ) );
+    z::set_filter_for_test( "" );
+    focus_slot_via_tabs( z::focus_slot::new_name );
+    for( int settle = 0; settle < 3; ++settle ) {
+        frame();
+    }
+    REQUIRE( z::focused_slot() == z::focus_slot::new_name );
+    REQUIRE( io.WantTextInput );
+    CHECK( cata_imgui::want_text_input() );
+    CHECK_FALSE( z::handle_key( 'i', false, false ) );
+    io.AddInputCharactersUTF8( "X" );
+    frame();
+    frame();
+    CHECK( z::new_name_text() == "X" );
+
+    // Rename supports Enter submission through the same key catalog.
+    focus_slot_via_tabs( z::focus_slot::rename );
+    for( int settle = 0; settle < 3; ++settle ) {
+        frame();
+    }
+    REQUIRE( z::focused_slot() == z::focus_slot::rename );
+    REQUIRE( io.WantTextInput );
+    z::set_rename_for_test( "改名的区域" );
+    REQUIRE( z::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( z::selected_zone_name() == "改名的区域" );
+    CHECK( z::rename_text() == "改名的区域" );
+}
+
+TEST_CASE( "ui2 zone type selector pages and selects beyond the first eight types",
+           "[ui][ui2_zone]" )
+{
+    zone_test_scope scope;
+    add_default_zones();
+    z::set_type_filter_for_test( "" );
+    const std::vector<std::string> all_types = z::visible_type_names();
+    REQUIRE( all_types.size() > 8 );
+    zone_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+    z::set_open( true );
+    z::set_pending_rect_for_test( tripoint_abs_ms( 1, 1, 0 ), tripoint_abs_ms( 2, 2, 0 ) );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        z::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    z::open_type_list_for_test();
+    frame();
+    frame();
+    REQUIRE( z::type_list_open() );
+    CHECK( z::visible_type_names() == all_types );
+
+    // First page, then page down to the second page.
+    REQUIRE( z::handle_key( SDLK_HOME, false, false ) );
+    CHECK( z::type_list_selected_index() == 0 );
+    CHECK( z::type_list_page_start() == 0 );
+    REQUIRE( z::handle_key( SDLK_PAGEDOWN, false, false ) );
+    CHECK( z::type_list_selected_index() == 8 );
+    CHECK( z::type_list_page_start() == 8 );
+    frame();
+    frame();
+
+    // End reaches the last type even when it lives many pages below.
+    const int last_index = static_cast<int>( all_types.size() ) - 1;
+    REQUIRE( z::handle_key( SDLK_END, false, false ) );
+    CHECK( z::type_list_selected_index() == last_index );
+    CHECK( z::type_list_page_start() == ( last_index / 8 ) * 8 );
+    frame();
+    frame();
+    REQUIRE( z::handle_key( SDLK_RETURN, false, false ) );
+    CHECK_FALSE( z::type_list_open() );
+    CHECK( z::selected_type_name() == all_types.back() );
+    frame();
+    frame();
+
+    // Reopen, Escape closes only the type selector; panel and pending survive.
+    z::open_type_list_for_test();
+    frame();
+    frame();
+    REQUIRE( z::type_list_open() );
+    REQUIRE( z::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( z::type_list_open() );
+    CHECK( z::is_open() );
+    CHECK( z::pending_rect_open() );
+    frame();
+    frame();
+    CHECK_FALSE( z::type_list_open() );
+
+    // Page down, step down once more and pick a type past the eighth row.
+    z::open_type_list_for_test();
+    frame();
+    frame();
+    REQUIRE( z::type_list_open() );
+    REQUIRE( z::handle_key( SDLK_HOME, false, false ) );
+    REQUIRE( z::handle_key( SDLK_PAGEDOWN, false, false ) );
+    REQUIRE( z::handle_key( SDLK_DOWN, false, false ) );
+    const int chosen_index = z::type_list_selected_index();
+    REQUIRE( chosen_index == 9 );
+    frame();
+    frame();
+    REQUIRE( z::handle_key( SDLK_RETURN, false, false ) );
+    CHECK( z::selected_type_name() == all_types[static_cast<size_t>( chosen_index )] );
+    CHECK_FALSE( z::type_list_open() );
+}
+
+TEST_CASE( "ui2 zone escape unwinds pending editing and restores selection and scroll",
+           "[ui][ui2_zone]" )
+{
+    zone_test_scope scope;
+    for( int i = 0; i < 30; ++i ) {
+        add_zone( "区域 " + std::to_string( i ), "AUTO_DRINK", true, i );
+    }
+    zone_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+    z::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        z::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    REQUIRE( z::selected_zone_name() == "区域 0" );
+
+    REQUIRE( z::handle_key( SDLK_END, false, false ) );
+    frame();
+    frame();
+    frame();
+    const std::string selected_before = z::selected_zone_name();
+    REQUIRE( selected_before == "区域 29" );
+    const int page_before = z::list_page_start();
+    const float scroll_before = z::list_scroll_y();
+    REQUIRE( page_before > 0 );
+    CHECK( scroll_before >= 0.0f );
+
+    // A pending rectangle is its own Escape layer: cancel keeps the panel open
+    // and restores the pre-selection row, page start and scroll offset.
+    z::set_pending_rect_for_test( tripoint_abs_ms( 10, 10, 0 ), tripoint_abs_ms( 14, 14, 0 ) );
+    REQUIRE( z::pending_rect_open() );
+    CHECK( z::selected_zone_name() == selected_before );
+    frame();
+    frame();
+    REQUIRE( z::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( z::pending_rect_open() );
+    CHECK( z::is_open() );
+    CHECK( z::selected_zone_name() == selected_before );
+    CHECK( z::list_page_start() == page_before );
+    CHECK( z::list_scroll_y() == Approx( scroll_before ) );
+    frame();
+    frame();
+    frame();
+    CHECK( z::is_open() );
+    CHECK( z::selected_zone_name() == selected_before );
+    CHECK( z::list_page_start() == page_before );
+    CHECK( z::list_scroll_y() == Approx( scroll_before ) );
+
+    // Text input is a layer inside pending editing: input -> pending -> panel.
+    z::set_pending_rect_for_test( tripoint_abs_ms( 10, 10, 0 ), tripoint_abs_ms( 14, 14, 0 ) );
+    focus_slot_via_tabs( z::focus_slot::new_name );
+    frame();
+    frame();
+    REQUIRE( z::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK( z::pending_rect_open() );
+    CHECK( z::is_open() );
+    CHECK( z::focused_slot() == z::focus_slot::list );
+    REQUIRE( z::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( z::pending_rect_open() );
+    CHECK( z::is_open() );
+    CHECK( z::selected_zone_name() == selected_before );
+    REQUIRE( z::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( z::is_open() );
+}
+
+TEST_CASE( "ui2 zone empty filtered list still draws the focus ring", "[ui][ui2_zone]" )
+{
+    zone_test_scope scope;
+    add_default_zones();
+    zone_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+    z::set_open( true );
+    z::set_filter_for_test( "没有这个区域" );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        z::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    CHECK( z::visible_zone_names().empty() );
+    CHECK( z::focused_slot() == z::focus_slot::list );
+    CHECK( z::focus_ring_visible() );
 }
 
 #endif // TILES

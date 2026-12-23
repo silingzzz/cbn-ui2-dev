@@ -120,6 +120,7 @@ struct keybar_context {
     bool confirm_open = false;
     bool help_open = false;
     focus_slot focus = focus_slot::list;
+    bool type_list_open = false;
 };
 
 enum class key_effect : int {
@@ -160,6 +161,7 @@ auto visible_indices( const std::vector<zone_row> &rows, const std::string &quer
 /// Replace the filter text for deterministic tests without queuing SDL text
 /// events.
 void set_filter_for_test( const std::string &query );
+auto filter_text() -> std::string;
 
 /// Names of the currently visible rows in display order.
 auto visible_zone_names() -> std::vector<std::string>;
@@ -167,12 +169,28 @@ auto selected_zone_name() -> std::string;
 auto selected_zone_index() -> int;
 auto empty_state_text() -> std::string;
 
+/// Zone type selector query and keyboard navigation hooks. The selector is the
+/// same ui2::list viewport/filter/row skeleton as the zone list.
+void set_type_filter_for_test( const std::string &query );
+auto visible_type_names() -> std::vector<std::string>;
+auto selected_type_id() -> std::string;
+auto selected_type_name() -> std::string;
+auto type_list_open() -> bool;
+auto type_list_page_start() -> int;
+auto type_list_selected_index() -> int;
+void open_type_list_for_test();
+
 /// Seed the pending rectangle for layout tests without entering the blocking
 /// map selection loop.
 void set_pending_rect_for_test( const tripoint_abs_ms &start, const tripoint_abs_ms &end );
 auto pending_rect_open() -> bool;
 auto delete_confirm_open() -> bool;
 void cancel_delete_confirm();
+
+/// Test hooks for the pending name and rename text buffers.
+auto new_name_text() -> std::string;
+auto rename_text() -> std::string;
+void set_rename_for_test( const std::string &name );
 
 /// Geometry of the last frame drawn by draw().
 auto last_layout() -> panel_layout;

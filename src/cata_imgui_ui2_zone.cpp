@@ -71,6 +71,31 @@ bool g_drawn_focus_ring = false;
 std::string g_keybar_shown;
 ui2::zone::panel_layout g_layout;
 
+struct type_option {
+    std::string name;
+    zone_type_id id;
+};
+std::vector<type_option> g_type_options;
+std::vector<int> g_type_visible;
+bool g_type_list_open = false;
+bool g_type_open_requested = false;
+bool g_type_close_requested = false;
+bool g_type_scroll_to_selection = false;
+
+/// List selection and scroll captured before a new pending rectangle opens, so
+/// cancelling creation restores the exact pre-selection row and scroll state.
+struct list_snapshot {
+    bool valid = false;
+    zone_data *selected = nullptr;
+    int selected_display = 0;
+    int page_start = 0;
+    int maxitems = 0;
+    float scroll_y = 0.0f;
+};
+list_snapshot g_pre_pending;
+bool g_restore_list_scroll = false;
+float g_restore_scroll_y = 0.0f;
+
 // F1 key table: an ImGui modal owned by this panel, mirroring missions and
 // character. The event layer records the open/close request; draw() raises or
 // dismisses the popup, and the logical flags mirror the popup so dispatch sees
@@ -119,6 +144,7 @@ auto context_from_state() -> ui2::zone::keybar_context
     context.confirm_open = g_delete_confirm_open;
     context.help_open = help_layer_open();
     context.focus = g_focus;
+    context.type_list_open = g_type_list_open;
     return context;
 }
 
@@ -150,6 +176,9 @@ auto bar_action_for( const ui2::zone::key_entry &entry,
         if( context.confirm_open ) {
             return _( "取消删除" );
         }
+        if( context.type_list_open ) {
+            return _( "关闭类型列表" );
+        }
         if( context.text_focused ) {
             return _( "退出输入" );
         }
@@ -158,18 +187,21 @@ auto bar_action_for( const ui2::zone::key_entry &entry,
     return entry.bar_action;
 }
 
-auto draw_focus_ring( bool focused ) -> void
+auto draw_focus_rect( const ImVec2 &min, const ImVec2 &max ) -> void
 {
-    if( !focused ) {
-        return;
-    }
-    const ImVec2 min = ImGui::GetItemRectMin();
-    const ImVec2 max = ImGui::GetItemRectMax();
     ImGui::GetWindowDrawList()->AddRect(
         ImVec2( min.x - 2.0f, min.y - 2.0f ),
         ImVec2( max.x + 2.0f, max.y + 2.0f ),
         ImGui::GetColorU32( ImVec4( 1.0f, 0.78f, 0.25f, 1.0f ) ), 2.0f, 0, 2.0f );
     g_drawn_focus_ring = true;
+}
+
+auto draw_focus_ring( bool focused ) -> void
+{
+    if( !focused ) {
+        return;
+    }
+    draw_focus_rect( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
 }
 
 auto rect_from_last_item() -> ui2::zone::layout_rect
@@ -277,6 +309,14 @@ auto clear_layer_state() -> void
     g_open_delete_popup = false;
     g_delete_popup_close_requested = false;
     g_delete_candidate = nullptr;
+    g_has_pending_rect = false;
+    g_pre_pending = {};
+    g_restore_list_scroll = false;
+    g_type_filter[0] = '\0';
+    g_type_list_open = false;
+    g_type_open_requested = false;
+    g_type_close_requested = false;
+    g_type_scroll_to_selection = false;
     g_keybar_shown.clear();
     g_scroll_to_selection = false;
     g_focus_sync = false;
@@ -289,6 +329,109 @@ auto cancel_delete_internal() -> void
     g_open_delete_popup = false;
     g_delete_popup_close_requested = true;
     g_delete_candidate = nullptr;
+}
+
+auto display_for_zone( zone_data *zone ) -> int
+{
+    if( zone == nullptr ) {
+        return -1;
+    }
+    for( int display = 0; display < static_cast<int>( g_visible.size() ); ++display ) {
+        const int source = g_visible[static_cast<size_t>( display )];
+        if( source >= 0 && source < static_cast<int>( g_row_zones.size() ) &&
+            g_row_zones[static_cast<size_t>( source )] == zone ) {
+            return display;
+        }
+    }
+    return -1;
+}
+
+auto capture_pre_pending_snapshot() -> void
+{
+    if( g_pre_pending.valid ) {
+        return;
+    }
+    if( g_open ) {
+        sync_state();
+    }
+    g_pre_pending = list_snapshot{
+        .valid = true,
+        .selected = g_selected,
+        .selected_display = g_viewport.selected,
+        .page_start = g_viewport.start,
+        .maxitems = g_viewport.maxitems,
+        .scroll_y = g_list_scroll_y,
+    };
+}
+
+auto refresh_type_options() -> void
+{
+    zone_manager &mgr = zone_manager::get_manager();
+    g_type_options.clear();
+    for( const auto &entry : mgr.get_types() ) {
+        g_type_options.push_back( type_option{ .name = entry.second.name(), .id = entry.first } );
+    }
+    std::sort( g_type_options.begin(), g_type_options.end(),
+    []( const type_option &lhs, const type_option &rhs ) {
+        if( lhs.name != rhs.name ) {
+            return lhs.name < rhs.name;
+        }
+        return lhs.id < rhs.id;
+    } );
+    const auto keep_type = []( size_t index ) {
+        const type_option &entry = g_type_options[index];
+        return contains_ci( entry.name + " " + entry.id.c_str(), g_type_filter );
+    };
+    g_type_visible = ui2::list::filtered_indices( g_type_options.size(), keep_type );
+}
+
+auto cancel_pending_rect_internal() -> void
+{
+    if( !g_has_pending_rect ) {
+        return;
+    }
+    g_has_pending_rect = false;
+    g_type_filter[0] = '\0';
+    g_type_list_open = false;
+    g_type_close_requested = false;
+    g_type_scroll_to_selection = false;
+    if( g_pre_pending.valid ) {
+        if( g_open ) {
+            sync_state();
+        }
+        int display = display_for_zone( g_pre_pending.selected );
+        if( display < 0 && g_pre_pending.selected == nullptr ) {
+            display = -1;
+        }
+        if( display < 0 && g_pre_pending.selected_display >= 0 &&
+            g_pre_pending.selected_display < static_cast<int>( g_visible.size() ) ) {
+            display = g_pre_pending.selected_display;
+        }
+        if( display >= 0 ) {
+            g_viewport.selected = display;
+            g_viewport.start = g_pre_pending.page_start;
+            if( g_pre_pending.maxitems > 0 ) {
+                g_viewport.maxitems = g_pre_pending.maxitems;
+            }
+            update_selected_from_view();
+        }
+        g_list_scroll_y = g_pre_pending.scroll_y;
+        g_restore_list_scroll = true;
+        g_restore_scroll_y = g_pre_pending.scroll_y;
+    }
+    g_pre_pending = {};
+    switch( g_focus ) {
+        case ui2::zone::focus_slot::new_name:
+        case ui2::zone::focus_slot::type_filter:
+        case ui2::zone::focus_slot::create_zone:
+        case ui2::zone::focus_slot::cancel_pending:
+            g_focus = ui2::zone::focus_slot::list;
+            g_focus_sync = true;
+            break;
+        default:
+            break;
+    }
+    ensure_focus_valid();
 }
 
 auto toggle_zone_internal( zone_data &z ) -> void
@@ -360,6 +503,9 @@ auto create_pending_zone() -> bool
     mgr.save_zones();
     add_msg( m_info, _( "区域“%s”已创建。" ), created_name.c_str() );
     g_has_pending_rect = false;
+    g_pre_pending = {};
+    g_type_filter[0] = '\0';
+    g_type_list_open = false;
     g_selected = nullptr;
     g_rename_for = nullptr;
     g_focus = ui2::zone::focus_slot::list;
@@ -439,17 +585,19 @@ auto selected_zone_internal() -> zone_data *
     return g_selected;
 }
 
-auto input_focused_now( ui2::zone::focus_slot slot ) -> bool
+auto begin_focus_frame() -> bool
 {
-    return g_focus_sync && g_focus == slot;
-}
-
-auto begin_focus_frame() -> void
-{
-    if( g_focus_sync ) {
-        g_focus_sync = false;
+    const bool focus_sync_frame = g_focus_sync;
+    g_focus_sync = false;
+    if( focus_sync_frame ) {
         ImGui::ClearActiveID();
     }
+    return focus_sync_frame;
+}
+
+auto input_focused_now( bool focus_sync_frame, ui2::zone::focus_slot slot ) -> bool
+{
+    return focus_sync_frame && g_focus == slot;
 }
 
 } // namespace
@@ -532,6 +680,15 @@ void reset_session()
     g_applied_filter.clear();
     g_viewport = {};
     g_type_viewport = {};
+    g_type_options.clear();
+    g_type_visible.clear();
+    g_type_list_open = false;
+    g_type_open_requested = false;
+    g_type_close_requested = false;
+    g_type_scroll_to_selection = false;
+    g_pre_pending = {};
+    g_restore_list_scroll = false;
+    g_restore_scroll_y = 0.0f;
     g_focus = focus_slot::list;
     g_focus_sync = false;
     g_scroll_to_selection = false;
@@ -569,6 +726,78 @@ void set_filter_for_test( const std::string &query )
     std::snprintf( g_filter, sizeof( g_filter ), "%s", query.c_str() );
 }
 
+auto filter_text() -> std::string
+{
+    return std::string( g_filter );
+}
+
+void set_type_filter_for_test( const std::string &query )
+{
+    std::snprintf( g_type_filter, sizeof( g_type_filter ), "%s", query.c_str() );
+}
+
+auto visible_type_names() -> std::vector<std::string>
+{
+    refresh_type_options();
+    std::vector<std::string> names;
+    names.reserve( g_type_visible.size() );
+    for( const int source : g_type_visible ) {
+        if( source >= 0 && source < static_cast<int>( g_type_options.size() ) ) {
+            names.push_back( g_type_options[static_cast<size_t>( source )].name );
+        }
+    }
+    return names;
+}
+
+auto selected_type_id() -> std::string
+{
+    return g_new_type.is_empty() ? std::string() : std::string( g_new_type.c_str() );
+}
+
+auto selected_type_name() -> std::string
+{
+    if( g_new_type.is_empty() ) {
+        return {};
+    }
+    return zone_manager::get_manager().get_name_from_type( g_new_type );
+}
+
+auto type_list_open() -> bool
+{
+    return g_type_list_open;
+}
+
+auto type_list_page_start() -> int
+{
+    return g_type_viewport.start;
+}
+
+auto type_list_selected_index() -> int
+{
+    return g_type_visible.empty() ? -1 : g_type_viewport.selected;
+}
+
+void open_type_list_for_test()
+{
+    refresh_type_options();
+    g_type_open_requested = true;
+}
+
+auto new_name_text() -> std::string
+{
+    return std::string( g_new_name );
+}
+
+auto rename_text() -> std::string
+{
+    return std::string( g_rename );
+}
+
+void set_rename_for_test( const std::string &name )
+{
+    std::snprintf( g_rename, sizeof( g_rename ), "%s", name.c_str() );
+}
+
 auto visible_zone_names() -> std::vector<std::string>
 {
     sync_state();
@@ -603,12 +832,16 @@ auto empty_state_text() -> std::string
 
 void set_pending_rect_for_test( const tripoint_abs_ms &start, const tripoint_abs_ms &end )
 {
+    if( !g_has_pending_rect ) {
+        capture_pre_pending_snapshot();
+    }
     g_pending_start = start;
     g_pending_end = end;
     g_has_pending_rect = true;
     if( g_new_type.is_empty() ) {
         g_new_type = zone_type_id( "AUTO_DRINK" );
     }
+    refresh_type_options();
     ensure_focus_valid();
 }
 
@@ -728,6 +961,9 @@ void run_map_select_flow()
         return;
     }
 
+    if( !g_has_pending_rect ) {
+        capture_pre_pending_snapshot();
+    }
     g_pending_start = start;
     g_pending_end = end;
     g_has_pending_rect = true;
@@ -735,8 +971,8 @@ void run_map_select_flow()
     g_map_select_for_edit = false;
     g_edit_target = nullptr;
     g_open = true;
-    g_selected = nullptr;
     g_type_filter[0] = '\0';
+    refresh_type_options();
     if( g_new_type.is_empty() ) {
         g_new_type = zone_type_id( "AUTO_DRINK" );
     }
@@ -811,11 +1047,25 @@ auto key_handles( key_id id, const keybar_context &context ) -> bool
     if( context.selecting || context.confirm_open ) {
         return false;
     }
+    if( context.type_list_open ) {
+        switch( id ) {
+            case key_id::nav_up:
+            case key_id::nav_down:
+            case key_id::page_prev:
+            case key_id::page_next:
+            case key_id::first_row:
+            case key_id::last_row:
+            case key_id::activate_focus:
+                return true;
+            default:
+                return false;
+        }
+    }
     if( id == key_id::help_keys || id == key_id::focus_next ) {
         return true;
     }
     if( context.text_focused ) {
-        return false;
+        return id == key_id::activate_focus && context.focus == focus_slot::rename;
     }
     switch( id ) {
         case key_id::nav_up:
@@ -890,6 +1140,8 @@ auto keybar_text( const keybar_context &context ) -> std::string
     std::string text;
     if( context.selecting ) {
         text = _( "框选中：键盘与鼠标归地图" );
+    } else if( context.type_list_open ) {
+        text = _( "选择区域类型…" );
     } else if( context.text_focused ) {
         text = input_hint_for_focus( context.focus );
     }
@@ -913,8 +1165,16 @@ auto keybar_context_now() -> keybar_context
 auto key_for_key( int sdl_key, bool /*shift*/, const keybar_context &context )
 -> std::optional<key_id>
 {
-    if( sdl_key == SDLK_RETURN || sdl_key == SDLK_KP_ENTER || sdl_key == SDLK_SPACE ) {
+    if( sdl_key == SDLK_RETURN || sdl_key == SDLK_KP_ENTER ) {
         if( key_handles( key_id::activate_focus, context ) ) {
+            return key_id::activate_focus;
+        }
+        return std::nullopt;
+    }
+    if( sdl_key == SDLK_SPACE ) {
+        // Space is text in a focused input box; only non-text controls use it
+        // as an activation key.
+        if( !context.text_focused && key_handles( key_id::activate_focus, context ) ) {
             return key_id::activate_focus;
         }
         return std::nullopt;
@@ -1076,9 +1336,18 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
                 cancel_delete_internal();
                 return true;
             }
+            if( context.type_list_open ) {
+                g_type_list_open = false;
+                g_type_close_requested = true;
+                return true;
+            }
             if( context.text_focused ) {
                 g_focus = focus_slot::list;
                 g_focus_sync = true;
+                return true;
+            }
+            if( g_has_pending_rect ) {
+                cancel_pending_rect_internal();
                 return true;
             }
             if( !ui2::shell::handle_escape( false ) ) {
@@ -1086,6 +1355,15 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
             }
             return true;
         case key_effect::activate:
+            if( context.type_list_open ) {
+                const int source = ui2::list::true_index( g_type_visible, g_type_viewport.selected );
+                if( source >= 0 && source < static_cast<int>( g_type_options.size() ) ) {
+                    g_new_type = g_type_options[static_cast<size_t>( source )].id;
+                }
+                g_type_list_open = false;
+                g_type_close_requested = true;
+                return true;
+            }
             switch( g_focus ) {
                 case focus_slot::new_select:
                     request_map_select_new();
@@ -1094,10 +1372,14 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
                     create_pending_zone();
                     return true;
                 case focus_slot::cancel_pending:
-                    g_has_pending_rect = false;
-                    g_focus = focus_slot::list;
-                    g_focus_sync = true;
+                    cancel_pending_rect_internal();
                     return true;
+                case focus_slot::rename:
+                    if( g_selected != nullptr ) {
+                        apply_rename( *g_selected );
+                        return true;
+                    }
+                    return false;
                 case focus_slot::toggle:
                     if( g_selected != nullptr ) {
                         toggle_zone_internal( *g_selected );
@@ -1117,6 +1399,40 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
                     return false;
             }
         case key_effect::changed:
+            if( context.type_list_open ) {
+                switch( id ) {
+                    case key_id::nav_up:
+                        g_type_viewport.move_up( g_type_visible.size() );
+                        g_type_scroll_to_selection = true;
+                        return true;
+                    case key_id::nav_down:
+                        g_type_viewport.move_down( g_type_visible.size() );
+                        g_type_scroll_to_selection = true;
+                        return true;
+                    case key_id::page_prev:
+                        g_type_viewport.prev_page( g_type_visible.size() );
+                        g_type_scroll_to_selection = true;
+                        return true;
+                    case key_id::page_next:
+                        g_type_viewport.next_page( g_type_visible.size() );
+                        g_type_scroll_to_selection = true;
+                        return true;
+                    case key_id::first_row:
+                        if( !g_type_visible.empty() ) {
+                            g_type_viewport.focus( 0 );
+                            g_type_scroll_to_selection = true;
+                        }
+                        return true;
+                    case key_id::last_row:
+                        if( !g_type_visible.empty() ) {
+                            g_type_viewport.focus( static_cast<int>( g_type_visible.size() ) - 1 );
+                            g_type_scroll_to_selection = true;
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
             switch( id ) {
                 case key_id::nav_up:
                     g_viewport.move_up( g_visible.size() );
@@ -1216,13 +1532,13 @@ void draw()
         return;
     }
 
-    begin_focus_frame();
+    const bool focus_sync_frame = begin_focus_frame();
     const ImGuiStyle &style = ImGui::GetStyle();
 
     const float content_width = ImGui::GetContentRegionAvail().x;
     const float filter_width = std::clamp( content_width * 0.22f, 180.0f, 260.0f );
     ImGui::SetNextItemWidth( filter_width );
-    if( input_focused_now( focus_slot::filter ) ) {
+    if( input_focused_now( focus_sync_frame, focus_slot::filter ) ) {
         ImGui::SetKeyboardFocusHere();
     }
     ImGui::InputTextWithHint( "##zone_filter", "按名称/类型过滤…", g_filter,
@@ -1257,7 +1573,7 @@ void draw()
         ImGui::Text( "名称" );
         ImGui::SameLine();
         ImGui::SetNextItemWidth( 200.0f );
-        if( input_focused_now( focus_slot::new_name ) ) {
+        if( input_focused_now( focus_sync_frame, focus_slot::new_name ) ) {
             ImGui::SetKeyboardFocusHere();
         }
         ImGui::InputText( "##new_name", g_new_name, IM_ARRAYSIZE( g_new_name ) );
@@ -1270,62 +1586,97 @@ void draw()
         ImGui::Text( "类型" );
         ImGui::SameLine();
         ImGui::SetNextItemWidth( 180.0f );
+        refresh_type_options();
+        if( g_type_open_requested ) {
+            const ImGuiID combo_id = ImGui::GetCurrentWindow()->GetID( "##zone_type" );
+            const ImGuiID popup_id = ImHashStr( "##ComboPopup", 0, combo_id );
+            ImGui::OpenPopupEx( popup_id, ImGuiPopupFlags_None );
+            g_type_open_requested = false;
+        }
+        const bool was_type_list_open = g_type_list_open;
         std::string current_type_name = g_new_type.is_empty() ? std::string( "未选择" ) :
                                         mgr.get_name_from_type( g_new_type );
         if( ImGui::BeginCombo( "##zone_type", current_type_name.c_str() ) ) {
-            std::vector<std::pair<std::string, zone_type_id>> types;
-            for( const auto &entry : mgr.get_types() ) {
-                types.emplace_back( entry.second.name(), entry.first );
-            }
-            std::sort( types.begin(), types.end() );
-            const auto keep_type = [&types]( size_t index ) {
-                const auto &entry = types[index];
-                return contains_ci( entry.first + " " + entry.second.c_str(), g_type_filter );
-            };
-            const std::vector<int> visible_types =
-                ui2::list::filtered_indices( types.size(), keep_type );
-            g_type_viewport.maxitems = 8;
-            ui2::list::clamp_view( g_type_viewport, visible_types.size() );
-            const float row_height = std::max( 1.0f, ImGui::GetTextLineHeightWithSpacing() );
-            bool choose_type = false;
-            if( ImGui::BeginChild( "##zone_type_list",
-                                   ImVec2( 240.0f, row_height * 8.0f + 8.0f ), true,
-                                   ImGuiWindowFlags_NoNavInputs ) ) {
-                if( visible_types.empty() ) {
-                    ImGui::TextDisabled( "没有匹配的类型。" );
-                } else {
-                    const int start = g_type_viewport.start;
-                    const int limit = g_type_viewport.visible_end( visible_types.size() );
-                    const float row_width = ImGui::GetContentRegionAvail().x;
-                    for( int current = start; current < limit; ++current ) {
-                        const int source = ui2::list::true_index( visible_types, current );
-                        if( source < 0 || source >= static_cast<int>( types.size() ) ) {
-                            continue;
-                        }
-                        const auto &entry = types[static_cast<size_t>( source )];
-                        const bool selected = g_new_type == entry.second;
-                        const ui2::list::row_cells cells{ .name = entry.first };
-                        const ui2::list::row_colors colors =
-                            ui2::list::colors_for( selected, c_white, false, false, false, false );
-                        const ui2::list::row_event event =
-                            ui2::list::draw_row( current, row_width, selected, cells, colors );
-                        if( event.clicked ) {
-                            g_new_type = entry.second;
-                            g_type_viewport.selected = current;
-                            choose_type = true;
+            if( g_type_close_requested ) {
+                g_type_close_requested = false;
+                ImGui::CloseCurrentPopup();
+            } else {
+                if( !was_type_list_open ) {
+                    g_type_viewport.maxitems = 8;
+                    int selected_display = 0;
+                    for( int display = 0; display < static_cast<int>( g_type_visible.size() );
+                         ++display ) {
+                        const int source = g_type_visible[static_cast<size_t>( display )];
+                        if( source >= 0 && source < static_cast<int>( g_type_options.size() ) &&
+                            g_type_options[static_cast<size_t>( source )].id == g_new_type ) {
+                            selected_display = display;
+                            break;
                         }
                     }
+                    g_type_viewport.selected = selected_display;
+                    g_type_viewport.focus( selected_display );
+                    ui2::list::clamp_view( g_type_viewport, g_type_visible.size() );
+                    g_type_scroll_to_selection = !g_type_visible.empty();
+                    g_type_list_open = true;
+                } else {
+                    ui2::list::clamp_view( g_type_viewport, g_type_visible.size() );
                 }
-                ImGui::EndChild();
-            }
-            if( choose_type ) {
-                ImGui::CloseCurrentPopup();
+                const float row_height = std::max( 1.0f, ImGui::GetTextLineHeightWithSpacing() );
+                bool choose_type = false;
+                if( ImGui::BeginChild( "##zone_type_list",
+                                       ImVec2( 240.0f, row_height * 8.0f + 8.0f ), true,
+                                       ImGuiWindowFlags_NoNavInputs |
+                                       ImGuiWindowFlags_AlwaysVerticalScrollbar ) ) {
+                    if( g_type_visible.empty() ) {
+                        ImGui::TextDisabled( "没有匹配的类型。" );
+                    } else {
+                        const float row_width = ImGui::GetContentRegionAvail().x;
+                        for( int current = 0;
+                             current < static_cast<int>( g_type_visible.size() ); ++current ) {
+                            const int source = ui2::list::true_index( g_type_visible, current );
+                            if( source < 0 || source >= static_cast<int>( g_type_options.size() ) ) {
+                                continue;
+                            }
+                            const type_option &entry = g_type_options[static_cast<size_t>( source )];
+                            const bool is_focused = g_type_viewport.selected == current;
+                            const bool is_chosen = g_new_type == entry.id;
+                            const ui2::list::row_cells cells{ .name = entry.name };
+                            const ui2::list::row_colors colors =
+                                ui2::list::colors_for( is_focused, c_white, false, false, false,
+                                                       false );
+                            const ui2::list::row_event event =
+                                ui2::list::draw_row( current, row_width, is_focused || is_chosen,
+                                                     cells, colors );
+                            if( is_focused && g_type_scroll_to_selection ) {
+                                ImGui::SetScrollHereY( 0.5f );
+                                g_type_scroll_to_selection = false;
+                            }
+                            if( event.clicked ) {
+                                g_new_type = entry.id;
+                                g_type_viewport.selected = current;
+                                g_type_viewport.start = ( current / std::max( 1,
+                                                         g_type_viewport.maxitems ) ) *
+                                                         std::max( 1, g_type_viewport.maxitems );
+                                choose_type = true;
+                            }
+                        }
+                    }
+                    ImGui::EndChild();
+                }
+                if( choose_type ) {
+                    g_type_list_open = false;
+                    g_type_close_requested = false;
+                    ImGui::CloseCurrentPopup();
+                }
             }
             ImGui::EndCombo();
+        } else {
+            g_type_list_open = false;
+            g_type_close_requested = false;
         }
         ImGui::SameLine();
         ImGui::SetNextItemWidth( 140.0f );
-        if( input_focused_now( focus_slot::type_filter ) ) {
+        if( input_focused_now( focus_sync_frame, focus_slot::type_filter ) ) {
             ImGui::SetKeyboardFocusHere();
         }
         ImGui::InputTextWithHint( "##type_filter", "过滤类型…", g_type_filter,
@@ -1346,9 +1697,7 @@ void draw()
         draw_focus_ring( g_focus == focus_slot::create_zone );
         ImGui::SameLine();
         if( ImGui::Button( "取消框选", ImVec2( 160.0f, 0.0f ) ) ) {
-            g_focus = focus_slot::list;
-            g_focus_sync = true;
-            g_has_pending_rect = false;
+            cancel_pending_rect_internal();
         }
         if( ImGui::IsItemClicked() ) {
             g_focus = focus_slot::cancel_pending;
@@ -1382,15 +1731,21 @@ void draw()
                                  std::max( 220.0f,
                                            content_width_now - style.ItemSpacing.x - 240.0f ) );
 
+    if( g_restore_list_scroll ) {
+        ImGui::SetNextWindowScroll( ImVec2( 0.0f, g_restore_scroll_y ) );
+        g_restore_list_scroll = false;
+    }
     if( ImGui::BeginChild( "##zone_list", ImVec2( list_width, main_height ), true,
                            ImGuiWindowFlags_NoNavInputs ) ) {
-        {
-            const ImVec2 pos = ImGui::GetWindowPos();
-            const ImVec2 win = ImGui::GetWindowSize();
-            g_layout.list = layout_rect{ .x = pos.x, .y = pos.y, .width = win.x, .height = win.y };
-        }
+        const ImVec2 pos = ImGui::GetWindowPos();
+        const ImVec2 win = ImGui::GetWindowSize();
+        g_layout.list = layout_rect{ .x = pos.x, .y = pos.y, .width = win.x, .height = win.y };
         if( g_visible.empty() ) {
             ImGui::TextDisabled( "%s", empty_state_internal().c_str() );
+            if( g_focus == focus_slot::list ) {
+                draw_focus_rect( ImVec2( pos.x + 2.0f, pos.y + 2.0f ),
+                                 ImVec2( pos.x + win.x - 2.0f, pos.y + win.y - 2.0f ) );
+            }
         } else {
             const int start = g_viewport.start;
             const int limit = g_viewport.visible_end( g_visible.size() );
@@ -1454,7 +1809,7 @@ void draw()
                 std::snprintf( g_rename, sizeof( g_rename ), "%s", z.get_name().c_str() );
             }
             ImGui::SetNextItemWidth( 240.0f );
-            if( input_focused_now( focus_slot::rename ) ) {
+            if( input_focused_now( focus_sync_frame, focus_slot::rename ) ) {
                 ImGui::SetKeyboardFocusHere();
             }
             ImGui::InputText( "##zone_rename", g_rename, IM_ARRAYSIZE( g_rename ) );
