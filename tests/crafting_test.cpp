@@ -14,6 +14,8 @@
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_craft.h"
+#include "cata_imgui_ui2_shell.h"
+#include "debug_log_capture.h"
 #include "input.h"
 #endif
 #include "cata_utility.h"
@@ -1797,6 +1799,17 @@ TEST_CASE( "ui2 craft reopens during active craft and X cancels", "[craft][ui]" 
     make_ui2_craft_fixture( tools );
     avatar &you = get_avatar();
 
+    const bool was_imgui_open = cata_imgui::is_open();
+    const bool was_bar_visible = ui2::shell::is_shell_bar_visible();
+    const auto restore_ui = on_out_of_scope( [&]() {
+        ui2::shell::close_all();
+        ui2::reset_session();
+        ui2::shell::set_shell_bar_visible( was_bar_visible );
+        if( cata_imgui::is_open() != was_imgui_open ) {
+            cata_imgui::toggle();
+        }
+    } );
+
     CHECK_FALSE( c::reopen_during_craft_activity( "craft", true ) );
     you.make_craft( recipe_id( "primitive_hammer" ), 1 );
     REQUIRE( you.activity );
@@ -1812,7 +1825,6 @@ TEST_CASE( "ui2 craft reopens during active craft and X cancels", "[craft][ui]" 
     CHECK( c::take_deferred_cancel() );
     CHECK_FALSE( you.activity );
 
-    c::reset_session();
     clear_all_state();
 }
 
@@ -1827,6 +1839,34 @@ TEST_CASE( "ui2 craft canceled start shows a benign notice", "[craft][ui]" )
     craft_command command;
     command.execute();
     CHECK_FALSE( command.user_canceled() );
+}
+
+TEST_CASE( "ui2 craft requirement selection cancel marks user canceled", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    clear_all_state();
+    ui2::reset_session();
+    set_time( midday );
+    avatar &you = get_avatar();
+    you.set_mutation( trait_DEBUG_HS );
+    const recipe &rec = recipe_id( "survivor_belt_notools" ).obj();
+    you.learn_recipe( &rec );
+    // DEBUG_HS makes both deduplicated requirement alternatives feasible, so
+    // select_requirements opens its picker. In test mode that picker logs two
+    // expected errors and returns nullptr, which must count as a user cancel.
+    craft_command command( &rec, 1, false, &you );
+    const std::string errors = capture_debug_errors_during( [&]() {
+        command.execute();
+    } );
+    CHECK( errors.find( "uilist must not be used in test mode" ) != std::string::npos );
+    CHECK( errors.find( "Tried to open UI in test mode" ) != std::string::npos );
+    CHECK( command.user_canceled() );
+    CHECK_FALSE( you.activity );
+    CHECK( c::start_failure_notice( rec.result_name(), command.user_canceled() ).find(
+               "已取消制作" ) != std::string::npos );
+
+    c::reset_session();
+    clear_all_state();
 }
 
 TEST_CASE( "ui2 craft queue pause clears when the queue empties", "[craft][ui]" )
@@ -1846,12 +1886,50 @@ TEST_CASE( "ui2 craft queue pause clears when the queue empties", "[craft][ui]" 
     CHECK( c::take_deferred_action() );
     CHECK( c::queue_count() == 1 );
     CHECK( c::queue_paused() );
-    CHECK( c::notice_text().find( "队列已暂停" ) != std::string::npos );
+    CHECK( c::notice_text() == "队列首项材料不足，队列已暂停。" );
 
     c::queue_remove( 0 );
     CHECK( c::queue_count() == 0 );
     CHECK_FALSE( c::queue_paused() );
     CHECK( c::notice_text().empty() );
+
+    c::reset_session();
+    clear_all_state();
+}
+
+TEST_CASE( "ui2 craft cancel pause notice clears on queue remove and move", "[craft][ui]" )
+{
+    namespace c = ui2::craft;
+    std::vector<detached_ptr<item>> tools;
+    make_ui2_craft_fixture( tools );
+    avatar &you = get_avatar();
+
+    c::set_open( true );
+    REQUIRE( select_ui2_craftable_recipe() );
+    REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+    REQUIRE( c::handle_key( SDLK_Q, false, false ) );
+    REQUIRE( c::queue_count() == 2 );
+
+    you.make_craft( recipe_id( "primitive_hammer" ), 1 );
+    REQUIRE( you.activity );
+    REQUIRE( you.activity->id() == activity_id( "ACT_CRAFT" ) );
+    c::request_cancel();
+    REQUIRE( c::take_deferred_cancel() );
+    REQUIRE( c::queue_paused() );
+    REQUIRE( c::notice_text() == "已取消当前制作，队列暂停。" );
+
+    SECTION( "remove clears the pause notice" ) {
+        c::queue_remove( 0 );
+        CHECK( c::queue_count() == 1 );
+        CHECK_FALSE( c::queue_paused() );
+        CHECK( c::notice_text().empty() );
+    }
+    SECTION( "move clears the pause notice" ) {
+        c::queue_move_up( 1 );
+        CHECK( c::queue_count() == 2 );
+        CHECK_FALSE( c::queue_paused() );
+        CHECK( c::notice_text().empty() );
+    }
 
     c::reset_session();
     clear_all_state();

@@ -151,6 +151,9 @@ void craft_command::execute( const tripoint_bub_ms &new_loc )
         const requirement_data *needs = rec->deduped_requirements().select_alternative(
                                             *crafter, filter, batch_size, cost_adjustment::start_only );
         if( !needs ) {
+            // Avatar requirement selection returned nullptr because the player
+            // canceled the "Use which selection of components?" menu.
+            user_canceled_ = true;
             return;
         }
 

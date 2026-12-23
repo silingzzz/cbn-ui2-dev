@@ -51,6 +51,7 @@ bool g_legacy_pending = false;
 const recipe *g_pending_recipe = nullptr;
 int g_pending_batch = 1;
 std::string g_notice;
+bool g_notice_is_queue_pause = false;
 // Tracks the ACT_CRAFT transition so completion gets its own notice.
 bool g_was_crafting = false;
 bool g_suppress_completion_notice = false;
@@ -288,16 +289,23 @@ void queue_current()
     g_queue_blocked = false;
 }
 
-auto is_queue_pause_notice( const std::string &text ) -> bool
+void set_notice( std::string text, bool queue_pause = false )
 {
-    return text.ends_with( "队列已暂停。" );
+    g_notice = std::move( text );
+    g_notice_is_queue_pause = queue_pause;
+}
+
+void clear_notice()
+{
+    g_notice.clear();
+    g_notice_is_queue_pause = false;
 }
 
 void clear_queue_pause_state()
 {
     g_queue_blocked = false;
-    if( is_queue_pause_notice( g_notice ) ) {
-        g_notice.clear();
+    if( g_notice_is_queue_pause ) {
+        clear_notice();
     }
 }
 
@@ -334,8 +342,8 @@ auto start_craft( const recipe &rec, int batch ) -> bool
     you.make_craft( rec.ident(), batch, you.bub_pos() );
     if( you.activity && you.activity->id().str() == "ACT_CRAFT" ) {
         g_last_craft_recipe = &rec;
-        g_notice = "已提交制作：" + plain_text( rec.result_name() ) + " ×" +
-                   std::to_string( batch );
+        set_notice( "已提交制作：" + plain_text( rec.result_name() ) + " ×" +
+                    std::to_string( batch ) );
         add_msg( m_info, "新版制作：提交 %s ×%d，组件与工具仍由原制作流程检查。",
                  plain_text( rec.result_name() ).c_str(), batch );
         return true;
@@ -345,7 +353,7 @@ auto start_craft( const recipe &rec, int batch ) -> bool
     g_last_craft_recipe = nullptr;
     g_last_craft_result_count = 0;
     g_last_craft_result_charges = 0;
-    g_notice = ui2::craft::start_failure_notice( rec.result_name(), user_canceled );
+    set_notice( ui2::craft::start_failure_notice( rec.result_name(), user_canceled ) );
     return false;
 }
 
@@ -418,9 +426,10 @@ bool take_deferred_cancel()
         g_last_craft_result_count = 0;
         g_last_craft_result_charges = 0;
         g_queue_blocked = !g_queue.empty();
-        g_notice = g_queue.empty() ? "已取消当前制作。" : "已取消当前制作，队列暂停。";
+        set_notice( g_queue.empty() ? "已取消当前制作。" : "已取消当前制作，队列暂停。",
+                    !g_queue.empty() );
     } else {
-        g_notice = "当前没有可取消的制作。";
+        set_notice( "当前没有可取消的制作。" );
     }
     return true;
 }
@@ -439,7 +448,7 @@ void reset_session()
     g_legacy_pending = false;
     g_pending_recipe = nullptr;
     g_pending_batch = 1;
-    g_notice.clear();
+    clear_notice();
     g_was_crafting = false;
     g_suppress_completion_notice = false;
     g_last_craft_recipe = nullptr;
@@ -488,7 +497,7 @@ bool take_deferred_action()
         const recipe *rec = g_pending_recipe;
         g_pending_recipe = nullptr;
         if( rec == nullptr ) {
-            g_notice = "没有选中的配方。";
+            set_notice( "没有选中的配方。" );
             return true;
         }
         if( start_craft( *rec, std::max( 1, std::min( g_pending_batch, 50 ) ) ) ) {
@@ -508,14 +517,14 @@ bool take_deferred_action()
             } else {
                 g_queue_blocked = true;
                 if( g_notice.starts_with( "已取消制作" ) ) {
-                    g_notice += "队列已暂停。";
+                    set_notice( g_notice + "队列已暂停。", true );
                 } else {
-                    g_notice = "队列首项未能启动，队列已暂停。";
+                    set_notice( "队列首项未能启动，队列已暂停。", true );
                 }
             }
         } else {
             g_queue_blocked = true;
-            g_notice = "队列首项材料不足，队列已暂停。";
+            set_notice( "队列首项材料不足，队列已暂停。", true );
         }
         return true;
     }
@@ -931,7 +940,7 @@ void queue_remove( std::size_t index )
         return;
     }
     g_queue.erase( g_queue.begin() + static_cast<std::ptrdiff_t>( index ) );
-    clear_queue_state_when_empty();
+    clear_queue_pause_state();
 }
 
 auto queue_count() -> std::size_t
@@ -1128,12 +1137,12 @@ void draw()
                 const int now_charges = you.charges_of( result );
                 if( now_count > g_last_craft_result_count ||
                     now_charges > g_last_craft_result_charges ) {
-                    g_notice = "制作完成，产物已入背包。";
+                    set_notice( "制作完成，产物已入背包。" );
                 } else {
-                    g_notice = "制作完成，背包已满，产物放在地面。";
+                    set_notice( "制作完成，背包已满，产物放在地面。" );
                 }
             } else {
-                g_notice = "制作完成。";
+                set_notice( "制作完成。" );
             }
         }
         g_suppress_completion_notice = false;
