@@ -23,6 +23,7 @@
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_interaction.h"
 #include "cata_imgui_ui2_messages.h"
+#include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
@@ -1032,6 +1033,17 @@ auto process_event( const SDL_Event &event ) -> bool
                                            ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
                                            ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
                 return consume_key( "messages_key" );
+            }
+            // The missions panel layers its F1 table, search field and list
+            // navigation here so a tap released between two overlay frames still
+            // counts. Letters reach the focused search field through the
+            // text-input path because handle_key() declines keys the catalog
+            // does not map.
+            if( g_open && ui2::missions::is_open() &&
+                ui2::missions::handle_key( static_cast<int>( event.key.key ),
+                                           ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                           ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "missions_key" );
             }
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::shell::handle_escape( io.WantTextInput ) ) {
