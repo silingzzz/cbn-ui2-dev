@@ -139,6 +139,58 @@ std::vector<row_action_item>;
 /// Returns false when the action is unavailable for `query`.
 auto activate_row_action( const row_action_query &query, row_action_id id ) -> bool;
 
+/// Pixel rectangle in ImGui draw space. Kept free of imgui.h so the header
+/// stays safe for every translation unit that includes it.
+struct context_menu_rect {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
+
+/// One visible gear row's clickable rectangle from the last drawn frame.
+struct gear_row_rect {
+    int row_index = -1;
+    context_menu_rect rect;
+};
+
+/// Test hook: row rectangles the last drawn frame submitted, so a regression
+/// can right-click the real row geometry instead of hard-coded pixels.
+auto row_rects_for_test() -> const std::vector<gear_row_rect> &;
+
+/// One row-action entry as shown in the right-click menu. The id, label,
+/// availability and refusal reason are copied verbatim from the shared row
+/// action list; the rect is the drawn menu item's rectangle.
+struct context_menu_item_state {
+    row_action_id id = row_action_id::wield;
+    std::string action_id;
+    std::string label;
+    bool enabled = false;
+    std::string reason;
+    context_menu_rect rect;
+};
+
+/// Right-click menu telemetry from the last drawn frame. `items` are the row
+/// actions in inline-list order (disabled entries included); the trailing
+/// "取消" entry is recorded separately because it is not a row action. `cursor`
+/// indexes `items`, or `items.size()` for the cancel entry, and -1 when none.
+struct gear_context_menu_state {
+    bool valid = false;
+    bool open = false;
+    int cursor = -1;
+    context_menu_rect pointer;
+    context_menu_rect window;
+    std::vector<context_menu_item_state> items;
+    bool cancel_visible = false;
+    context_menu_rect cancel_rect;
+};
+
+/// State of the row right-click menu from the last drawn frame.
+auto context_menu_state_for_test() -> const gear_context_menu_state &;
+
+/// True while the right-click menu owns panel keyboard/mouse input.
+auto context_menu_open() -> bool;
+
 /// Test hooks: action list and query the last drawn frame's inline buttons read.
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;
 auto inline_row_action_query_for_test() -> row_action_query;
@@ -269,6 +321,8 @@ auto reopen_key_table_after_all_bindings() -> void;
 
 /// Event-layer routing. Returns true when the panel owns the event.
 auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
+auto handle_text( const char *text ) -> bool;
+auto handle_wheel( float delta ) -> bool;
 
 /// Index into the gear row list of the current selection, or -1. A nested child
 /// resolves to -1: navigation moves top-level rows only.
