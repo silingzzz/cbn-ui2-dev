@@ -30,6 +30,7 @@
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_trade.h"
+#include "cata_imgui_ui2_vehicle.h"
 #include "cata_imgui_ui2_world.h"
 #include "cata_imgui_ui2_zone.h"
 #include "avatar.h"
@@ -1072,6 +1073,16 @@ auto process_event( const SDL_Event &event ) -> bool
                 key_owner_table[slot] = KEY_OWNER_GAME;
                 trace_key( event, "zone_map_select_passthrough" );
                 return false;
+            }
+            // The vehicle panel layers its F1 table, filter input, focus cycle,
+            // nearby vehicle list, electrical switches and part list navigation
+            // here. Letters reach the focused filter box through the text-input
+            // path because handle_key() declines keys the catalog does not map.
+            if( g_open && ui2::veh::is_open() &&
+                ui2::veh::handle_key( static_cast<int>( event.key.key ),
+                                      ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                      ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "vehicle_key" );
             }
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::shell::handle_escape( io.WantTextInput ) ) {
