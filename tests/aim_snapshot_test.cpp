@@ -9728,4 +9728,449 @@ TEST_CASE( "gear row action catalog is shared by inline buttons and context menu
     CHECK_FALSE( worn_inline[5].enabled );
 }
 
+TEST_CASE( "gear row right-click menu shares inline actions and queues pending work",
+           "[ui][gear]" )
+{
+    struct gear_context_menu_cleanup {
+        ~gear_context_menu_cleanup() {
+            ui2::gear::set_open( false );
+            ui2::gear::reset_session();
+            clear_avatar();
+        }
+    } cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_avatar();
+    ui2::gear::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "rag", "target_menu_row" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "jeans", "other_menu_row" ) != nullptr );
+    ui2::gear::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::gear::draw();
+        ImGui::EndFrame();
+    };
+    const auto row_rect = []( int row_index ) -> ui2::gear::context_menu_rect {
+        const std::vector<ui2::gear::gear_row_rect> &rects =
+            ui2::gear::row_rects_for_test();
+        const auto found = std::ranges::find( rects, row_index,
+                                              &ui2::gear::gear_row_rect::row_index );
+        REQUIRE( found != rects.end() );
+        return found->rect;
+    };
+    ImGuiIO &io = ImGui::GetIO();
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::gear::selected_index() == 0 );
+
+    // Right click selects the target row without running an action and opens
+    // the menu at the pointer.
+    const ui2::gear::context_menu_rect target_row = row_rect( 1 );
+    const float click_x = ( target_row.x0 + target_row.x1 ) * 0.5f;
+    const float click_y = ( target_row.y0 + target_row.y1 ) * 0.5f;
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    REQUIRE( ui2::gear::selected_index() == 1 );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+    REQUIRE( ui2::gear::context_menu_open() );
+    const ui2::gear::gear_context_menu_state menu =
+        ui2::gear::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+    CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+
+    // The menu entries are the exact records the inline detail buttons read
+    // from the same source, followed by the trailing cancel entry.
+    const ui2::gear::row_action_query inline_query =
+        ui2::gear::inline_row_action_query_for_test();
+    REQUIRE( inline_query.subject != nullptr );
+    const std::vector<ui2::gear::row_action_item> inline_items =
+        ui2::gear::inline_row_actions_for_test();
+    const std::vector<ui2::gear::row_action_item> shared_items =
+        ui2::gear::context_menu_row_actions( inline_query );
+    REQUIRE( menu.items.size() == inline_items.size() );
+    REQUIRE( inline_items.size() == shared_items.size() );
+    for( std::size_t i = 0; i < inline_items.size(); ++i ) {
+        INFO( "gear row action index " << i );
+        CHECK( inline_items[i].id == shared_items[i].id );
+        CHECK( inline_items[i].action_id == shared_items[i].action_id );
+        CHECK( inline_items[i].label == shared_items[i].label );
+        CHECK( inline_items[i].enabled == shared_items[i].enabled );
+        CHECK( inline_items[i].reason == shared_items[i].reason );
+        CHECK( menu.items[i].id == inline_items[i].id );
+        CHECK( menu.items[i].action_id == inline_items[i].action_id );
+        CHECK( menu.items[i].label == inline_items[i].label );
+        CHECK( menu.items[i].enabled == inline_items[i].enabled );
+        CHECK( menu.items[i].reason == inline_items[i].reason );
+        CHECK( menu.items[i].rect.x1 > menu.items[i].rect.x0 );
+        CHECK( menu.items[i].rect.y1 > menu.items[i].rect.y0 );
+    }
+    const ui2::gear::row_action_id expected_ids[] = {
+        ui2::gear::row_action_id::wield,
+        ui2::gear::row_action_id::unwield,
+        ui2::gear::row_action_id::takeoff,
+        ui2::gear::row_action_id::wear,
+        ui2::gear::row_action_id::use,
+        ui2::gear::row_action_id::drop,
+        ui2::gear::row_action_id::take_child,
+    };
+    REQUIRE( menu.items.size() == std::size( expected_ids ) );
+    for( std::size_t i = 0; i < menu.items.size(); ++i ) {
+        CHECK( menu.items[i].id == expected_ids[i] );
+    }
+    CHECK( menu.cancel_visible );
+    CHECK( menu.cancel_rect.x1 > menu.cancel_rect.x0 );
+    CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+    CHECK( menu.cursor == 0 );
+
+    // Choosing Cancel closes only the menu, leaving the panel and selection.
+    click_button( ImGuiMouseButton_Left,
+                  ( menu.cancel_rect.x0 + menu.cancel_rect.x1 ) * 0.5f,
+                  ( menu.cancel_rect.y0 + menu.cancel_rect.y1 ) * 0.5f );
+    CHECK_FALSE( ui2::gear::context_menu_state_for_test().open );
+    CHECK( ui2::gear::is_open() );
+    CHECK( ui2::gear::selected_index() == 1 );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+
+    // A click outside the menu closes it without running or toggling a row.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    REQUIRE( ui2::gear::context_menu_state_for_test().open );
+    click_button( ImGuiMouseButton_Left, 5.0f, 5.0f );
+    frame();
+    CHECK_FALSE( ui2::gear::context_menu_state_for_test().open );
+    CHECK( ui2::gear::is_open() );
+    CHECK( ui2::gear::selected_index() == 1 );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+
+    // Choosing a destructive action through the menu queues the panel's
+    // existing deferred request; the item is untouched inside the frame.
+    click_button( ImGuiMouseButton_Right, click_x, click_y );
+    REQUIRE( ui2::gear::context_menu_state_for_test().open );
+    const ui2::gear::gear_context_menu_state reopened =
+        ui2::gear::context_menu_state_for_test();
+    const auto drop_entry = std::ranges::find( reopened.items,
+                             ui2::gear::row_action_id::drop,
+                             &ui2::gear::context_menu_item_state::id );
+    REQUIRE( drop_entry != reopened.items.end() );
+    REQUIRE( drop_entry->enabled );
+    click_button( ImGuiMouseButton_Left,
+                  ( drop_entry->rect.x0 + drop_entry->rect.x1 ) * 0.5f,
+                  ( drop_entry->rect.y0 + drop_entry->rect.y1 ) * 0.5f );
+    CHECK_FALSE( ui2::gear::context_menu_state_for_test().open );
+    CHECK( ui2::gear::has_deferred_action() );
+    CHECK( find_tagged_avatar_item( you, "jeans", "other_menu_row" ) != nullptr );
+}
+
+TEST_CASE( "gear context menu blocks keys and layers Escape over selection and scroll",
+           "[ui][gear]" )
+{
+    struct gear_context_menu_cleanup {
+        ~gear_context_menu_cleanup() {
+            ui2::gear::set_open( false );
+            ui2::gear::reset_session();
+            clear_avatar();
+        }
+    } cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_avatar();
+    ui2::gear::reset_session();
+    avatar &you = get_avatar();
+    for( int i = 0; i < 40; ++i ) {
+        REQUIRE( add_tagged_item( you, "rag", "gear_menu_" + std::to_string( i ) ) != nullptr );
+    }
+    ui2::gear::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::gear::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    for( int i = 0; i < 25; ++i ) {
+        REQUIRE( ui2::gear::handle_key( SDLK_DOWN, false, false ) );
+    }
+    frame();
+    frame();
+    frame();
+    const int selected_before = ui2::gear::selected_index();
+    const float scroll_before = ui2::gear::list_scroll_y();
+    REQUIRE( selected_before == 25 );
+    REQUIRE( scroll_before > 0.0f );
+    const int count_before = count_avatar_items( you, "rag" );
+
+    const std::vector<ui2::gear::gear_row_rect> &rects =
+        ui2::gear::row_rects_for_test();
+    const auto selected_rect = std::ranges::find( rects, selected_before,
+                                &ui2::gear::gear_row_rect::row_index );
+    REQUIRE( selected_rect != rects.end() );
+    ImGuiIO &io = ImGui::GetIO();
+    const float click_x = ( selected_rect->rect.x0 + selected_rect->rect.x1 ) * 0.5f;
+    const float click_y = ( selected_rect->rect.y0 + selected_rect->rect.y1 ) * 0.5f;
+    io.AddMousePosEvent( click_x, click_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+    frame();
+    REQUIRE( ui2::gear::context_menu_open() );
+    REQUIRE( ui2::gear::context_menu_state_for_test().open );
+    REQUIRE( ui2::gear::context_menu_state_for_test().cursor == 0 );
+
+    // Every panel action letter, typed character and wheel is swallowed while
+    // the popup owns input: no deferred action, no key table, no list motion.
+    const int blocked_named_keys[] = {
+        SDLK_E, SDLK_W, SDLK_T, SDLK_C, SDLK_D, SDLK_G, SDLK_U, SDLK_F1,
+    };
+    for( const int key : blocked_named_keys ) {
+        INFO( "blocked gear menu key " << key );
+        CHECK( ui2::gear::handle_key( key, false, false ) );
+        CHECK( ui2::gear::context_menu_state_for_test().open );
+        CHECK( ui2::gear::selected_index() == selected_before );
+        CHECK( ui2::gear::list_scroll_y() == scroll_before );
+        CHECK_FALSE( ui2::gear::has_deferred_action() );
+        CHECK_FALSE( ui2::gear::keys_help_open() );
+        CHECK( count_avatar_items( you, "rag" ) == count_before );
+    }
+    const char *blocked_texts[] = { "E", "e", "W", "T", "C", "D", "a", "1" };
+    for( const char *typed : blocked_texts ) {
+        INFO( "blocked gear menu text " << typed );
+        CHECK( ui2::gear::handle_text( typed ) );
+        CHECK( ui2::gear::context_menu_state_for_test().open );
+        CHECK( ui2::gear::selected_index() == selected_before );
+        CHECK( ui2::gear::list_scroll_y() == scroll_before );
+        CHECK_FALSE( ui2::gear::has_deferred_action() );
+        CHECK( count_avatar_items( you, "rag" ) == count_before );
+    }
+    CHECK( ui2::gear::handle_wheel( -1.0f ) );
+    CHECK( ui2::gear::context_menu_state_for_test().open );
+    CHECK( ui2::gear::selected_index() == selected_before );
+    CHECK( ui2::gear::list_scroll_y() == scroll_before );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+    frame();
+
+    // Up/Down move only the menu cursor and never the list selection/scroll.
+    REQUIRE( ui2::gear::context_menu_state_for_test().cursor == 0 );
+    REQUIRE( ui2::gear::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    CHECK( ui2::gear::context_menu_state_for_test().cursor == 4 );
+    CHECK( ui2::gear::selected_index() == selected_before );
+    CHECK( ui2::gear::list_scroll_y() == scroll_before );
+    REQUIRE( ui2::gear::handle_key( SDLK_UP, false, false ) );
+    frame();
+    CHECK( ui2::gear::context_menu_state_for_test().cursor == 0 );
+
+    // Escape closes only the popup: panel, selection and scroll stay put.
+    REQUIRE( ui2::gear::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::gear::context_menu_state_for_test().open );
+    CHECK_FALSE( ui2::gear::context_menu_open() );
+    CHECK( ui2::gear::is_open() );
+    CHECK( ui2::gear::selected_index() == selected_before );
+    CHECK( ui2::gear::list_scroll_y() == scroll_before );
+    CHECK( count_avatar_items( you, "rag" ) == count_before );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+
+    // Once closed, the panel's own navigation keys work again.
+    REQUIRE( ui2::gear::handle_key( SDLK_DOWN, false, false ) );
+    frame();
+    frame();
+    CHECK( ui2::gear::selected_index() == selected_before + 1 );
+}
+
+TEST_CASE( "gear context menu stays inside 1920x1080 and 1366x768 displays",
+           "[ui][gear]" )
+{
+    struct gear_context_menu_cleanup {
+        ~gear_context_menu_cleanup() {
+            ui2::gear::set_open( false );
+            ui2::gear::reset_session();
+            clear_avatar();
+        }
+    } cleanup;
+    const ImVec2 displays[] = { ImVec2( 1920.0f, 1080.0f ), ImVec2( 1366.0f, 768.0f ) };
+    for( const ImVec2 display : displays ) {
+        aim_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = display;
+
+        clear_avatar();
+        ui2::gear::reset_session();
+        avatar &you = get_avatar();
+        for( int i = 0; i < 30; ++i ) {
+            REQUIRE( add_tagged_item( you, "rag",
+                                      "gear_bounds_" + std::to_string( i ) ) != nullptr );
+        }
+        ui2::gear::set_open( true );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            ui2::gear::draw();
+            ImGui::EndFrame();
+        };
+        frame();
+        frame();
+        // Pin the movable panel near the right/bottom edge so the row menu has
+        // to flip or clamp at both edges on the tighter display too.
+        ImGui::SetWindowPos( "装备与容器",
+                             ImVec2( display.x - 120.0f, display.y - 610.0f ),
+                             ImGuiCond_Always );
+        frame();
+        frame();
+        REQUIRE_FALSE( ui2::gear::row_rects_for_test().empty() );
+        const ui2::gear::context_menu_rect last_row =
+            ui2::gear::row_rects_for_test().back().rect;
+        const float click_x = last_row.x1 - 2.0f;
+        const float click_y = last_row.y1 - 2.0f;
+        io.AddMousePosEvent( click_x, click_y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+
+        const ui2::gear::gear_context_menu_state menu =
+            ui2::gear::context_menu_state_for_test();
+        INFO( "display " << display.x << "x" << display.y );
+        REQUIRE( menu.open );
+        REQUIRE( menu.valid );
+        CHECK( menu.window.x0 >= 0.0f );
+        CHECK( menu.window.y0 >= 0.0f );
+        CHECK( menu.window.x1 <= display.x + 0.5f );
+        CHECK( menu.window.y1 <= display.y + 0.5f );
+        CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
+        CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
+        REQUIRE( menu.items.size() == 7 );
+        for( std::size_t i = 0; i < menu.items.size(); ++i ) {
+            const ui2::gear::context_menu_item_state &item = menu.items[i];
+            CAPTURE( item.action_id );
+            CHECK( item.rect.x0 >= menu.window.x0 - 0.5f );
+            CHECK( item.rect.y0 >= menu.window.y0 - 0.5f );
+            CHECK( item.rect.x1 <= menu.window.x1 + 0.5f );
+            CHECK( item.rect.y1 <= menu.window.y1 + 0.5f );
+            CHECK( item.rect.x1 > item.rect.x0 );
+            CHECK( item.rect.y1 > item.rect.y0 );
+            CHECK_FALSE( item.label.empty() );
+            if( i > 0 ) {
+                CHECK( item.rect.y0 >= menu.items[i - 1].rect.y1 - 0.5f );
+            }
+        }
+        CHECK( menu.cancel_visible );
+        CHECK( menu.cancel_rect.x0 >= menu.window.x0 - 0.5f );
+        CHECK( menu.cancel_rect.x1 <= menu.window.x1 + 0.5f );
+        CHECK( menu.cancel_rect.y0 >= menu.items.back().rect.y1 - 0.5f );
+        CHECK( menu.cancel_rect.y1 <= menu.window.y1 + 0.5f );
+        CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+        REQUIRE( ui2::gear::handle_key( SDLK_ESCAPE, false, false ) );
+        frame();
+        frame();
+        CHECK_FALSE( ui2::gear::context_menu_state_for_test().open );
+    }
+}
+
+TEST_CASE( "gear right-click menu leaves left and double click selection intact",
+           "[ui][gear]" )
+{
+    struct gear_context_menu_cleanup {
+        ~gear_context_menu_cleanup() {
+            ui2::gear::set_open( false );
+            ui2::gear::reset_session();
+            clear_avatar();
+        }
+    } cleanup;
+    aim_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    clear_avatar();
+    ui2::gear::reset_session();
+    avatar &you = get_avatar();
+    REQUIRE( add_tagged_item( you, "rag", "left_row_a" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "rag", "left_row_b" ) != nullptr );
+    REQUIRE( add_tagged_item( you, "rag", "left_row_c" ) != nullptr );
+    ui2::gear::set_open( true );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::gear::draw();
+        ImGui::EndFrame();
+    };
+    const auto row_rect = []( int row_index ) -> ui2::gear::context_menu_rect {
+        const std::vector<ui2::gear::gear_row_rect> &rects =
+            ui2::gear::row_rects_for_test();
+        const auto found = std::ranges::find( rects, row_index,
+                                              &ui2::gear::gear_row_rect::row_index );
+        REQUIRE( found != rects.end() );
+        return found->rect;
+    };
+    ImGuiIO &io = ImGui::GetIO();
+    const auto click_button = [&]( ImGuiMouseButton button, float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( button, true );
+        frame();
+        io.AddMouseButtonEvent( button, false );
+        frame();
+    };
+    frame();
+    frame();
+    REQUIRE( ui2::gear::selected_index() == 0 );
+    const int count_before = count_avatar_items( you, "rag" );
+
+    // Plain left click still selects a row and never opens the menu.
+    const ui2::gear::context_menu_rect row_two = row_rect( 2 );
+    click_button( ImGuiMouseButton_Left,
+                  ( row_two.x0 + row_two.x1 ) * 0.5f,
+                  ( row_two.y0 + row_two.y1 ) * 0.5f );
+    CHECK( ui2::gear::selected_index() == 2 );
+    CHECK_FALSE( ui2::gear::context_menu_open() );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+
+    // Double click still follows the ordinary row-select path, not the menu.
+    const ui2::gear::context_menu_rect row_one = row_rect( 1 );
+    const float row_one_x = ( row_one.x0 + row_one.x1 ) * 0.5f;
+    const float row_one_y = ( row_one.y0 + row_one.y1 ) * 0.5f;
+    io.AddMousePosEvent( row_one_x, row_one_y );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    CHECK( ui2::gear::selected_index() == 1 );
+    CHECK_FALSE( ui2::gear::context_menu_state_for_test().open );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+
+    // Right click only selects and opens the menu; Escape returns to the
+    // ordinary left-click panel with the same rows untouched.
+    const ui2::gear::context_menu_rect row_zero = row_rect( 0 );
+    click_button( ImGuiMouseButton_Right,
+                  ( row_zero.x0 + row_zero.x1 ) * 0.5f,
+                  ( row_zero.y0 + row_zero.y1 ) * 0.5f );
+    REQUIRE( ui2::gear::context_menu_state_for_test().open );
+    CHECK( ui2::gear::selected_index() == 0 );
+    CHECK( count_avatar_items( you, "rag" ) == count_before );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+    REQUIRE( ui2::gear::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::gear::context_menu_state_for_test().open );
+    CHECK( ui2::gear::is_open() );
+    CHECK( ui2::gear::selected_index() == 0 );
+    click_button( ImGuiMouseButton_Left,
+                  ( row_two.x0 + row_two.x1 ) * 0.5f,
+                  ( row_two.y0 + row_two.y1 ) * 0.5f );
+    CHECK( ui2::gear::selected_index() == 2 );
+    CHECK_FALSE( ui2::gear::context_menu_open() );
+    CHECK_FALSE( ui2::gear::has_deferred_action() );
+}
+
 #endif // TILES
