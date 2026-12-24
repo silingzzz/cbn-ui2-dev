@@ -679,6 +679,13 @@ auto sync_selected_to_viewport() -> void
 auto refresh_model() -> void
 {
     namespace ranges = std::ranges;
+    if( g == nullptr ) {
+        g_tabs.clear();
+        g_candidates.clear();
+        g_matches.clear();
+        g_selected_group.reset();
+        return;
+    }
     g_tabs = build_tabs();
     if( g_tabs.empty() ) {
         g_tab_index = 0;

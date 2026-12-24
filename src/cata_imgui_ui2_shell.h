@@ -56,6 +56,7 @@ struct topbar_layout_state {
     float max_scroll_x = 0.0f;
     bool compact = false;
     bool wrapped = false;
+    panel_button_rect status_rect;
     std::vector<panel_button_rect> tab_buttons;
     std::vector<panel_button_rect> action_buttons;
 };

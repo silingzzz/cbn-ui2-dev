@@ -524,6 +524,10 @@ auto queue_activate_entry( entry_info entry ) -> bool
 
 auto queue_cancel_panel() -> void
 {
+    if( ui2::shell::is_shell_bar_visible() ) {
+        ui2::shell::close_all();
+        return;
+    }
     g_pending = {
         .active = true,
         .cancel_only = true,
