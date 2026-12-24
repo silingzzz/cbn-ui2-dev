@@ -17,6 +17,7 @@
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlrenderer3.h>
 
+#include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_character.h"
@@ -488,7 +489,8 @@ auto native_keyboard_nav_allowed() -> bool
     }
     const bool self_managed_open = ui2::messages::is_open() ||
                                    ui2::missions::is_open() ||
-                                   ui2::character::is_open();
+                                   ui2::character::is_open() ||
+                                   ui2::activate::is_open();
     if( !self_managed_open ) {
         return true;
     }
@@ -499,6 +501,9 @@ auto native_keyboard_nav_allowed() -> bool
         return false;
     }
     if( ui2::character::is_open() && !ui2::character::native_nav_allowed() ) {
+        return false;
+    }
+    if( ui2::activate::is_open() && !ui2::activate::native_nav_allowed() ) {
         return false;
     }
     return true;
@@ -990,6 +995,7 @@ auto process_event( const SDL_Event &event ) -> bool
             // map item_stack iterators; keeping them while the world is playable
             // would leave dangling handles, so the next `g` recaptures them.
             ui2::pickup_panel::on_overlay_hidden();
+            ui2::activate::on_overlay_hidden();
             toggle();
         }
         key_owner_table[key_slot( event.key.scancode )] = KEY_OWNER_IMGUI;
@@ -1054,6 +1060,15 @@ auto process_event( const SDL_Event &event ) -> bool
             if( g_open && event.key.key == SDLK_ESCAPE &&
                 ui2::settings::handle_escape( io.WantTextInput ) ) {
                 return consume_key( "settings_escape" );
+            }
+            // The activate panel owns its right-click menu, F1 table, filter
+            // focus and list navigation here; Escape unwinds inner layers
+            // before leaving the panel.
+            if( g_open && ui2::activate::is_open() &&
+                ui2::activate::handle_key( static_cast<int>( event.key.key ),
+                                           ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                           ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "activate_key" );
             }
             // The craft panel is a standalone-capable panel: its F1 table,
             // confirmation layer, list navigation and Tab focus cycle are
@@ -1199,6 +1214,16 @@ auto process_event( const SDL_Event &event ) -> bool
             }
             if( g_open && ui2::pickup_panel::is_open() && !io.WantTextInput ) {
                 ui2::pickup_panel::handle_text( event.text.text );
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                return true;
+            }
+            if( g_open && ui2::activate::is_open() ) {
+                if( io.WantTextInput || ui2::activate::filter_focused() ) {
+                    return true;
+                }
+                ui2::activate::handle_text( event.text.text );
                 if( trace_on() ) {
                     ++g_trace.key_ui;
                 }
@@ -1548,6 +1573,7 @@ auto want_text_input() -> bool
     // re-deriving `g_open`, which is what left letters dead behind a bare shell
     // bar after Esc closed the last panel.
     return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
+           ui2::activate::is_open() ||
            ( ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput );
 }
 
