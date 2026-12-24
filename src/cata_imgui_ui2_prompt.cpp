@@ -186,18 +186,10 @@ struct confirm_state {
     std::optional<bool> result;
 };
 
-struct menu_state;
-
 std::unique_ptr<confirm_state> g_confirm;
-std::unique_ptr<menu_state> g_menu;
 
 prompt::confirm_geometry_observer g_confirm_observer = nullptr;
 menu::menu_geometry_observer g_menu_observer = nullptr;
-
-auto is_modal_active_internal() -> bool
-{
-    return g_confirm != nullptr || g_menu != nullptr;
-}
 
 void finish_confirm( confirm_state &state, const bool answer )
 {
@@ -383,6 +375,13 @@ struct menu_state {
     int result = UILIST_CANCEL;
     int last_key = 0;
 };
+
+std::unique_ptr<menu_state> g_menu;
+
+auto is_modal_active_internal() -> bool
+{
+    return g_confirm != nullptr || g_menu != nullptr;
+}
 
 auto menu_page_size( const menu_state &state ) -> int
 {
@@ -636,8 +635,9 @@ void handle_menu_key( menu_state &state, const SDL_Event &event )
         return;
     }
     int key = static_cast<int>( event.key.key );
-    if( ( event.key.mod & SDL_KMOD_SHIFT ) != 0 && key >= SDLK_A && key <= SDLK_Z ) {
-        key = key - SDLK_A + 'A';
+    if( ( event.key.mod & SDL_KMOD_SHIFT ) != 0 &&
+        key >= static_cast<int>( SDLK_A ) && key <= static_cast<int>( SDLK_Z ) ) {
+        key = key - static_cast<int>( SDLK_A ) + 'A';
     }
     state.last_key = key;
     if( event.key.repeat ) {
