@@ -1208,6 +1208,11 @@ auto process_event( const SDL_Event &event ) -> bool
                 }
                 return true;
             }
+            // The world tile context menu owns keyboard input even when only
+            // the shell bar is visible; never let printable text leak through.
+            if( g_open && ui2::world::context_menu_open() ) {
+                return true;
+            }
             return g_open && io.WantTextInput;
         default:
             break;
@@ -1538,7 +1543,7 @@ auto want_capture_keyboard() -> bool
     // setting the player is changing. While the zone panel is selecting a map
     // rectangle its still-open logical panel must not keep the keyboard.
     return g_open && ( ( ui2::shell::any_open() && !ui2::zone::is_selecting() ) ||
-                       ui2::settings::is_open() );
+                       ui2::settings::is_open() || ui2::world::context_menu_open() );
 }
 
 auto want_text_input() -> bool
@@ -1547,10 +1552,11 @@ auto want_text_input() -> bool
     // KEY_DOWN path translates named keys and drops printable ones. SDL text
     // input must therefore be on whenever the overlay does not own the
     // keyboard. While it does own the keyboard, only a focused ImGui text
-    // widget or the pickup panel's text rows need it. This shares
-    // want_capture_keyboard() as the single ownership source instead of
-    // re-deriving `g_open`, which is what left letters dead behind a bare shell
-    // bar after Esc closed the last panel.
+    // widget or the pickup panel's text rows need it. The world tile context
+    // menu is keyboard-modal too, so letters must not reach the map behind it.
+    if( ui2::world::context_menu_open() ) {
+        return false;
+    }
     return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
            ( ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput );
 }

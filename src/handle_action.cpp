@@ -2159,18 +2159,16 @@ bool game::handle_action()
                 if( const std::string blocked = catalog_block_reason( world_request.kind );
                     !blocked.empty() ) {
                     ui2::world::set_result( blocked, true );
-                } else if( pickup::uses_imgui_panel() ) {
-                    pickup::pick_up( target, 0 );
-                    ui2::world::set_result( "已进入全部拾取流程", false );
                 } else {
-                    cata_imgui::begin_legacy_popup();
-                    pickup::pick_up( target, 0 );
-                    if( get_avatar().activity ) {
-                        g_world_pickup_hold = true;
-                    } else {
-                        cata_imgui::end_legacy_popup();
+                    bool picked_all = false;
+                    {
+#if defined( TILES )
+                        cata_imgui::legacy_popup_scope scope;
+#endif
+                        picked_all = pickup::pick_up_all_at( target );
                     }
-                    ui2::world::set_result( "已进入全部拾取流程", false );
+                    ui2::world::set_result( picked_all ? "已全部拾取" :
+                                            "未能拾取全部物品，详见游戏消息", !picked_all );
                 }
                 break;
             case ui2::world::action_kind::talk_trade:
@@ -2198,6 +2196,9 @@ bool game::handle_action()
                     !blocked.empty() ) {
                     ui2::world::set_result( blocked, true );
                 } else {
+#if defined( TILES )
+                    cata_imgui::legacy_popup_scope scope;
+#endif
                     fire();
                     ui2::world::set_result( "已进入瞄准 / 射击流程", false );
                 }

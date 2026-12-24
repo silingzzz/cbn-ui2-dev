@@ -16,12 +16,15 @@
 #include "catch/catch.hpp"
 #include "coordinates.h"
 #include "game.h"
+#include "gamemode.h"
 #include "item.h"
 #include "map/map.h"
 #include "map_helpers.h"
 #include "monster.h"
 #include "npc.h"
 #include "options_helpers.h"
+#include "pickup.h"
+#include "player_activity.h"
 #include "player_helpers.h"
 #include "state_helpers.h"
 #include "type_id.h"
@@ -34,6 +37,17 @@
 #include <ranges>
 #include <string>
 #include <vector>
+
+/// Friend of game (see src/game.h): drives one real game::handle_action() so
+/// queued world requests execute through the production dispatcher.
+struct game_action_input_probe {
+    static auto handle_action( game &g ) -> bool {
+        if( !g.gamemode ) {
+            g.gamemode = get_special_game( special_game_type::NONE );
+        }
+        return g.handle_action();
+    }
+};
 
 namespace
 {
@@ -896,7 +910,7 @@ TEST_CASE( "ui2 world catalog adds contextual map actions only when their target
         CHECK( talk->enabled );
     }
 
-    SECTION( "vehicle tile with controls offers drive" ) {
+    SECTION( "vehicle tile with controls in reach offers drive" ) {
         here.i_clear( east );
         vehicle *veh = here.add_vehicle( vproto_id( "none" ), east, 0_degrees, 0, 0 );
         REQUIRE( veh != nullptr );
@@ -908,6 +922,20 @@ TEST_CASE( "ui2 world catalog adds contextual map actions only when their target
         REQUIRE( drive != nullptr );
         CHECK( drive->label == "控制/驾驶车辆" );
         CHECK( drive->enabled );
+    }
+
+    SECTION( "vehicle trunk tile disables drive when controls are out of reach" ) {
+        here.i_clear( east );
+        vehicle *veh = here.add_vehicle( vproto_id( "none" ), east, 0_degrees, 0, 0 );
+        REQUIRE( veh != nullptr );
+        REQUIRE( veh->install_part( tripoint_mnt_veh::zero(), vpart_id( "frame_vertical" ), true ) >= 0 );
+        REQUIRE( veh->install_part( tripoint_mnt_veh( 2, 0, 0 ), vpart_id( "controls" ), true ) >= 0 );
+        here.add_vehicle_to_cache( veh );
+        const auto items = w::world_tile_action_catalog( east );
+        const w::tile_action_item *drive = action_of( items, "control_vehicle" );
+        REQUIRE( drive != nullptr );
+        CHECK_FALSE( drive->enabled );
+        CHECK( drive->reason == "够不到这辆载具的控制装置" );
     }
 
     SECTION( "hostile monster offers fire only while holding a ranged weapon" ) {
@@ -936,6 +964,27 @@ TEST_CASE( "ui2 world catalog adds contextual map actions only when their target
         const w::tile_action_item *pick_all = action_of( items, "pickup_all" );
         REQUIRE( pick_all != nullptr );
         CHECK( pick_all->label == "全部拾取" );
+        CHECK( pick_all->enabled );
+    }
+
+    SECTION( "vehicle cargo shares pickup and pickup all eligibility criteria" ) {
+        here.i_clear( east );
+        vehicle *cart = here.add_vehicle( vproto_id( "shopping_cart" ), east, 0_degrees, 0, 0 );
+        REQUIRE( cart != nullptr );
+        const std::optional<vpart_reference> cargo =
+            here.veh_at( east ).part_with_feature( "CARGO", true );
+        REQUIRE( cargo.has_value() );
+        cargo->vehicle().get_items( cargo->part_index() ).clear();
+        REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "bottle_plastic" ) ) );
+        auto items = w::world_tile_action_catalog( east );
+        REQUIRE( action_of( items, "pickup" ) != nullptr );
+        CHECK( action_of( items, "pickup" )->enabled );
+        CHECK( action_of( items, "pickup_all" ) == nullptr );
+
+        REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "rock" ) ) );
+        items = w::world_tile_action_catalog( east );
+        const w::tile_action_item *pick_all = action_of( items, "pickup_all" );
+        REQUIRE( pick_all != nullptr );
         CHECK( pick_all->enabled );
     }
 }
@@ -971,6 +1020,8 @@ TEST_CASE( "ui2 world shell-only map clicks share the catalog menu and left defa
     frame();
     frame();
     REQUIRE( w::context_menu_open() );
+    CHECK( cata_imgui::want_capture_keyboard() );
+    CHECK_FALSE( cata_imgui::want_text_input() );
     const w::world_context_menu_state &menu = w::context_menu_state_for_test();
     REQUIRE( menu.valid );
     CHECK( menu.open );
@@ -985,6 +1036,7 @@ TEST_CASE( "ui2 world shell-only map clicks share the catalog menu and left defa
     frame();
     frame();
     CHECK_FALSE( w::context_menu_open() );
+    CHECK_FALSE( cata_imgui::want_capture_keyboard() );
 
     w::on_left_click( east );
     w::request req;
@@ -1018,6 +1070,8 @@ TEST_CASE( "ui2 world F10 hide collapses popup and releases map right click",
     runtime.render();
     REQUIRE( w::context_menu_open() );
     CHECK( w::context_menu_state_for_test().valid );
+    w::set_hover( east );
+    REQUIRE( w::hovered_tile() == east );
 
     const SDL_Event f10_down = ui2_test::make_key_event(
                                    runtime.window, SDL_EVENT_KEY_DOWN, SDLK_F10,
@@ -1035,6 +1089,7 @@ TEST_CASE( "ui2 world F10 hide collapses popup and releases map right click",
     CHECK_FALSE( w::context_menu_open() );
     CHECK_FALSE( w::context_menu_state_for_test().valid );
     CHECK_FALSE( cata_imgui::want_capture_mouse() );
+    CHECK_FALSE( w::hovered_tile().has_value() );
     CHECK( cata_imgui::world_mouse_allowed( {
         .synthetic = false,
         .overlay_open = cata_imgui::is_open(),
@@ -1045,6 +1100,228 @@ TEST_CASE( "ui2 world F10 hide collapses popup and releases map right click",
                                      runtime.window, true, 120.0f, 360.0f, SDL_BUTTON_RIGHT );
     CHECK_FALSE( cata_imgui::process_event( right_down ) );
     CHECK_FALSE( w::context_menu_open() );
+}
+
+TEST_CASE( "ui2 world shell-only context menu consumes text input letters",
+           "[ui][ui2_world][overlay_kb]" )
+{
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    const tripoint_bub_ms east = origin + tripoint_rel_ms::east();
+    const override_option keybar( "UI2_KEYBAR", "true" );
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    w::set_open( false );
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( w::is_open() );
+    runtime.render();
+    runtime.render();
+
+    w::on_right_click( east );
+    runtime.render();
+    runtime.render();
+    REQUIRE( w::context_menu_open() );
+    CHECK( cata_imgui::want_capture_keyboard() );
+    CHECK_FALSE( cata_imgui::want_text_input() );
+
+    SDL_Event text_input{};
+    text_input.type = SDL_EVENT_TEXT_INPUT;
+    text_input.text.windowID = SDL_GetWindowID( runtime.window );
+    text_input.text.text = "g";
+    CHECK( cata_imgui::process_event( text_input ) );
+    runtime.render();
+    CHECK_FALSE( w::has_request() );
+    CHECK( w::context_menu_open() );
+}
+
+TEST_CASE( "ui2 world catalog rejects out of bounds and hidden extra actions",
+           "[ui][ui2_world]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+
+    const tripoint_bub_ms oob = tripoint_bub_ms( -1000, -1000, 0 );
+    REQUIRE_FALSE( here.inbounds( oob ) );
+    CHECK( w::world_tile_action_catalog( oob ).empty() );
+    CHECK( w::default_action_for( oob ) == w::action_kind::none );
+
+    you.add_effect( efftype_id( "blind" ), 1_days );
+    you.recalc_sight_limits();
+    you.wield( item::spawn( "glock_19" ) );
+    REQUIRE( you.primary_weapon().is_gun() );
+
+    const tripoint_bub_ms hidden_curtain = origin + tripoint_rel_ms::east() * 5;
+    here.ter_set( hidden_curtain, ter_id( "t_curtains" ) );
+    here.furn_set( hidden_curtain, f_null );
+    here.i_clear( hidden_curtain );
+    REQUIRE_FALSE( you.sees( hidden_curtain ) );
+
+    const tripoint_bub_ms hidden_locked = origin + tripoint_rel_ms::east() * 5 +
+                                          tripoint_rel_ms::north();
+    here.ter_set( hidden_locked, ter_id( "t_door_locked" ) );
+    here.furn_set( hidden_locked, f_null );
+    REQUIRE_FALSE( you.sees( hidden_locked ) );
+
+    const tripoint_bub_ms hidden_enemy = origin + tripoint_rel_ms::east() * 5 +
+                                         tripoint_rel_ms::south();
+    here.ter_set( hidden_enemy, ter_id( "t_grass" ) );
+    here.furn_set( hidden_enemy, f_null );
+    here.i_clear( hidden_enemy );
+    here.add_item_or_charges( hidden_enemy, item::spawn( "bottle_plastic" ) );
+    here.add_item_or_charges( hidden_enemy, item::spawn( "rock" ) );
+    REQUIRE( g->place_critter_at( mtype_id( "mon_zombie" ), hidden_enemy ) != nullptr );
+    REQUIRE_FALSE( you.sees( hidden_enemy ) );
+
+    const tripoint_bub_ms hidden_npc = origin + tripoint_rel_ms::east() * 5 +
+                                       tripoint_rel_ms::north() * 2;
+    here.ter_set( hidden_npc, ter_id( "t_grass" ) );
+    here.furn_set( hidden_npc, f_null );
+    here.i_clear( hidden_npc );
+    spawn_npc( hidden_npc, "test_talker" );
+    REQUIRE_FALSE( you.sees( hidden_npc ) );
+
+    const tripoint_bub_ms hidden_vehicle = origin + tripoint_rel_ms::east() * 5 +
+                                           tripoint_rel_ms::south() * 2;
+    here.ter_set( hidden_vehicle, ter_id( "t_floor" ) );
+    here.furn_set( hidden_vehicle, f_null );
+    here.i_clear( hidden_vehicle );
+    vehicle *cart = here.add_vehicle( vproto_id( "shopping_cart" ), hidden_vehicle, 0_degrees, 0, 0 );
+    REQUIRE( cart != nullptr );
+    const std::optional<vpart_reference> cargo =
+        here.veh_at( hidden_vehicle ).part_with_feature( "CARGO", true );
+    REQUIRE( cargo.has_value() );
+    cargo->vehicle().get_items( cargo->part_index() ).clear();
+    REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "bottle_plastic" ) ) );
+    REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "rock" ) ) );
+    REQUIRE_FALSE( you.sees( hidden_vehicle ) );
+
+    for( const tripoint_bub_ms &hidden : { hidden_curtain, hidden_locked, hidden_enemy,
+                                           hidden_npc, hidden_vehicle } ) {
+        const std::vector<w::tile_action_item> items = w::world_tile_action_catalog( hidden );
+        REQUIRE( items.size() == 5 );
+        CHECK( items[2].label.empty() );
+        CHECK( items[3].label.empty() );
+        CHECK( std::ranges::none_of( items, []( const w::tile_action_item &item ) {
+            return item.action_id == "unlock" || item.action_id == "move_up" ||
+                   item.action_id == "move_down" || item.action_id == "butcher" ||
+                   item.action_id == "pickup_all" || item.action_id == "talk_trade" ||
+                   item.action_id == "control_vehicle" || item.action_id == "fire";
+        } ) );
+    }
+}
+
+TEST_CASE( "ui2 world catalog pickup all and fire execute through handle_action",
+           "[ui][ui2_world]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    const tripoint_bub_ms east = origin + tripoint_rel_ms::east();
+
+    world_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        w::draw();
+        ImGui::EndFrame();
+    };
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    w::set_open( true );
+
+    const auto queue_menu_action = [&]( const tripoint_bub_ms &tile,
+                                        w::action_kind kind ) -> bool {
+        io.MousePos = ImVec2( 400.0f, 300.0f );
+        w::on_right_click( tile );
+        frame();
+        frame();
+        if( !w::context_menu_open() ) {
+            return false;
+        }
+        const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+        int target = -1;
+        for( int i = 0; i < static_cast<int>( menu.items.size() ); ++i ) {
+            if( menu.items[static_cast<size_t>( i )].kind == kind ) {
+                target = i;
+            }
+        }
+        if( target < 0 ) {
+            return false;
+        }
+        for( int guard = 0; guard < 32 &&
+             w::context_menu_state_for_test().cursor != target; ++guard ) {
+            if( !w::handle_key( SDLK_DOWN, false ) ) {
+                return false;
+            }
+            frame();
+        }
+        if( w::context_menu_state_for_test().cursor != target ) {
+            return false;
+        }
+        if( !w::handle_key( SDLK_RETURN, false ) ) {
+            return false;
+        }
+        frame();
+        return w::has_request();
+    };
+
+    SECTION( "ground pickup all moves every item stack" ) {
+        here.i_clear( east );
+        here.add_item_or_charges( east, item::spawn( "bottle_plastic" ) );
+        here.add_item_or_charges( east, item::spawn( "rock" ) );
+        you.set_moves( 1000 );
+        REQUIRE( queue_menu_action( east, w::action_kind::pickup_all ) );
+        game_action_input_probe::handle_action( *g );
+        CHECK( here.i_at( east ).empty() );
+        CHECK( w::last_result() == "已全部拾取" );
+    }
+
+    SECTION( "vehicle cargo pickup all moves every cargo item" ) {
+        here.i_clear( east );
+        vehicle *cart = here.add_vehicle( vproto_id( "shopping_cart" ), east, 0_degrees, 0, 0 );
+        REQUIRE( cart != nullptr );
+        const std::optional<vpart_reference> cargo =
+            here.veh_at( east ).part_with_feature( "CARGO", true );
+        REQUIRE( cargo.has_value() );
+        cargo->vehicle().get_items( cargo->part_index() ).clear();
+        REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "bottle_plastic" ) ) );
+        REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "rock" ) ) );
+        you.set_moves( 1000 );
+        REQUIRE( queue_menu_action( east, w::action_kind::pickup_all ) );
+        game_action_input_probe::handle_action( *g );
+        CHECK( cargo->vehicle().get_items( cargo->part_index() ).empty() );
+        CHECK( w::last_result() == "已全部拾取" );
+    }
+
+    SECTION( "fire isolates the targeting flow and restores the overlay" ) {
+        here.i_clear( east );
+        REQUIRE( g->place_critter_at( mtype_id( "mon_zombie" ), east ) != nullptr );
+        you.wield( item::spawn( "glock_19" ) );
+        REQUIRE( you.primary_weapon().is_gun() );
+        REQUIRE( queue_menu_action( east, w::action_kind::fire ) );
+        REQUIRE( cata_imgui::is_open() );
+        game_action_input_probe::handle_action( *g );
+        CHECK( w::last_result() == "已进入瞄准 / 射击流程" );
+        CHECK( cata_imgui::is_open() );
+        CHECK( static_cast<bool>( you.activity ) );
+        if( you.activity ) {
+            you.activity->set_to_null();
+        }
+    }
 }
 
 #endif // TILES

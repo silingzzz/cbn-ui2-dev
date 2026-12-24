@@ -1278,6 +1278,43 @@ auto pickup::nearby_items_for_pickup( const tripoint_bub_ms &center ) -> nearby_
     return result;
 }
 
+auto pickup::pickup_items_at( const tripoint_bub_ms &p ) -> std::vector<item *>
+{
+    std::vector<item *> result;
+    map &here = get_map();
+    if( !here.inbounds( p ) ) {
+        return result;
+    }
+    if( !here.has_flag( "SEALED", p ) ) {
+        map_stack ground = here.i_at( p );
+        for( item *&it : ground ) {
+            result.push_back( it );
+        }
+    }
+    if( const optional_vpart_position vp = here.veh_at( p ) ) {
+        const auto cargo = vp.part_with_feature( "CARGO", false );
+        if( cargo ) {
+            vehicle_stack cargo_items = cargo->vehicle().get_items( cargo->part_index() );
+            for( item *&it : cargo_items ) {
+                result.push_back( it );
+            }
+        }
+    }
+    return result;
+}
+
+auto pickup::pick_up_all_at( const tripoint_bub_ms &p ) -> bool
+{
+    const std::vector<item *> items = pickup_items_at( p );
+    if( items.empty() ) {
+        return false;
+    }
+    std::vector<int> quantities( items.size(), 0 );
+    std::vector<pick_drop_selection> targets = optimize_pickup( items, quantities );
+    do_pickup( targets, false );
+    return pickup_items_at( p ).empty();
+}
+
 auto pickup::pick_up_all_nearby() -> void
 {
     const auto nearby = nearby_items_for_pickup( g->u.bub_pos() );

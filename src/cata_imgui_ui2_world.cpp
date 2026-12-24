@@ -35,6 +35,7 @@
 #include "npc.h"
 #include "options.h"
 #include "output.h"
+#include "pickup.h"
 #include "translations.h"
 #include "vehicle/vehicle.h"
 #include "vehicle/vehicle_part.h"
@@ -183,19 +184,19 @@ auto can_close_at( const avatar &you, const tripoint_bub_ms &p ) -> bool
 
 auto has_items_at( const tripoint_bub_ms &p ) -> bool
 {
-    return !get_map().i_at( p ).empty();
+    return !pickup::pickup_items_at( p ).empty();
 }
 
 auto item_stack_count_at( const tripoint_bub_ms &p ) -> size_t
 {
-    map &here = get_map();
-    if( const optional_vpart_position vp = here.veh_at( p ) ) {
-        const int cargo = vp->vehicle().part_with_feature( vp->part_index(), "CARGO", false );
-        if( cargo >= 0 && !vp->vehicle().get_items( cargo ).empty() ) {
-            return here.i_at( p ).size() + 1;
+    const std::vector<item *> items = pickup::pickup_items_at( p );
+    size_t total = 0;
+    for( const item *it : items ) {
+        if( it != nullptr ) {
+            total += static_cast<size_t>( std::max( 1, it->count() ) );
         }
     }
-    return here.i_at( p ).size();
+    return total;
 }
 
 auto is_locked_tile( const tripoint_bub_ms &p ) -> bool
@@ -263,14 +264,27 @@ auto has_ranged_weapon( const avatar &you ) -> bool
            ( you.primary_weapon().is_gun() || you.primary_weapon().reach_range( you ) > 1 );
 }
 
-auto vehicle_has_controls( const optional_vpart_position &vp ) -> bool
+auto vehicle_controls_reachable( const tripoint_bub_ms &target,
+                                 const tripoint_bub_ms &from ) -> bool
 {
-    if( !vp ) {
+    map &here = get_map();
+    const optional_vpart_position target_vp = here.veh_at( target );
+    if( !target_vp ) {
         return false;
     }
-    const vehicle &veh = vp->vehicle();
-    return !veh.get_avail_parts( "CONTROLS" ).empty() ||
-           !veh.get_avail_parts( "CONTROL_ANIMAL" ).empty();
+    const vehicle *const target_vehicle = &target_vp->vehicle();
+    for( const tripoint_bub_ms &pos : here.points_in_radius( from, 1 ) ) {
+        const optional_vpart_position vp = here.veh_at( pos );
+        if( !vp || &vp->vehicle() != target_vehicle ) {
+            continue;
+        }
+        const vehicle &veh = vp->vehicle();
+        if( veh.avail_part_with_feature( vp->part_index(), "CONTROLS", true ) >= 0 ||
+            veh.avail_part_with_feature( vp->part_index(), "CONTROL_ANIMAL", true ) >= 0 ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 auto action_id_string( ui2::world::action_kind kind ) -> const char *
@@ -330,6 +344,11 @@ auto window_label( ui2::world::action_kind kind, const tripoint_bub_ms &p,
                    const ter_str_id &terrain ) -> const char *
 {
     map &here = get_map();
+    if( const optional_vpart_position vp = here.veh_at( p ) ) {
+        if( vp.part_with_feature( "CURTAIN", false ).has_value() ) {
+            return kind == ui2::world::action_kind::open ? _( "拉开窗帘" ) : _( "拉上窗帘" );
+        }
+    }
     if( kind == ui2::world::action_kind::open ) {
         if( terrain == ter_str_id( "t_curtains" ) ) {
             return _( "拉开窗帘" );
@@ -396,6 +415,9 @@ auto action_label( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> c
 auto extra_applicable( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> bool
 {
     map &here = get_map();
+    if( !here.inbounds( p ) || !world_ready_now() || !get_avatar().sees( p ) ) {
+        return false;
+    }
     switch( kind ) {
         case ui2::world::action_kind::unlock:
             return is_locked_tile( p );
@@ -406,7 +428,7 @@ auto extra_applicable( ui2::world::action_kind kind, const tripoint_bub_ms &p ) 
         case ui2::world::action_kind::butcher:
             return has_corpse_at( p ) && can_butcher_at( p );
         case ui2::world::action_kind::pickup_all:
-            return item_stack_count_at( p ) > 1 && !here.has_flag( "SEALED", p );
+            return item_stack_count_at( p ) > 1;
         case ui2::world::action_kind::talk_trade: {
             const npc *who = g != nullptr ? g->critter_at<npc>( p ) : nullptr;
             return who != nullptr && !who->is_enemy();
@@ -427,6 +449,9 @@ auto action_reason_for( ui2::world::action_kind kind, const tripoint_bub_ms &p )
     }
     if( !world_ready_now() ) {
         return _( "世界尚未载入" );
+    }
+    if( !get_map().inbounds( p ) ) {
+        return _( "看不到这个地块" );
     }
     const avatar &you = get_avatar();
     const bool seen = you.sees( p );
@@ -504,17 +529,19 @@ auto action_reason_for( ui2::world::action_kind kind, const tripoint_bub_ms &p )
                 return _( "这里没有可屠宰的尸体或缺少屠宰工具" );
             }
             return {};
-        case ui2::world::action_kind::pickup_all:
+        case ui2::world::action_kind::pickup_all: {
             if( !near ) {
                 return _( "太远，需站在相邻格" );
             }
-            if( get_map().has_flag( "SEALED", p ) ) {
+            const size_t count = item_stack_count_at( p );
+            if( count == 0 && get_map().has_flag( "SEALED", p ) && get_map().has_items( p ) ) {
                 return _( "物品被封存在内部，无法拾取" );
             }
-            if( item_stack_count_at( p ) <= 1 ) {
+            if( count <= 1 ) {
                 return _( "这里没有多件可拾取的物品" );
             }
             return {};
+        }
         case ui2::world::action_kind::talk_trade: {
             if( !near ) {
                 return _( "太远，需站在相邻格" );
@@ -533,8 +560,8 @@ auto action_reason_for( ui2::world::action_kind kind, const tripoint_bub_ms &p )
             if( !vp ) {
                 return _( "这里没有载具" );
             }
-            if( !vehicle_has_controls( vp ) ) {
-                return _( "这辆载具没有可用控制装置" );
+            if( !vehicle_controls_reachable( p, you.bub_pos() ) ) {
+                return _( "够不到这辆载具的控制装置" );
             }
             return {};
         }
@@ -1150,6 +1177,7 @@ void on_overlay_hidden()
     close_world_popups();
     clear_context_menu();
     clear_help_layer();
+    clear_hover();
     g_context_sdl_key_seen = false;
     g_context_pos = ImVec2( 0.0f, 0.0f );
     g_context_menu_state = {};
@@ -1160,6 +1188,11 @@ void on_overlay_hidden()
 
 auto world_tile_action_catalog( const tripoint_bub_ms &pos ) -> std::vector<tile_action_item>
 {
+    if( !get_map().inbounds( pos ) ) {
+        return {};
+    }
+    const bool ready = world_ready_now();
+    const bool visible = ready && get_avatar().sees( pos );
     const std::array<action_kind, 5> base_kinds = {
         action_kind::examine,
         action_kind::pickup,
@@ -1179,10 +1212,12 @@ auto world_tile_action_catalog( const tripoint_bub_ms &pos ) -> std::vector<tile
     };
     const auto make_item = [&]( action_kind kind ) -> tile_action_item {
         const std::string reason = action_reason_for( kind, pos );
+        const bool terrain_sensitive = kind == action_kind::open || kind == action_kind::close;
         return tile_action_item{
             .kind = kind,
             .action_id = action_id_string( kind ),
-            .label = world_ready_now() ? action_label( kind, pos ) : std::string(),
+            .label = ready && ( !terrain_sensitive || visible ) ? action_label( kind, pos ) :
+                     std::string(),
             .key_label = action_key_string( kind ),
             .enabled = reason.empty(),
             .reason = reason,
@@ -1193,7 +1228,7 @@ auto world_tile_action_catalog( const tripoint_bub_ms &pos ) -> std::vector<tile
     for( const action_kind kind : base_kinds ) {
         items.push_back( make_item( kind ) );
     }
-    if( world_ready_now() ) {
+    if( visible ) {
         for( const action_kind kind : extra_kinds ) {
             if( extra_applicable( kind, pos ) ) {
                 items.push_back( make_item( kind ) );
