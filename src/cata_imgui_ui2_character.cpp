@@ -1297,6 +1297,11 @@ auto keys_help_open() -> bool
     return g_help_open;
 }
 
+auto native_nav_allowed() -> bool
+{
+    return !g_open || help_layer_open();
+}
+
 auto focus_ring_visible() -> bool
 {
     return g_drawn_focus_ring;

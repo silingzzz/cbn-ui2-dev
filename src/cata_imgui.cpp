@@ -474,6 +474,36 @@ auto current_draw_size( SDL_Renderer *renderer ) -> draw_size
     return {};
 }
 
+/// Self-managed focus-ring panels (Messages, Missions, Character) dispatch
+/// Tab/Shift+Tab, Enter/Space and Escape through their own key catalogs. While
+/// one of them is showing only its main window, ImGui's built-in nav must not
+/// steal Tab onto its InputText or swallow the panel's Space/Escape. As soon as
+/// the panel opens a confirmation or F1 key-table modal, or any native-nav
+/// panel/overlay (AIM/Trade/Gear/Pickup/Settings) owns the screen, native nav
+/// comes back on.
+auto native_keyboard_nav_allowed() -> bool
+{
+    if( ui2::settings::is_open() ) {
+        return true;
+    }
+    const bool self_managed_open = ui2::messages::is_open() ||
+                                   ui2::missions::is_open() ||
+                                   ui2::character::is_open();
+    if( !self_managed_open ) {
+        return true;
+    }
+    if( ui2::messages::is_open() && !ui2::messages::native_nav_allowed() ) {
+        return false;
+    }
+    if( ui2::missions::is_open() && !ui2::missions::native_nav_allowed() ) {
+        return false;
+    }
+    if( ui2::character::is_open() && !ui2::character::native_nav_allowed() ) {
+        return false;
+    }
+    return true;
+}
+
 // Geometry-based hit test used only in the non-modal world-inspect mode. It
 // deliberately does not use io.WantCaptureMouse: that flag describes the last
 // frame, and a one-frame lag is exactly what leaked mouse motion into the
@@ -727,13 +757,12 @@ void init( SDL_Window *window, SDL_Renderer *renderer )
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    // UI2 panels implement their own focus ring, Tab/Shift+Tab cycle and
-    // Enter/Space activation in process_event()/handle_key(). ImGui's built-in
-    // keyboard navigation fights that model: Tab moves ImGui's own nav focus
-    // onto the first InputText (re-activating it behind the panel's back), so
-    // the panel's focus ring advances but Space edits the text field instead of
-    // activating the focused button, and Escape only clears ImGui's focus.
-    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    // Native ImGui keyboard navigation stays on by default: AIM, Trade, Gear,
+    // Settings, Pickup and every F1 key table rely on Tab/Enter/Space over real
+    // ImGui widgets. Only the self-managed focus-ring panels suppress it for
+    // their main window in render(), and re-enable it as soon as their modal /
+    // key-table layer opens.
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     // The project palette must win over the framework default, so apply it last.
     ImGui::StyleColorsDark();
     ::ui2::style::apply();
@@ -1346,6 +1375,16 @@ auto render( SDL_Renderer *renderer ) -> void
             g_draw_mouse = draw_mouse;
         }
         io.AddMousePosEvent( draw_mouse.x, draw_mouse.y );
+    }
+
+    // Keep ImGui's native keyboard navigation for every panel that renders real
+    // ImGui widgets, but isolate the self-managed focus-ring panels' main
+    // window from ImGui's Tab focus stealing. Restored per frame so entering a
+    // confirmation/F1 modal immediately re-enables native navigation.
+    if( native_keyboard_nav_allowed() ) {
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    } else {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
     }
 
     ImGui::NewFrame();

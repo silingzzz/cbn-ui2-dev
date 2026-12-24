@@ -353,7 +353,7 @@ auto preferred_panel_size( float display_w, float display_h, float font_scale ) 
 auto key_catalog() -> std::vector<key_entry>
 {
     std::vector<key_entry> keys;
-    keys.reserve( 12 );
+    keys.reserve( 14 );
 
     keys.push_back( { .id = key_id::nav_up, .group = key_group::nav,
                       .label = "↑", .action = _( "选择上一个任务" ),
@@ -611,6 +611,11 @@ auto keys_help_open() -> bool
     return g_help_open;
 }
 
+auto native_nav_allowed() -> bool
+{
+    return !g_open || help_layer_open();
+}
+
 auto focus_ring_visible() -> bool
 {
     return g_drawn_focus_ring;
@@ -767,20 +772,6 @@ tab_kind current_tab()
 namespace
 {
 
-auto focus_slot_for_tab( tab_kind tab ) -> focus_slot
-{
-    switch( tab ) {
-        case tab_kind::active:
-            return focus_slot::tab_active;
-        case tab_kind::completed:
-            return focus_slot::tab_completed;
-        case tab_kind::failed:
-            return focus_slot::tab_failed;
-        default:
-            return focus_slot::tab_active;
-    }
-}
-
 auto is_tab_focus_slot( focus_slot slot ) -> bool
 {
     return slot == focus_slot::tab_active ||
@@ -802,7 +793,7 @@ auto switch_tab_delta( int delta ) -> bool
     const bool tab_focus = is_tab_focus_slot( g_focus );
     set_tab( next );
     if( tab_focus ) {
-        g_focus = focus_slot_for_tab( next );
+        g_focus = tab_slot( next );
     }
     g_scroll_to_selection = false;
     return true;

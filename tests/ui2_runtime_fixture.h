@@ -50,6 +50,7 @@ struct cata_imgui_runtime_fixture {
             ui2::shell::reset_session();
             cata_imgui::shutdown();
         }
+        cata_imgui::reset_prototype_explicit_for_test();
         if( had_env ) {
             SDL_setenv_unsafe( "CBN_IMGUI", saved_env.c_str(), 1 );
         } else {
