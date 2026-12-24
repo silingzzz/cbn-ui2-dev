@@ -310691,15 +310691,23 @@ msgstr "跳到首个任务"
 msgid "跳到末个任务"
 msgstr "跳到末个任务"
 
-#: src/cata_imgui_ui2_missions.cpp:379
+#: src/cata_imgui_ui2_missions.cpp:377
+msgid "切换到上一个页签"
+msgstr "切换到上一个页签"
+
+#: src/cata_imgui_ui2_missions.cpp:380
+msgid "切换到下一个页签"
+msgstr "切换到下一个页签"
+
+#: src/cata_imgui_ui2_missions.cpp:385
 msgid "切换焦点（三页签→搜索→列表→设为追踪→旧版界面）"
 msgstr "切换焦点（三页签→搜索→列表→设为追踪→旧版界面）"
 
-#: src/cata_imgui_ui2_missions.cpp:383
+#: src/cata_imgui_ui2_missions.cpp:389
 msgid "激活当前焦点控件（页签 / 设为当前追踪 / 旧版界面）"
 msgstr "激活当前焦点控件（页签 / 设为当前追踪 / 旧版界面）"
 
-#: src/cata_imgui_ui2_missions.cpp:392
+#: src/cata_imgui_ui2_missions.cpp:398
 msgid "关闭键位表，或退出搜索/关闭面板"
 msgstr "关闭键位表，或退出搜索/关闭面板"
 
