@@ -311213,3 +311213,371 @@ msgstr "激活当前焦点按钮（搬运 / 旧版界面）"
 #: src/cata_imgui_ui2_slash.cpp:1508
 msgid "关闭右键菜单/键位表，或退出过滤/关闭面板"
 msgstr "关闭右键菜单/键位表，或退出过滤/关闭面板"
+
+#: src/cata_imgui_ui2_construction.cpp:215
+msgid "可建"
+msgstr "可建"
+
+#: src/cata_imgui_ui2_construction.cpp:217
+msgid "缺材料"
+msgstr "缺材料"
+
+#: src/cata_imgui_ui2_construction.cpp:219
+msgid "缺工具"
+msgstr "缺工具"
+
+#: src/cata_imgui_ui2_construction.cpp:221
+msgid "技能不足"
+msgstr "技能不足"
+
+#: src/cata_imgui_ui2_construction.cpp:223
+msgid "缺地形"
+msgstr "缺地形"
+
+#: src/cata_imgui_ui2_construction.cpp:225
+msgid "光线不足"
+msgstr "光线不足"
+
+#: src/cata_imgui_ui2_construction.cpp:227
+msgid "不可建"
+msgstr "不可建"
+
+#: src/cata_imgui_ui2_construction.cpp:362
+#, c-format
+msgid "技能不足：%s 需 %d 级（当前 %d 级）"
+msgstr "技能不足：%s 需 %d 级（当前 %d 级）"
+
+#: src/cata_imgui_ui2_construction.cpp:386
+#, c-format
+msgid "缺少工具：%s %d 级（当前 %d 级）"
+msgstr "缺少工具：%s %d 级（当前 %d 级）"
+
+#: src/cata_imgui_ui2_construction.cpp:416
+#, c-format
+msgid "缺少工具：%s（需 %d，已有 %d，缺 %d）"
+msgstr "缺少工具：%s（需 %d，已有 %d，缺 %d）"
+
+#: src/cata_imgui_ui2_construction.cpp:448
+#, c-format
+msgid "缺少材料：%s（需 %d，已有 %d，缺 %d）"
+msgstr "缺少材料：%s（需 %d，已有 %d，缺 %d）"
+
+#: src/cata_imgui_ui2_construction.cpp:467
+msgid "技能等级不足"
+msgstr "技能等级不足"
+
+#: src/cata_imgui_ui2_construction.cpp:470
+msgid "缺少所需工具或品质"
+msgstr "缺少所需工具或品质"
+
+#: src/cata_imgui_ui2_construction.cpp:473
+msgid "缺少所需施工材料"
+msgstr "缺少所需施工材料"
+
+#: src/cata_imgui_ui2_construction.cpp:476
+msgid "光线太暗，无法看清施工"
+msgstr "光线太暗，无法看清施工"
+
+#: src/cata_imgui_ui2_construction.cpp:480
+msgid "附近没有合适的施工地形"
+msgstr "附近没有合适的施工地形"
+
+#: src/cata_imgui_ui2_construction.cpp:481
+#, c-format
+msgid "附近缺少前置地形或设施：%s"
+msgstr "附近缺少前置地形或设施：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:498
+msgid "未找到可用的施工阶段"
+msgstr "未找到可用的施工阶段"
+
+#: src/cata_imgui_ui2_construction.cpp:521
+msgid "全部"
+msgstr "全部"
+
+#: src/cata_imgui_ui2_construction.cpp:526
+msgid "仅可建造"
+msgstr "仅可建造"
+
+#: src/cata_imgui_ui2_construction.cpp:531
+msgid "收藏"
+msgstr "收藏"
+
+#: src/cata_imgui_ui2_construction.cpp:799
+msgid "没有选中的施工配方"
+msgstr "没有选中的施工配方"
+
+#: src/cata_imgui_ui2_construction.cpp:1035
+msgid "你无法建造该项目。"
+msgstr "你无法建造该项目。"
+
+#: src/cata_imgui_ui2_construction.cpp:1260
+msgid "选择并放置…"
+msgstr "选择并放置…"
+
+#: src/cata_imgui_ui2_construction.cpp:1265
+msgid "当前无法建造"
+msgstr "当前无法建造"
+
+#: src/cata_imgui_ui2_construction.cpp:1271
+msgid "切换仅看可建造"
+msgstr "切换仅看可建造"
+
+#: src/cata_imgui_ui2_construction.cpp:1283
+msgid "没有选中的施工配方。"
+msgstr "没有选中的施工配方。"
+
+#: src/cata_imgui_ui2_construction.cpp:1287
+msgid "当前无法建造该配方。"
+msgstr "当前无法建造该配方。"
+
+#: src/cata_imgui_ui2_construction.cpp:1377
+msgid "上一施工配方"
+msgstr "上一施工配方"
+
+#: src/cata_imgui_ui2_construction.cpp:1380
+msgid "下一施工配方"
+msgstr "下一施工配方"
+
+#: src/cata_imgui_ui2_construction.cpp:1383
+msgid "上一页配方"
+msgstr "上一页配方"
+
+#: src/cata_imgui_ui2_construction.cpp:1386
+msgid "下一页配方"
+msgstr "下一页配方"
+
+#: src/cata_imgui_ui2_construction.cpp:1389
+msgid "跳到首个施工配方"
+msgstr "跳到首个施工配方"
+
+#: src/cata_imgui_ui2_construction.cpp:1392
+msgid "跳到末尾施工配方"
+msgstr "跳到末尾施工配方"
+
+#: src/cata_imgui_ui2_construction.cpp:1396
+msgid "切换到上一施工分类"
+msgstr "切换到上一施工分类"
+
+#: src/cata_imgui_ui2_construction.cpp:1397
+msgid "上分类"
+msgstr "上分类"
+
+#: src/cata_imgui_ui2_construction.cpp:1399
+msgid "切换到下一施工分类"
+msgstr "切换到下一施工分类"
+
+#: src/cata_imgui_ui2_construction.cpp:1400
+msgid "下分类"
+msgstr "下分类"
+
+#: src/cata_imgui_ui2_construction.cpp:1403
+msgid "切换焦点（分类→搜索→筛选→列表→按钮）"
+msgstr "切换焦点（分类→搜索→筛选→列表→按钮）"
+
+#: src/cata_imgui_ui2_construction.cpp:1407
+msgid "选择并进入地图选址"
+msgstr "选择并进入地图选址"
+
+#: src/cata_imgui_ui2_construction.cpp:1408
+msgid "建造"
+msgstr "建造"
+
+#: src/cata_imgui_ui2_construction.cpp:1410
+msgid "激活当前焦点控件"
+msgstr "激活当前焦点控件"
+
+#: src/cata_imgui_ui2_construction.cpp:1414
+msgid "仅可建"
+msgstr "仅可建"
+
+#: src/cata_imgui_ui2_construction.cpp:1416
+msgid "加入或移出施工收藏"
+msgstr "加入或移出施工收藏"
+
+#: src/cata_imgui_ui2_construction.cpp:1424
+msgid "依次关闭菜单/键位表、退出搜索/过滤或关闭面板"
+msgstr "依次关闭菜单/键位表、退出搜索/过滤或关闭面板"
+
+#: src/cata_imgui_ui2_construction.cpp:1425
+msgid "返回/关闭"
+msgstr "返回/关闭"
+
+#: src/cata_imgui_ui2_construction.cpp:1588
+msgid "右键菜单：↑ 上移 · ↓ 下移 · Enter 确认 · Esc 关闭菜单"
+msgstr "右键菜单：↑ 上移 · ↓ 下移 · Enter 确认 · Esc 关闭菜单"
+
+#: src/cata_imgui_ui2_construction.cpp:1591
+msgid "输入施工搜索关键词…"
+msgstr "输入施工搜索关键词…"
+
+#: src/cata_imgui_ui2_construction.cpp:1918
+msgid "施工建造"
+msgstr "施工建造"
+
+#: src/cata_imgui_ui2_construction.cpp:1981
+msgid "搜索施工名称 / 材料 / 工具…"
+msgstr "搜索施工名称 / 材料 / 工具…"
+
+#: src/cata_imgui_ui2_construction.cpp:1993
+msgid "仅看可建造"
+msgstr "仅看可建造"
+
+#: src/cata_imgui_ui2_construction.cpp:2002
+#, c-format
+msgid "配方 %d / %d"
+msgstr "配方 %d / %d"
+
+#: src/cata_imgui_ui2_construction.cpp:2008
+msgid "旧版施工界面…"
+msgstr "旧版施工界面…"
+
+#: src/cata_imgui_ui2_construction.cpp:2045
+msgid "（没有匹配的施工配方）"
+msgstr "（没有匹配的施工配方）"
+
+#: src/cata_imgui_ui2_construction.cpp:2091
+msgid "建造…"
+msgstr "建造…"
+
+#: src/cata_imgui_ui2_construction.cpp:2157
+msgid "请在左侧选择一个施工配方。"
+msgstr "请在左侧选择一个施工配方。"
+
+#: src/cata_imgui_ui2_construction.cpp:2161
+#, c-format
+msgid "分类：%s ｜ 来源：%s"
+msgstr "分类：%s ｜ 来源：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2162
+msgid "其他"
+msgstr "其他"
+
+#: src/cata_imgui_ui2_construction.cpp:2165
+#, c-format
+msgid "状态：%s%s%s"
+msgstr "状态：%s%s%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2190
+msgid "取消收藏"
+msgstr "取消收藏"
+
+#: src/cata_imgui_ui2_construction.cpp:2190
+msgid "加入收藏"
+msgstr "加入收藏"
+
+#: src/cata_imgui_ui2_construction.cpp:2204
+#, c-format
+msgid "阶段/变体 #%d：%s"
+msgstr "阶段/变体 #%d：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2207
+#, c-format
+msgid "产物：%s"
+msgstr "产物：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2214
+msgid "不可破坏"
+msgstr "不可破坏"
+
+#: src/cata_imgui_ui2_construction.cpp:2216
+#, c-format
+msgid "移动消耗：%d ｜ 破坏强度：%s"
+msgstr "移动消耗：%d ｜ 破坏强度：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2221
+#, c-format
+msgid "前置地形/设施：%s（%s）"
+msgstr "前置地形/设施：%s（%s）"
+
+#: src/cata_imgui_ui2_construction.cpp:2223
+msgid "附近满足"
+msgstr "附近满足"
+
+#: src/cata_imgui_ui2_construction.cpp:2223
+msgid "附近缺少"
+msgstr "附近缺少"
+
+#: src/cata_imgui_ui2_construction.cpp:2233
+#, c-format
+msgid "地形标签要求：%s"
+msgstr "地形标签要求：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2236
+#, c-format
+msgid "说明：%s"
+msgstr "说明：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2239
+#, c-format
+msgid "预计耗时：%s"
+msgstr "预计耗时：%s"
+
+#: src/cata_imgui_ui2_construction.cpp:2244
+msgid "技能要求："
+msgstr "技能要求："
+
+#: src/cata_imgui_ui2_construction.cpp:2246
+msgid "无需技能"
+msgstr "无需技能"
+
+#: src/cata_imgui_ui2_construction.cpp:2251
+#, c-format
+msgid "  • %s：需要 %d 级（当前 %d 级）"
+msgstr "  • %s：需要 %d 级（当前 %d 级）"
+
+#: src/cata_imgui_ui2_construction.cpp:2258
+msgid "工具与品质要求："
+msgstr "工具与品质要求："
+
+#: src/cata_imgui_ui2_construction.cpp:2260
+msgid "无需工具"
+msgstr "无需工具"
+
+#: src/cata_imgui_ui2_construction.cpp:2265
+#, c-format
+msgid "  • %s %d 级（需 %d 件，当前最高 %d 级）"
+msgstr "  • %s %d 级（需 %d 件，当前最高 %d 级）"
+
+#: src/cata_imgui_ui2_construction.cpp:2273
+msgid " 或 "
+msgstr " 或 "
+
+#: src/cata_imgui_ui2_construction.cpp:2276
+#, c-format
+msgid "%s（需 %d，无限）"
+msgstr "%s（需 %d，无限）"
+
+#: src/cata_imgui_ui2_construction.cpp:2279
+#, c-format
+msgid "%s（需 %d，已有 %d，缺 %d）"
+msgstr "%s（需 %d，已有 %d，缺 %d）"
+
+#: src/cata_imgui_ui2_construction.cpp:2283
+#, c-format
+msgid "%s（需 %d，已有 %d）"
+msgstr "%s（需 %d，已有 %d）"
+
+#: src/cata_imgui_ui2_construction.cpp:2296
+msgid "材料消耗："
+msgstr "材料消耗："
+
+#: src/cata_imgui_ui2_construction.cpp:2298
+msgid "无需材料"
+msgstr "无需材料"
+
+#: src/cata_imgui_ui2_construction.cpp:2483
+msgid "键位表 · Esc 关闭，不离开施工建造面板"
+msgstr "键位表 · Esc 关闭，不离开施工建造面板"
+
+#: src/cata_imgui_ui2_construction.cpp:2486
+msgid "分类与焦点"
+msgstr "分类与焦点"
+
+#: src/cata_imgui_ui2_construction.cpp:2487
+msgid "施工操作"
+msgstr "施工操作"
+
+#: src/cata_imgui_ui2_construction.cpp:2505
+msgid "关闭后选中施工配方、搜索与滚动位置保持不变。"
+msgstr "关闭后选中施工配方、搜索与滚动位置保持不变。"

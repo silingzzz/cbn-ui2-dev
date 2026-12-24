@@ -1,6 +1,11 @@
 #include "construction.h"
 #include "cursesport.h"
 
+#if defined( TILES )
+#include "cata_imgui_ui2_construction.h"
+#include "cata_imgui_ui2_shell.h"
+#endif
+
 #include "action.h"
 #include "activity_actor_definitions.h"
 #include "avatar.h"
@@ -414,7 +419,10 @@ static void favorite_remove( const construction_group_str_id &c )
     uistate.favorite_construct_recipes.erase( c );
 }
 
-std::optional<construction_id> construction_menu( const bool blueprint )
+namespace constructions
+{
+
+auto construction_menu_legacy( const bool blueprint ) -> std::optional<construction_id>
 {
     if( !all_constructions.is_finalized() ) {
         debugmsg( "construction_menu called before finalization" );
@@ -1592,6 +1600,19 @@ std::optional<construction_id> construction_menu( const bool blueprint )
     return ret;
 }
 
+} // namespace constructions
+
+std::optional<construction_id> construction_menu( const bool blueprint )
+{
+#if defined( TILES )
+    if( !blueprint && ui2::construction::should_use_ui2() ) {
+        ui2::shell::open_standalone( ui2::shell::panel::construction );
+        return std::nullopt;
+    }
+#endif
+    return constructions::construction_menu_legacy( blueprint );
+}
+
 bool player_can_build( Character &ch, const inventory &inv, const construction_group_str_id &group )
 {
     // check all with the same group to see if player can build any
@@ -2567,3 +2588,41 @@ std::vector<std::string> construction::get_folded_time_string( int width ) const
     std::vector<std::string> folded_time = foldstring( time_text, width );
     return folded_time;
 }
+
+#if defined( TILES )
+namespace constructions
+{
+
+auto place_construction_group( const construction_group_str_id &group ) -> void
+{
+    place_construction( group );
+}
+
+auto can_construct_nearby( const construction &con ) -> bool
+{
+    return can_construct( con );
+}
+
+auto can_construct_group_nearby( const construction_group_str_id &group ) -> bool
+{
+    return can_construct( group );
+}
+
+auto player_can_build_group( Character &ch, const inventory &inv,
+                             const construction_group_str_id &group ) -> bool
+{
+    return player_can_build( ch, inv, group );
+}
+
+auto player_can_see_group( Character &ch, const construction_group_str_id &group ) -> bool
+{
+    return player_can_see_to_build( ch, group );
+}
+
+auto has_pre_terrain_nearby( const construction &con ) -> bool
+{
+    return has_pre_terrain( con );
+}
+
+} // namespace constructions
+#endif

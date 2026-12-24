@@ -6,6 +6,7 @@
 #include "cata_imgui_ui2_character.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_craft.h"
+#include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_pickup.h"
@@ -2000,6 +2001,9 @@ bool game::handle_action()
         return false;
     }
     if( ui2::craft::take_deferred_action() ) {
+        return false;
+    }
+    if( ui2::construction::take_deferred_action() ) {
         return false;
     }
     if( ui2::character::take_deferred_action() ) {

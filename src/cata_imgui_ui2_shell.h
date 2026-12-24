@@ -27,6 +27,7 @@ enum class panel {
     vehicle,
     character,
     pickup,
+    construction,
 };
 
 /// Screen rectangle of one shell panel button. Used only by the test observer

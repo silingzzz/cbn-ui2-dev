@@ -14,6 +14,7 @@
 #include "avatar.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
@@ -105,6 +106,8 @@ auto panel_name( panel p ) -> const char *
             return "人物";
         case panel::pickup:
             return "拾取";
+        case panel::construction:
+            return "施工";
         case panel::none:
         default:
             return "无";
@@ -150,6 +153,9 @@ void set_open( panel p, bool open )
             break;
         case panel::pickup:
             ui2::pickup_panel::set_open( open );
+            break;
+        case panel::construction:
+            ui2::construction::set_open( open );
             break;
         case panel::none:
         default:
@@ -256,6 +262,9 @@ auto active() -> panel
     }
     if( ui2::pickup_panel::is_open() ) {
         return panel::pickup;
+    }
+    if( ui2::construction::is_open() ) {
+        return panel::construction;
     }
     return panel::none;
 }
@@ -398,7 +407,7 @@ void close_all()
 {
     for( panel p : { panel::aim, panel::gear, panel::slash, panel::craft, panel::messages,
                      panel::zone, panel::world, panel::missions, panel::trade, panel::vehicle,
-                     panel::character, panel::pickup } ) {
+                     panel::character, panel::pickup, panel::construction } ) {
         set_open( p, false );
     }
     cata_imgui::clear_widget_focus();

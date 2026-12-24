@@ -20,6 +20,7 @@
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_character.h"
+#include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_interaction.h"
@@ -488,7 +489,8 @@ auto native_keyboard_nav_allowed() -> bool
     }
     const bool self_managed_open = ui2::messages::is_open() ||
                                    ui2::missions::is_open() ||
-                                   ui2::character::is_open();
+                                   ui2::character::is_open() ||
+                                   ui2::construction::is_open();
     if( !self_managed_open ) {
         return true;
     }
@@ -499,6 +501,9 @@ auto native_keyboard_nav_allowed() -> bool
         return false;
     }
     if( ui2::character::is_open() && !ui2::character::native_nav_allowed() ) {
+        return false;
+    }
+    if( ui2::construction::is_open() && !ui2::construction::native_nav_allowed() ) {
         return false;
     }
     return true;
@@ -1070,6 +1075,12 @@ auto process_event( const SDL_Event &event ) -> bool
                                         ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
                 return consume_key( "craft_key" );
             }
+            if( g_open && ui2::construction::is_open() &&
+                ui2::construction::handle_key( static_cast<int>( event.key.key ),
+                                               ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                               ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "construction_key" );
+            }
             // The messages panel layers its confirmation, F1 table, search
             // field and list navigation here so a tap released between two
             // overlay frames still counts. Letters reach the focused search
@@ -1208,6 +1219,13 @@ auto process_event( const SDL_Event &event ) -> bool
                 }
                 return true;
             }
+            if( g_open && ui2::construction::is_open() &&
+                ui2::construction::handle_text( event.text.text ) ) {
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                return true;
+            }
             // The world tile context menu owns keyboard input even when only
             // the shell bar is visible; never let printable text leak through.
             if( g_open && ui2::world::context_menu_open() ) {
@@ -1262,6 +1280,10 @@ auto process_event( const SDL_Event &event ) -> bool
             }
             if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::pickup_panel::is_open() ) {
                 ui2::pickup_panel::handle_wheel( event.wheel.y );
+                return true;
+            }
+            if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::construction::is_open() &&
+                ui2::construction::handle_wheel( event.wheel.y ) ) {
                 return true;
             }
             // Same per-window geometry as the button path: motion and wheel

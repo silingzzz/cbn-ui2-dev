@@ -1,5 +1,6 @@
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
@@ -28,6 +29,7 @@ void reset_session()
     ui2::gear::reset_session();
     ui2::slash::reset_session();
     ui2::craft::reset_session();
+    ui2::construction::reset_session();
     ui2::messages::reset_session();
     ui2::zone::reset_session();
     ui2::missions::reset_session();
@@ -47,6 +49,7 @@ auto has_pending_deferred_action() -> bool
            ui2::slash::has_deferred_action() ||
            ui2::messages::has_deferred_action() ||
            ui2::craft::has_deferred_action() ||
+           ui2::construction::has_deferred_action() ||
            ui2::character::has_deferred_action() ||
            ui2::missions::has_deferred_action() ||
            ui2::trade::has_deferred_action() ||
@@ -68,6 +71,8 @@ void draw()
     ui2::slash::draw();
     // PR-4A: recipe browser with a direct path into the existing craft flow.
     ui2::craft::draw();
+    // Phase B-3: construction browser with direct handoff to native tile placement.
+    ui2::construction::draw();
     // PR-5A: read-only zone inspector with a deferred enable toggle.
     ui2::zone::draw();
     // Message history viewer with a mouse-driven list and detail pane.
