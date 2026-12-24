@@ -727,6 +727,10 @@ void toggle()
         sync_text_input( want_text_input() );
         g_redraw_pending = true;
         g_mouse_passthrough = false;
+        ui2::world::on_overlay_hidden();
+        for( bool &owned : g_mouse_press_owned ) {
+            owned = false;
+        }
         // A focused text widget would otherwise keep eating keystrokes after the
         // overlay is gone; the input manager has no other way to drop that focus.
         g_clear_text_focus = true;
@@ -1128,8 +1132,8 @@ auto process_event( const SDL_Event &event ) -> bool
             // menu, tile selection and map-navigation / tile-action shortcuts
             // here so Escape unwinds one layer at a time without dropping tile
             // selection while F1 or the menu closes, and E/G/O/C/W never leak
-            // to legacy bindings.
-            if( g_open && ui2::world::is_open() &&
+            // to legacy bindings. A shell-only catalog menu also owns Esc.
+            if( g_open && ( ui2::world::is_open() || ui2::world::context_menu_open() ) &&
                 ui2::world::handle_key( static_cast<int>( event.key.key ),
                                         ( event.key.mod & SDL_KMOD_SHIFT ) != 0 ) ) {
                 return consume_key( "world_hotkey" );

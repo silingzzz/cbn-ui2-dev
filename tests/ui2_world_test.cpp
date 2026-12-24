@@ -19,11 +19,19 @@
 #include "item.h"
 #include "map/map.h"
 #include "map_helpers.h"
+#include "monster.h"
+#include "npc.h"
 #include "options_helpers.h"
+#include "player_helpers.h"
 #include "state_helpers.h"
 #include "type_id.h"
+#include "ui2_runtime_fixture.h"
+#include "vehicle/vehicle.h"
+#include "vehicle/vehicle_part.h"
+#include "vehicle/vpart_position.h"
 
 #include <algorithm>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -666,6 +674,377 @@ TEST_CASE( "ui2 map hover card stays exempt from keybar, F1, context menu and ui
     ImGui::EndFrame();
     CHECK_FALSE( mv::last_card_rect().valid() );
     CHECK( g_list_draw_count == 0 );
+}
+
+TEST_CASE( "ui2 world catalog labels every curtain and window layer and closes terrain and curtain layers in one order",
+           "[ui][ui2_world][map]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    const tripoint_bub_ms east = origin + tripoint_rel_ms::east();
+    // The avatar must be inside a roofed interior so OPENCLOSE_INSIDE curtains
+    // can be opened and closed from the world catalog.
+    for( int dx = -5; dx <= 5; ++dx ) {
+        for( int dy = -5; dy <= 5; ++dy ) {
+            here.ter_set( origin + tripoint_rel_ms( dx, dy, 1 ), ter_id( "t_floor" ) );
+            if( dx >= -4 && dx <= 4 && dy >= -4 && dy <= 4 ) {
+                here.ter_set( origin + tripoint_rel_ms( dx, dy, 0 ), ter_id( "t_floor" ) );
+            }
+        }
+    }
+    here.invalidate_map_cache( 0 );
+    here.build_map_cache( 0, true );
+    REQUIRE_FALSE( here.is_outside( origin ) );
+    here.i_clear( east );
+    here.furn_set( east, f_null );
+    here.ter_set( east, ter_id( "t_curtains" ) );
+
+    const auto action_of = []( const std::vector<w::tile_action_item> &items,
+                               w::action_kind kind ) -> const w::tile_action_item * {
+        const auto found = std::ranges::find( items, kind, &w::tile_action_item::kind );
+        return found == items.end() ? nullptr : &*found;
+    };
+
+    auto items = w::world_tile_action_catalog( east );
+    REQUIRE( action_of( items, w::action_kind::open ) != nullptr );
+    REQUIRE( action_of( items, w::action_kind::close ) != nullptr );
+    CHECK( action_of( items, w::action_kind::open )->label == "拉开窗帘" );
+    CHECK( action_of( items, w::action_kind::open )->enabled );
+    CHECK_FALSE( action_of( items, w::action_kind::close )->enabled );
+
+    REQUIRE( here.open_door( &get_avatar(), east, true ) );
+    CHECK( here.ter( east ) == ter_id( "t_window_domestic" ) );
+    items = w::world_tile_action_catalog( east );
+    CHECK( action_of( items, w::action_kind::open )->label == "打开窗户" );
+    CHECK( action_of( items, w::action_kind::open )->enabled );
+    CHECK( action_of( items, w::action_kind::close )->label == "拉上窗帘" );
+    CHECK( action_of( items, w::action_kind::close )->enabled );
+
+    REQUIRE( here.open_door( &get_avatar(), east, true ) );
+    CHECK( here.ter( east ) == ter_id( "t_window_open" ) );
+    items = w::world_tile_action_catalog( east );
+    CHECK( action_of( items, w::action_kind::open )->label == "打开窗户" );
+    CHECK_FALSE( action_of( items, w::action_kind::open )->enabled );
+    CHECK( action_of( items, w::action_kind::close )->label == "关闭窗户" );
+    CHECK( action_of( items, w::action_kind::close )->enabled );
+
+    REQUIRE( here.close_door( east, true, false ) );
+    CHECK( here.ter( east ) == ter_id( "t_window_domestic" ) );
+    items = w::world_tile_action_catalog( east );
+    CHECK( action_of( items, w::action_kind::close )->label == "拉上窗帘" );
+    CHECK( action_of( items, w::action_kind::close )->enabled );
+
+    REQUIRE( here.close_door( east, true, false ) );
+    CHECK( here.ter( east ) == ter_id( "t_curtains" ) );
+    items = w::world_tile_action_catalog( east );
+    CHECK( action_of( items, w::action_kind::open )->label == "拉开窗帘" );
+    CHECK( action_of( items, w::action_kind::open )->enabled );
+
+    // Double curtain overlay: terrain open/close order is terrain first, so
+    // opening and closing walk the terrain window cycle without the furniture
+    // curtain swallowing the close step. The furniture closes once terrain has
+    // no close link left.
+    here.ter_set( east, ter_id( "t_window_domestic" ) );
+    here.furn_set( east, furn_id( "f_curtain_open" ) );
+    REQUIRE( here.open_door( &get_avatar(), east, true ) );
+    CHECK( here.ter( east ) == ter_id( "t_window_open" ) );
+    CHECK( here.furn( east ) == furn_id( "f_curtain_open" ) );
+    REQUIRE( here.close_door( east, true, false ) );
+    CHECK( here.ter( east ) == ter_id( "t_window_domestic" ) );
+    CHECK( here.furn( east ) == furn_id( "f_curtain_open" ) );
+    REQUIRE( here.close_door( east, true, false ) );
+    CHECK( here.ter( east ) == ter_id( "t_curtains" ) );
+    CHECK( here.furn( east ) == furn_id( "f_curtain_open" ) );
+    REQUIRE( here.close_door( east, true, false ) );
+    CHECK( here.ter( east ) == ter_id( "t_curtains" ) );
+    CHECK( here.furn( east ) == furn_id( "f_curtain" ) );
+}
+
+TEST_CASE( "ui2 world catalog prechecks vehicle door and curtain close and runs open-close state",
+           "[ui][ui2_world][map][vehicle]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    const tripoint_bub_ms east = origin + tripoint_rel_ms::east();
+    const auto action_of = []( const std::vector<w::tile_action_item> &items,
+                               w::action_kind kind ) -> const w::tile_action_item * {
+        const auto found = std::ranges::find( items, kind, &w::tile_action_item::kind );
+        return found == items.end() ? nullptr : &*found;
+    };
+
+    SECTION( "vehicle door" ) {
+        here.i_clear( east );
+        vehicle *veh = here.add_vehicle( vproto_id( "none" ), east, 0_degrees, 0, 0 );
+        REQUIRE( veh != nullptr );
+        REQUIRE( veh->install_part( tripoint_mnt_veh::zero(), vpart_id( "frame_vertical" ), true ) >= 0 );
+        const int door = veh->install_part( tripoint_mnt_veh::zero(), vpart_id( "door" ), true );
+        REQUIRE( door >= 0 );
+        here.add_vehicle_to_cache( veh );
+        REQUIRE_FALSE( veh->is_open( door ) );
+
+        auto items = w::world_tile_action_catalog( east );
+        REQUIRE( action_of( items, w::action_kind::open ) != nullptr );
+        REQUIRE( action_of( items, w::action_kind::close ) != nullptr );
+        CHECK( action_of( items, w::action_kind::open )->enabled );
+        CHECK_FALSE( action_of( items, w::action_kind::close )->enabled );
+
+        veh->open( door );
+        REQUIRE( veh->is_open( door ) );
+        items = w::world_tile_action_catalog( east );
+        CHECK( action_of( items, w::action_kind::close )->enabled );
+        CHECK( w::default_action_for( east ) == w::action_kind::close );
+
+        veh->close( door );
+        CHECK_FALSE( veh->is_open( door ) );
+        items = w::world_tile_action_catalog( east );
+        CHECK_FALSE( action_of( items, w::action_kind::close )->enabled );
+    }
+
+    SECTION( "vehicle curtain" ) {
+        here.i_clear( east );
+        vehicle *veh = here.add_vehicle( vproto_id( "none" ), east, 0_degrees, 0, 0 );
+        REQUIRE( veh != nullptr );
+        REQUIRE( veh->install_part( tripoint_mnt_veh::zero(), vpart_id( "frame_vertical" ), true ) >= 0 );
+        const int curtain = veh->install_part( tripoint_mnt_veh::zero(), vpart_id( "v_curtain" ), true );
+        REQUIRE( curtain >= 0 );
+        here.add_vehicle_to_cache( veh );
+        // The curtain is OPENCLOSE_INSIDE, so the avatar shares its vehicle.
+        get_avatar().setpos( east );
+        REQUIRE( here.veh_at( east ).has_value() );
+
+        veh->open( curtain );
+        REQUIRE( veh->is_open( curtain ) );
+        const auto items = w::world_tile_action_catalog( east );
+        REQUIRE( action_of( items, w::action_kind::close ) != nullptr );
+        CHECK( action_of( items, w::action_kind::close )->enabled );
+
+        veh->close( curtain );
+        CHECK_FALSE( veh->is_open( curtain ) );
+        const auto closed_items = w::world_tile_action_catalog( east );
+        CHECK_FALSE( action_of( closed_items, w::action_kind::close )->enabled );
+    }
+}
+
+TEST_CASE( "ui2 world catalog adds contextual map actions only when their target exists",
+           "[ui][ui2_world]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    const tripoint_bub_ms east = origin + tripoint_rel_ms::east();
+    const auto action_of = []( const std::vector<w::tile_action_item> &items,
+                               const std::string &action_id ) -> const w::tile_action_item * {
+        const auto found = std::ranges::find( items, action_id, &w::tile_action_item::action_id );
+        return found == items.end() ? nullptr : &*found;
+    };
+
+    SECTION( "locked door offers pry or unlock" ) {
+        here.i_clear( east );
+        here.ter_set( east, ter_id( "t_door_locked" ) );
+        const auto items = w::world_tile_action_catalog( east );
+        const w::tile_action_item *unlock = action_of( items, "unlock" );
+        REQUIRE( unlock != nullptr );
+        CHECK( unlock->label == "撬锁/解锁" );
+        CHECK( unlock->enabled );
+    }
+
+    SECTION( "stairs offer up and down only on their own tile" ) {
+        here.ter_set( origin, ter_id( "t_stairs_up" ) );
+        auto items = w::world_tile_action_catalog( origin );
+        const w::tile_action_item *up = action_of( items, "move_up" );
+        REQUIRE( up != nullptr );
+        CHECK( up->label == "上楼" );
+        CHECK( up->enabled );
+        CHECK( action_of( items, "move_down" ) == nullptr );
+
+        here.ter_set( origin, ter_id( "t_stairs_down" ) );
+        items = w::world_tile_action_catalog( origin );
+        const w::tile_action_item *down = action_of( items, "move_down" );
+        REQUIRE( down != nullptr );
+        CHECK( down->label == "下楼" );
+        CHECK( down->enabled );
+        CHECK( action_of( items, "move_up" ) == nullptr );
+    }
+
+    SECTION( "corpse offers butcher when a tool is wielded" ) {
+        here.ter_set( origin, ter_id( "t_floor" ) );
+        here.i_clear( origin );
+        here.add_item_or_charges( origin,
+                                  item::make_corpse( mtype_id( "mon_zombie" ), calendar::turn, "" ) );
+        you.wield( item::spawn( "knife_combat" ) );
+        REQUIRE( you.is_armed() );
+        const auto items = w::world_tile_action_catalog( origin );
+        const w::tile_action_item *butcher = action_of( items, "butcher" );
+        REQUIRE( butcher != nullptr );
+        CHECK( butcher->label == "屠宰" );
+        CHECK( butcher->enabled );
+    }
+
+    SECTION( "non-hostile npc offers talk and trade" ) {
+        here.i_clear( east );
+        spawn_npc( east, "test_talker" );
+        const auto items = w::world_tile_action_catalog( east );
+        const w::tile_action_item *talk = action_of( items, "talk_trade" );
+        REQUIRE( talk != nullptr );
+        CHECK( talk->label == "对话 / 交易" );
+        CHECK( talk->enabled );
+    }
+
+    SECTION( "vehicle tile with controls offers drive" ) {
+        here.i_clear( east );
+        vehicle *veh = here.add_vehicle( vproto_id( "none" ), east, 0_degrees, 0, 0 );
+        REQUIRE( veh != nullptr );
+        REQUIRE( veh->install_part( tripoint_mnt_veh::zero(), vpart_id( "frame_vertical" ), true ) >= 0 );
+        REQUIRE( veh->install_part( tripoint_mnt_veh::zero(), vpart_id( "controls" ), true ) >= 0 );
+        here.add_vehicle_to_cache( veh );
+        const auto items = w::world_tile_action_catalog( east );
+        const w::tile_action_item *drive = action_of( items, "control_vehicle" );
+        REQUIRE( drive != nullptr );
+        CHECK( drive->label == "控制/驾驶车辆" );
+        CHECK( drive->enabled );
+    }
+
+    SECTION( "hostile monster offers fire only while holding a ranged weapon" ) {
+        here.i_clear( east );
+        monster *mon = g->place_critter_at( mtype_id( "mon_zombie" ), east );
+        REQUIRE( mon != nullptr );
+        REQUIRE( mon->attitude_to( you ) == Attitude::A_HOSTILE );
+        auto items = w::world_tile_action_catalog( east );
+        CHECK( action_of( items, "fire" ) == nullptr );
+
+        you.wield( item::spawn( "glock_19" ) );
+        REQUIRE( you.primary_weapon().is_gun() );
+        items = w::world_tile_action_catalog( east );
+        const w::tile_action_item *fire = action_of( items, "fire" );
+        REQUIRE( fire != nullptr );
+        CHECK( fire->label == "瞄准 / 射击" );
+        CHECK( fire->enabled );
+    }
+
+    SECTION( "two item stacks offer pickup all while one stack keeps the base catalog" ) {
+        here.i_clear( east );
+        here.add_item_or_charges( east, item::spawn( "bottle_plastic" ) );
+        CHECK( w::world_tile_action_catalog( east ).size() == 5 );
+        here.add_item_or_charges( east, item::spawn( "rock" ) );
+        const auto items = w::world_tile_action_catalog( east );
+        const w::tile_action_item *pick_all = action_of( items, "pickup_all" );
+        REQUIRE( pick_all != nullptr );
+        CHECK( pick_all->label == "全部拾取" );
+        CHECK( pick_all->enabled );
+    }
+}
+
+TEST_CASE( "ui2 world shell-only map clicks share the catalog menu and left default",
+           "[ui][ui2_world]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    const tripoint_bub_ms east = origin + tripoint_rel_ms::east();
+
+    world_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        w::draw();
+        ImGui::EndFrame();
+    };
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    w::set_open( false );
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( w::is_open() );
+
+    io.MousePos = ImVec2( 400.0f, 300.0f );
+    w::on_right_click( east );
+    frame();
+    frame();
+    REQUIRE( w::context_menu_open() );
+    const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+    REQUIRE( menu.valid );
+    CHECK( menu.open );
+    const std::vector<w::tile_action_item> expected = w::world_tile_action_catalog( east );
+    REQUIRE( menu.items.size() == expected.size() );
+    for( size_t i = 0; i < expected.size(); ++i ) {
+        CHECK( menu.items[i].kind == expected[i].kind );
+        CHECK( menu.items[i].label == expected[i].label );
+    }
+
+    CHECK( w::handle_key( SDLK_ESCAPE, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( w::context_menu_open() );
+
+    w::on_left_click( east );
+    w::request req;
+    REQUIRE( w::take_request( req ) );
+    CHECK( req.kind == w::action_kind::pickup );
+    CHECK( req.target == east );
+}
+
+TEST_CASE( "ui2 world F10 hide collapses popup and releases map right click",
+           "[ui][ui2_world][overlay_kb]" )
+{
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    const tripoint_bub_ms east = origin + tripoint_rel_ms::east();
+    const override_option keybar( "UI2_KEYBAR", "true" );
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    ui2::shell::open( ui2::shell::panel::world );
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE( w::is_open() );
+    runtime.render();
+    runtime.render();
+
+    w::on_right_click( east );
+    runtime.render();
+    runtime.render();
+    REQUIRE( w::context_menu_open() );
+    CHECK( w::context_menu_state_for_test().valid );
+
+    const SDL_Event f10_down = ui2_test::make_key_event(
+                                   runtime.window, SDL_EVENT_KEY_DOWN, SDLK_F10,
+                                   SDL_SCANCODE_F10 );
+    CHECK( cata_imgui::process_event( f10_down ) );
+    runtime.render();
+    const SDL_Event f10_up = ui2_test::make_key_event(
+                                 runtime.window, SDL_EVENT_KEY_UP, SDLK_F10,
+                                 SDL_SCANCODE_F10 );
+    cata_imgui::process_event( f10_up );
+    runtime.render();
+
+    CHECK_FALSE( cata_imgui::is_open() );
+    CHECK( w::is_open() );
+    CHECK_FALSE( w::context_menu_open() );
+    CHECK_FALSE( w::context_menu_state_for_test().valid );
+    CHECK_FALSE( cata_imgui::want_capture_mouse() );
+    CHECK( cata_imgui::world_mouse_allowed( {
+        .synthetic = false,
+        .overlay_open = cata_imgui::is_open(),
+        .overlay_owns_mouse = cata_imgui::want_capture_mouse(),
+    } ) );
+
+    const SDL_Event right_down = ui2_test::make_mouse_button(
+                                     runtime.window, true, 120.0f, 360.0f, SDL_BUTTON_RIGHT );
+    CHECK_FALSE( cata_imgui::process_event( right_down ) );
+    CHECK_FALSE( w::context_menu_open() );
 }
 
 #endif // TILES

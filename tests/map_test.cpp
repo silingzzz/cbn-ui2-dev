@@ -1767,6 +1767,45 @@ TEST_CASE("opened_curtain_closes_with_furniture_overlay", "[map][door][curtain][
     CHECK(here.furn(p) == furn_id("f_curtain"));
 }
 
+TEST_CASE("curtain_terrain_cycle_and_double_overlay_close_order", "[map][door][curtain][regression]") {
+    clear_all_state();
+    const auto cleanup = on_out_of_scope([] { clear_all_state(); });
+    map& here = get_map();
+    const tripoint_bub_ms p(60, 60, 0);
+
+    // Terrain cycle: t_curtains -> t_window_domestic -> t_window_open ->
+    // t_window_domestic -> t_curtains.
+    here.ter_set(p, ter_id("t_curtains"));
+    here.furn_set(p, f_null);
+    REQUIRE(here.open_door(&get_avatar(), p, true));
+    CHECK(here.ter(p) == ter_id("t_window_domestic"));
+    REQUIRE(here.open_door(&get_avatar(), p, true));
+    CHECK(here.ter(p) == ter_id("t_window_open"));
+    REQUIRE(here.close_door(p, true, false));
+    CHECK(here.ter(p) == ter_id("t_window_domestic"));
+    REQUIRE(here.close_door(p, true, false));
+    CHECK(here.ter(p) == ter_id("t_curtains"));
+
+    // Double overlay with f_curtain_open: open and close traverse the terrain
+    // layer first. The furniture curtain closes only after the terrain has no
+    // close link left, so asymmetrical furniture-first closing cannot swallow
+    // the terrain close step.
+    here.ter_set(p, ter_id("t_window_domestic"));
+    here.furn_set(p, furn_id("f_curtain_open"));
+    REQUIRE(here.open_door(&get_avatar(), p, true));
+    CHECK(here.ter(p) == ter_id("t_window_open"));
+    CHECK(here.furn(p) == furn_id("f_curtain_open"));
+    REQUIRE(here.close_door(p, true, false));
+    CHECK(here.ter(p) == ter_id("t_window_domestic"));
+    CHECK(here.furn(p) == furn_id("f_curtain_open"));
+    REQUIRE(here.close_door(p, true, false));
+    CHECK(here.ter(p) == ter_id("t_curtains"));
+    CHECK(here.furn(p) == furn_id("f_curtain_open"));
+    REQUIRE(here.close_door(p, true, false));
+    CHECK(here.ter(p) == ter_id("t_curtains"));
+    CHECK(here.furn(p) == furn_id("f_curtain"));
+}
+
 TEST_CASE("door_closes_with_ordinary_furniture_overlay", "[map][door][regression]") {
     clear_all_state();
     const auto cleanup = on_out_of_scope([] { clear_all_state(); });
