@@ -27,6 +27,7 @@ enum class panel {
     vehicle,
     character,
     pickup,
+    construction,
     activate,
 };
 
