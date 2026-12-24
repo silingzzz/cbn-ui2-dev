@@ -9,12 +9,14 @@
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_character.h"
+#include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
+#include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
 #include "catch/catch.hpp"
 #include "cata_utility.h"
@@ -23,13 +25,22 @@
 #include "gamemode.h"
 #include "input.h"
 #include "item.h"
+#include "item_stack.h"
+#include "locations.h"
 #include "mission.h"
 #include "options_helpers.h"
+#include "recipe.h"
+#include "recipe_dictionary.h"
 #include "state_helpers.h"
 #include "type_id.h"
 #include "ui2_runtime_fixture.h"
 
+#include <algorithm>
 #include <array>
+#include <climits>
+#include <cmath>
+#include <list>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -122,6 +133,8 @@ struct real_event_scope {
         ui2::character::reset_session();
         ui2::pickup_panel::reset_session();
         ui2::settings::reset_session();
+        ui2::craft::reset_session();
+        ui2::slash::reset_session();
         g_observed_buttons = {};
     }
 
@@ -140,6 +153,8 @@ struct real_event_scope {
         ui2::character::reset_session();
         ui2::pickup_panel::reset_session();
         ui2::settings::reset_session();
+        ui2::craft::reset_session();
+        ui2::slash::reset_session();
         if( cata_imgui::initialized() ) {
             ui2::shell::close_all();
         }
@@ -614,6 +629,301 @@ TEST_CASE( "ui2 settings overlay keeps native ImGui keyboard navigation",
     REQUIRE( make_key_press( runtime, SDLK_SPACE, SDL_SCANCODE_SPACE ) );
     runtime.render();
     CHECK_FALSE( ui2::settings::keybar_visible() );
+}
+
+namespace
+{
+
+void make_craft_panel_fixture()
+{
+    avatar &you = get_avatar();
+    you.setpos( tripoint_bub_ms( 60, 60, 0 ) );
+    you.wear_item( item::spawn( "backpack" ), false );
+    std::vector<detached_ptr<item>> tools;
+    tools.push_back( item::spawn( "rock" ) );
+    tools.push_back( item::spawn( "rock" ) );
+    tools.push_back( item::spawn( "2x4" ) );
+    tools.push_back( item::spawn( "thread", calendar::turn, 100 ) );
+    for( detached_ptr<item> &gear : tools ) {
+        you.i_add( std::move( gear ) );
+    }
+    const recipe &rec = recipe_id( "primitive_hammer" ).obj();
+    for( const std::pair<const skill_id, int> &skl : rec.required_skills ) {
+        you.set_skill_level( skl.first, skl.second );
+    }
+    you.set_skill_level( rec.skill_used,
+                         std::max( rec.difficulty, you.get_skill_level( rec.skill_used ) ) );
+    you.learn_recipe( &rec );
+}
+
+auto mouse_button_event( ui2_test::cata_imgui_runtime_fixture &runtime, bool down,
+                         float x, float y, Uint8 button ) -> SDL_Event
+{
+    return ui2_test::make_mouse_button( runtime.window, down, x, y, button );
+}
+
+/// Minimal item stack for the pickup panel: rows point into this stack, so it
+/// must outlive the panel session in the test.
+class ui2_test_pickup_stack: public item_stack
+{
+    public:
+        ui2_test_pickup_stack()
+            : item_stack( new location_vector<item>( new temp_item_location() ) ) {}
+        ~ui2_test_pickup_stack() override {
+            delete items;
+        }
+        auto insert_with_return( detached_ptr<item> &&newitem ) -> item_stack::iterator {
+            return items->insert( items->end(), std::move( newitem ) );
+        }
+        void insert( detached_ptr<item> &&newitem ) override {
+            insert_with_return( std::move( newitem ) );
+        }
+        auto remove( item * /*to_remove*/ ) -> detached_ptr<item> override {
+            return detached_ptr<item>();
+        }
+        auto erase( const_iterator it, detached_ptr<item> *out = nullptr ) -> iterator override {
+            return items->erase( it, out );
+        }
+        auto count_limit() const -> int override {
+            return INT_MAX;
+        }
+        auto max_volume() const -> units::volume override {
+            return units::from_milliliter(
+                       std::numeric_limits<units::volume::value_type>::max() );
+        }
+};
+
+auto pickup_one_row_each( const std::vector<item_stack::iterator> &iters )
+-> std::vector<std::list<item_stack::iterator>>
+{
+    std::vector<std::list<item_stack::iterator>> rows;
+    rows.reserve( iters.size() );
+    for( const item_stack::iterator &iter : iters ) {
+        rows.emplace_back( std::list<item_stack::iterator>{ iter } );
+    }
+    return rows;
+}
+
+auto pickup_all_rows( item_stack &stack ) -> std::vector<std::list<item_stack::iterator>>
+{
+    std::vector<item_stack::iterator> iters;
+    for( auto it = stack.begin(); it != stack.end(); ++it ) {
+        iters.push_back( it );
+    }
+    return pickup_one_row_each( iters );
+}
+
+/// Right-click at draw-space (x,y) through the real SDL event router and the
+/// real ImGui frame. Returns whether both press and release stayed in the UI.
+auto real_right_click( ui2_test::cata_imgui_runtime_fixture &runtime, float x, float y )
+-> bool
+{
+    const SDL_Event move = ui2_test::make_mouse_motion( runtime.window, x, y );
+    cata_imgui::process_event( move );
+    runtime.render();
+    const SDL_Event down = mouse_button_event( runtime, true, x, y, SDL_BUTTON_RIGHT );
+    const bool down_owned = cata_imgui::process_event( down );
+    runtime.render();
+    const SDL_Event up = mouse_button_event( runtime, false, x, y, SDL_BUTTON_RIGHT );
+    const bool up_owned = cata_imgui::process_event( up );
+    runtime.render();
+    runtime.render();
+    return down_owned && up_owned;
+}
+
+} // namespace
+
+TEST_CASE( "ui2 messages real Tab leaves a focused search box and reaches clear",
+           "[ui][ui2_messages][overlay_kb]" )
+{
+    real_event_scope scope;
+    ui2_test::cata_imgui_runtime_fixture runtime;
+    REQUIRE( runtime.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    msg::set_rows_for_test( message_rows() );
+    ui2::shell::open( ui2::shell::panel::messages );
+    REQUIRE( msg::is_open() );
+    runtime.render();
+    runtime.render();
+    REQUIRE( msg::focused_slot() == msg::focus_slot::list );
+
+    // Put the real ImGui search box into focus through Shift+Tab.
+    REQUIRE( make_key_press( runtime, SDLK_TAB, SDL_SCANCODE_TAB, SDL_KMOD_SHIFT ) );
+    runtime.render();
+    REQUIRE( msg::focused_slot() == msg::focus_slot::search );
+    REQUIRE( ImGui::GetIO().WantTextInput );
+
+    // Tab must leave the InputText immediately for the next slot (list), not
+    // stay trapped in the search box.
+    REQUIRE( make_key_press( runtime, SDLK_TAB, SDL_SCANCODE_TAB ) );
+    runtime.render();
+    CHECK( msg::focused_slot() == msg::focus_slot::list );
+    CHECK_FALSE( ImGui::GetIO().WantTextInput );
+    CHECK( msg::keybar_shown_text().find( "↑ 上移" ) != std::string::npos );
+
+    // The forward cycle continues through legacy to the clear button.
+    REQUIRE( make_key_press( runtime, SDLK_TAB, SDL_SCANCODE_TAB ) );
+    CHECK( msg::focused_slot() == msg::focus_slot::legacy );
+    REQUIRE( make_key_press( runtime, SDLK_TAB, SDL_SCANCODE_TAB ) );
+    runtime.render();
+    CHECK( msg::focused_slot() == msg::focus_slot::clear );
+    CHECK( msg::keybar_shown_text().find( "Enter / Space 激活" ) != std::string::npos );
+
+    // Wrap back to search with Tab, then Shift+Tab returns to clear.
+    REQUIRE( make_key_press( runtime, SDLK_TAB, SDL_SCANCODE_TAB ) );
+    runtime.render();
+    REQUIRE( msg::focused_slot() == msg::focus_slot::search );
+    REQUIRE( make_key_press( runtime, SDLK_TAB, SDL_SCANCODE_TAB, SDL_KMOD_SHIFT ) );
+    runtime.render();
+    CHECK( msg::focused_slot() == msg::focus_slot::clear );
+    CHECK_FALSE( ImGui::GetIO().WantTextInput );
+}
+
+TEST_CASE( "ui2 craft real right click selects row and opens menu without leaking",
+           "[ui][craft][overlay_kb]" )
+{
+    real_event_scope scope;
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    make_craft_panel_fixture();
+    ui2::shell::open( ui2::shell::panel::craft );
+    REQUIRE( ui2::craft::is_open() );
+    runtime.render();
+    runtime.render();
+    runtime.render();
+    REQUIRE( ui2::craft::visible_row_count() > 1 );
+    const std::vector<ui2::craft::craft_row_rect> row_rects =
+        ui2::craft::row_rects_for_test();
+    REQUIRE( row_rects.size() > 1 );
+    const ui2::craft::craft_row_rect target = row_rects[1];
+    const float x = ( target.rect.x0 + target.rect.x1 ) * 0.5f;
+    const float y = ( target.rect.y0 + target.rect.y1 ) * 0.5f;
+    const SDL_Event move = ui2_test::make_mouse_motion( runtime.window, x, y );
+    cata_imgui::process_event( move );
+    runtime.render();
+    // Even before the click, the world-side gate must see the pointer over a
+    // live UI window so a leaked SEC_SELECT could not run a world action.
+    CHECK( cata_imgui::want_capture_mouse() );
+    CHECK_FALSE( cata_imgui::world_mouse_allowed( {
+        .synthetic = false,
+        .overlay_open = cata_imgui::is_open(),
+        .overlay_owns_mouse = cata_imgui::want_capture_mouse(),
+    } ) );
+    const SDL_Event down = mouse_button_event( runtime, true, x, y, SDL_BUTTON_RIGHT );
+    const bool down_owned = cata_imgui::process_event( down );
+    runtime.render();
+    const SDL_Event up = mouse_button_event( runtime, false, x, y, SDL_BUTTON_RIGHT );
+    const bool up_owned = cata_imgui::process_event( up );
+    runtime.render();
+    runtime.render();
+    INFO( "x=" << x << " y=" << y );
+    CHECK( down_owned );
+    CHECK( up_owned );
+    CHECK( ui2::craft::context_menu_open() );
+    CHECK( ui2::craft::selected_row() == target.display_row );
+}
+
+TEST_CASE( "ui2 row-menu panels own right clicks instead of leaking to the world",
+           "[ui][overlay_kb]" )
+{
+    SECTION( "gear" ) {
+        real_event_scope scope;
+        ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+        REQUIRE( runtime.valid() );
+        clear_all_state();
+        avatar &you = get_avatar();
+        you.wear_item( item::spawn( "backpack" ), false );
+        you.i_add( item::spawn( "rag" ) );
+        you.i_add( item::spawn( "jeans" ) );
+        ui2::shell::open( ui2::shell::panel::gear );
+        REQUIRE( ui2::gear::is_open() );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+        const std::vector<ui2::gear::gear_row_rect> &rects = ui2::gear::row_rects_for_test();
+        REQUIRE_FALSE( rects.empty() );
+        const ui2::gear::gear_row_rect target = rects.back();
+        const float x = ( target.rect.x0 + target.rect.x1 ) * 0.5f;
+        const float y = ( target.rect.y0 + target.rect.y1 ) * 0.5f;
+        CHECK( real_right_click( runtime, x, y ) );
+        CHECK( ui2::gear::selected_index() == target.row_index );
+        CHECK( ui2::gear::context_menu_open() );
+        CHECK( ui2::gear::context_menu_state_for_test().open );
+    }
+
+    SECTION( "pickup" ) {
+        real_event_scope scope;
+        ui2_test_pickup_stack stack;
+        stack.insert_with_return( item::spawn( "jeans" ) );
+        stack.insert_with_return( item::spawn( "longshirt" ) );
+        ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+        REQUIRE( runtime.valid() );
+        REQUIRE( ui2::pickup_panel::open( {
+            .rows = pickup_all_rows( stack ),
+            .rows_per_page = 10,
+        } ) );
+        REQUIRE( ui2::pickup_panel::is_open() );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+        const std::vector<ui2::pickup_panel::pickup_row_rect> &rects =
+            ui2::pickup_panel::row_rects_for_test();
+        const auto target = std::ranges::find_if( rects, []( const auto &r ) {
+            return r.display_row == 1;
+        } );
+        REQUIRE( target != rects.end() );
+        const float x = ( target->rect.x0 + target->rect.x1 ) * 0.5f;
+        const float y = ( target->rect.y0 + target->rect.y1 ) * 0.5f;
+        CHECK( real_right_click( runtime, x, y ) );
+        const ui2::pickup_panel::panel_state *state = ui2::pickup_panel::active_state();
+        REQUIRE( state != nullptr );
+        CHECK( ui2::pickup_panel::selected_true_index( *state ) == target->true_row );
+        CHECK( ui2::pickup_panel::context_menu_open() );
+        CHECK( ui2::pickup_panel::context_menu_state_for_test().open );
+    }
+
+    SECTION( "slash" ) {
+        real_event_scope scope;
+        ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+        REQUIRE( runtime.valid() );
+        clear_all_state();
+        avatar &you = get_avatar();
+        you.i_add( item::spawn( "bandages" ) );
+        you.i_add( item::spawn( "hammer" ) );
+        you.i_add( item::spawn( "rock" ) );
+        ui2::shell::open( ui2::shell::panel::slash );
+        REQUIRE( ui2::slash::is_open() );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+        const std::vector<ui2::slash::slash_row_rect> &rects = ui2::slash::row_rects_for_test();
+        const auto target = std::ranges::find_if( rects, []( const auto &r ) {
+            return r.pane == 0 && r.display_row > 0;
+        } );
+        REQUIRE( target != rects.end() );
+        const float x = ( target->rect.x0 + target->rect.x1 ) * 0.5f;
+        const float y = ( target->rect.y0 + target->rect.y1 ) * 0.5f;
+        CHECK( real_right_click( runtime, x, y ) );
+        CHECK( ui2::slash::context_menu_open() );
+        CHECK( ui2::slash::context_menu_state_for_test().open );
+    }
+
+    SECTION( "trade" ) {
+        real_event_scope scope;
+        ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+        REQUIRE( runtime.valid() );
+        ui2::shell::open( ui2::shell::panel::trade );
+        REQUIRE( ui2::trade::is_open() );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+        ImGuiWindow *panel = find_window_named( "交易" );
+        REQUIRE( panel != nullptr );
+        const float x = panel->Pos.x + 24.0f;
+        const float y = panel->Pos.y + 12.0f;
+        CHECK( real_right_click( runtime, x, y ) );
+    }
 }
 
 #endif // TILES
