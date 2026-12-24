@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -2377,23 +2378,9 @@ TEST_CASE( "slash layout fits 1366x768 and 1920x1080 without clipping or row tex
     }
 }
 
-TEST_CASE( "ui2 shell panels at 1366x768 start below the top bar and overlap no top-bar control",
+TEST_CASE( "ui2 shell panels and subwindows stay inside the workspace at 1366x768 and 1024x600",
            "[ui][ui2_shell][overlay_kb]" )
 {
-    slash_ux_scope scope;
-    prepare_world();
-    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
-    REQUIRE( runtime.valid() );
-    ui2::shell::set_shell_bar_visible( true );
-    runtime.render();
-    runtime.render();
-
-    const ui2::shell::topbar_layout_state &bar = ui2::shell::topbar_layout_for_test();
-    REQUIRE( bar.valid );
-    const float topbar_bottom = ui2::shell::topbar_bottom();
-    REQUIRE( topbar_bottom >= bar.window_y + bar.window_height - 0.5f );
-    CHECK( ui2::shell::workspace_top() >= topbar_bottom + 4.0f - 0.5f );
-
     struct panel_case {
         ui2::shell::panel panel = ui2::shell::panel::none;
         const char *window_needle = "";
@@ -2413,62 +2400,113 @@ TEST_CASE( "ui2 shell panels at 1366x768 start below the top bar and overlap no 
         { ui2::shell::panel::vehicle, "载具总览" },
         { ui2::shell::panel::character, "人物总览" },
     } };
-
-    const auto check_panel_window = [&]( const char *needle ) {
-        ImGuiWindow *panel = find_slash_active_window( needle );
-        INFO( "panel window " << needle );
-        REQUIRE( panel != nullptr );
-        const ui2::shell::panel_button_rect panel_rect{
-            .x = panel->Pos.x,
-            .y = panel->Pos.y,
-            .width = panel->Size.x,
-            .height = panel->Size.y,
-        };
-        CHECK( panel->Pos.x >= 0.0f );
-        CHECK( panel->Pos.y >= topbar_bottom + 4.0f - 0.5f );
-        CHECK( panel->Pos.x + panel->Size.x <= 1366.5f );
-        CHECK( panel->Pos.y + panel->Size.y <= 768.5f );
-        std::vector<ui2::shell::panel_button_rect> controls = bar.tab_buttons;
-        controls.push_back( bar.status_rect );
-        controls.insert( controls.end(), bar.action_buttons.begin(), bar.action_buttons.end() );
-        for( const ui2::shell::panel_button_rect &ctrl : controls ) {
-            CHECK_FALSE( button_rects_overlap( panel_rect, ctrl ) );
-        }
+    struct display_case {
+        int width = 0;
+        int height = 0;
     };
+    for( const display_case display : { display_case{ 1366, 768 }, display_case{ 1024, 600 } } ) {
+        INFO( "display " << display.width << "x" << display.height );
+        slash_ux_scope scope;
+        prepare_world();
+        ui2_test::cata_imgui_runtime_fixture runtime( display.width, display.height );
+        REQUIRE( runtime.valid() );
+        ui2::shell::set_shell_bar_visible( true );
+        runtime.render();
+        runtime.render();
 
-    for( const panel_case &entry : cases ) {
-        ui2::shell::open( entry.panel );
+        const ui2::shell::topbar_layout_state &bar = ui2::shell::topbar_layout_for_test();
+        REQUIRE( bar.valid );
+        const float topbar_bottom = ui2::shell::topbar_bottom();
+        const float workspace_top = ui2::shell::workspace_top();
+        REQUIRE( topbar_bottom >= bar.window_y + bar.window_height - 0.5f );
+        CHECK( workspace_top >= topbar_bottom + 4.0f - 0.5f );
+
+        const auto check_all_ui_windows = [&]( const char *label ) {
+            ImGuiContext *context = ImGui::GetCurrentContext();
+            REQUIRE( context != nullptr );
+            int checked = 0;
+            for( ImGuiWindow *window : context->Windows ) {
+                if( window == nullptr || !window->Active || !window->WasActive ||
+                    window->Hidden ) {
+                    continue;
+                }
+                const std::string name( window->Name );
+                if( name.find( "##ui2_shell" ) != std::string::npos ) {
+                    continue;
+                }
+                INFO( "display " << display.width << "x" << display.height
+                      << " label=" << label << " window=" << name );
+                CHECK( window->Pos.x >= -0.5f );
+                CHECK( window->Pos.y >= workspace_top - 0.5f );
+                CHECK( window->Pos.y >= topbar_bottom - 0.5f );
+                CHECK( window->Pos.x + window->Size.x <= display.width + 0.5f );
+                CHECK( window->Pos.y + window->Size.y <= display.height + 0.5f );
+                ++checked;
+            }
+            CHECK( checked >= 1 );
+        };
+
+        const auto check_panel_window = [&]( const char *needle, const char *label ) {
+            ImGuiWindow *panel = find_slash_active_window( needle );
+            INFO( "display " << display.width << "x" << display.height
+                  << " panel window " << needle );
+            REQUIRE( panel != nullptr );
+            const ui2::shell::panel_button_rect panel_rect{
+                .x = panel->Pos.x,
+                .y = panel->Pos.y,
+                .width = panel->Size.x,
+                .height = panel->Size.y,
+            };
+            CHECK( panel->Pos.x >= 0.0f );
+            CHECK( panel->Pos.y >= workspace_top - 0.5f );
+            CHECK( panel->Pos.y >= topbar_bottom + 4.0f - 0.5f );
+            CHECK( panel->Pos.x + panel->Size.x <= display.width + 0.5f );
+            CHECK( panel->Pos.y + panel->Size.y <= display.height + 0.5f );
+            std::vector<ui2::shell::panel_button_rect> controls = bar.tab_buttons;
+            controls.push_back( bar.status_rect );
+            controls.insert( controls.end(), bar.action_buttons.begin(), bar.action_buttons.end() );
+            for( const ui2::shell::panel_button_rect &ctrl : controls ) {
+                CHECK_FALSE( button_rects_overlap( panel_rect, ctrl ) );
+            }
+            check_all_ui_windows( label );
+        };
+
+        for( const panel_case &entry : cases ) {
+            ui2::shell::open( entry.panel );
+            runtime.render();
+            runtime.render();
+            runtime.render();
+            check_panel_window( entry.window_needle, entry.window_needle );
+
+            // F1 opens the panel's own key-table subwindow through the real
+            // event router; it must stay below the top bar and on screen too.
+            REQUIRE( send_runtime_key( runtime, SDLK_F1, SDL_SCANCODE_F1 ) );
+            runtime.render();
+            runtime.render();
+            ImGuiWindow *table = find_slash_active_window( "键位表" );
+            INFO( "display " << display.width << "x" << display.height
+                  << " key table for " << entry.window_needle );
+            REQUIRE( table != nullptr );
+            check_all_ui_windows( "key_table" );
+            REQUIRE( send_runtime_key( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+            runtime.render();
+            runtime.render();
+            CHECK( find_slash_active_window( "键位表" ) == nullptr );
+        }
+
+        ui2::shell::close_all();
+        ui2::settings::set_open( true );
         runtime.render();
         runtime.render();
         runtime.render();
-        check_panel_window( entry.window_needle );
+        check_panel_window( "##ui2_settings", "settings" );
+        ui2::settings::close();
     }
-
-    ui2::shell::close_all();
-    ui2::settings::set_open( true );
-    runtime.render();
-    runtime.render();
-    runtime.render();
-    check_panel_window( "##ui2_settings" );
-    ui2::settings::close();
 }
 
-TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x1080",
+TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x1080 and 1366x768",
            "[ui][ui2_shell][overlay_kb]" )
 {
-    slash_ux_scope scope;
-    prepare_world( true );
-    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
-    REQUIRE( runtime.valid() );
-    ui2::shell::set_shell_bar_visible( true );
-    runtime.render();
-    runtime.render();
-
-    const ui2::shell::topbar_layout_state &initial = ui2::shell::topbar_layout_for_test();
-    REQUIRE( initial.valid );
-    REQUIRE( initial.tab_buttons.size() == 13 );
-    const std::vector<ui2::shell::panel_button_rect> reference = initial.tab_buttons;
-
     const std::array<ui2::shell::panel, 13> panels = {
         ui2::shell::panel::aim,
         ui2::shell::panel::gear,
@@ -2484,20 +2522,56 @@ TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x108
         ui2::shell::panel::vehicle,
         ui2::shell::panel::character,
     };
-    for( const ui2::shell::panel active_panel : panels ) {
-        ui2::shell::open( active_panel );
+    struct display_case {
+        int width = 0;
+        int height = 0;
+    };
+    for( const display_case display : { display_case{ 1920, 1080 }, display_case{ 1366, 768 } } ) {
+        INFO( "display " << display.width << "x" << display.height );
+        slash_ux_scope scope;
+        prepare_world( true );
+        ui2_test::cata_imgui_runtime_fixture runtime( display.width, display.height );
+        REQUIRE( runtime.valid() );
+        ui2::shell::set_shell_bar_visible( true );
         runtime.render();
         runtime.render();
-        const ui2::shell::topbar_layout_state &layout = ui2::shell::topbar_layout_for_test();
-        REQUIRE( layout.valid );
-        REQUIRE( layout.tab_buttons.size() == reference.size() );
-        for( std::size_t i = 0; i < reference.size(); ++i ) {
-            INFO( "tab " << i << " active panel " << static_cast<int>( active_panel ) );
-            CHECK( std::abs( layout.tab_buttons[i].x - reference[i].x ) < 0.5f );
-            CHECK( std::abs( layout.tab_buttons[i].y - reference[i].y ) < 0.5f );
-            CHECK( std::abs( layout.tab_buttons[i].width - reference[i].width ) < 0.5f );
-            CHECK( std::abs( layout.tab_buttons[i].height - reference[i].height ) < 0.5f );
+
+        const ui2::shell::topbar_layout_state &initial = ui2::shell::topbar_layout_for_test();
+        REQUIRE( initial.valid );
+        REQUIRE( initial.tab_buttons.size() == 13 );
+        const std::vector<ui2::shell::panel_button_rect> reference = initial.tab_buttons;
+        std::vector<float> status_widths;
+        status_widths.push_back( initial.status_rect.width );
+
+        for( const ui2::shell::panel active_panel : panels ) {
+            ui2::shell::open( active_panel );
+            runtime.render();
+            runtime.render();
+            const ui2::shell::topbar_layout_state &layout =
+                ui2::shell::topbar_layout_for_test();
+            REQUIRE( layout.valid );
+            REQUIRE( layout.tab_buttons.size() == reference.size() );
+            status_widths.push_back( layout.status_rect.width );
+            for( std::size_t i = 0; i < reference.size(); ++i ) {
+                INFO( "display " << display.width << "x" << display.height
+                      << " tab " << i << " active panel "
+                      << static_cast<int>( active_panel ) );
+                CHECK( std::abs( layout.tab_buttons[i].x - reference[i].x ) < 0.5f );
+                CHECK( std::abs( layout.tab_buttons[i].y - reference[i].y ) < 0.5f );
+                CHECK( std::abs( layout.tab_buttons[i].width - reference[i].width ) < 0.5f );
+                CHECK( std::abs( layout.tab_buttons[i].height - reference[i].height ) < 0.5f );
+            }
         }
+        const auto [min_status, max_status] =
+            std::ranges::minmax_element( status_widths );
+        CHECK( *max_status - *min_status > 1.0f );
+        std::printf( "ui2 shell tab geometry %dx%d: tab0.x=%.2f tab0.right=%.2f "
+                     "tab12.x=%.2f tab12.right=%.2f status_w=[%.2f,%.2f] "
+                     "panels=%zu\n",
+                     display.width, display.height,
+                     reference.front().x, reference.front().x + reference.front().width,
+                     reference.back().x, reference.back().x + reference.back().width,
+                     *min_status, *max_status, panels.size() );
     }
 }
 #endif

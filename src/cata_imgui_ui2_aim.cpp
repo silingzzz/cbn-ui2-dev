@@ -4633,6 +4633,16 @@ void draw()
         ImGui::OpenPopup( "确认丢弃##aim" );
         g_open_drop_confirm = false;
     }
+    {
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float top = ui2::shell::workspace_top();
+        ImGui::SetNextWindowPos( layout::workspace_center( display, top ),
+                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+        ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ),
+                                             layout::fit_panel_below( {
+            .display = display, .requested = display, .top = top,
+        } ) );
+    }
     if( ImGui::BeginPopupModal( "确认丢弃##aim", nullptr, ImGuiWindowFlags_AlwaysAutoResize ) ) {
         const int idx = g_drop_confirm_key.empty() ? -1 :
                         find_row_index( snap, g_drop_confirm_key );
@@ -4842,11 +4852,13 @@ void draw()
     // every frame: the request grows with the font (125% stays readable) and the
     // display clamps it, so the table never extends past the screen.
     const ImVec2 help_display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize(
-        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
-        ImGuiCond_Always );
+    const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+        .display = help_display,
+        .size = ui2::layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        .top = ui2::shell::workspace_top(),
+    } );
+    ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
     if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                 ImGuiWindowFlags_NoSavedSettings ) ) {
         const ImVec2 table_pos = ImGui::GetWindowPos();
@@ -4998,13 +5010,14 @@ void draw()
         g_notice_history_requested = false;
         history_opened_now = true;
     }
-    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize(
-        layout::fit_panel( help_display,
-                           ImVec2( 640.0f * std::max( 1.0f, ImGui::GetStyle().FontScaleMain ),
-                                   520.0f * std::max( 1.0f, ImGui::GetStyle().FontScaleMain ) ) ),
-        ImGuiCond_Always );
+    const layout::panel_placement history_placement = layout::centered_panel_placement( {
+        .display = help_display,
+        .size = ImVec2( 640.0f * std::max( 1.0f, ImGui::GetStyle().FontScaleMain ),
+                        520.0f * std::max( 1.0f, ImGui::GetStyle().FontScaleMain ) ),
+        .top = ui2::shell::workspace_top(),
+    } );
+    ImGui::SetNextWindowPos( history_placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( history_placement.size, ImGuiCond_Always );
     if( ImGui::BeginPopupModal( history_title.c_str(), nullptr,
                                 ImGuiWindowFlags_NoSavedSettings ) ) {
         const ImVec2 history_pos = ImGui::GetWindowPos();

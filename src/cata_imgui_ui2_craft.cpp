@@ -2084,9 +2084,14 @@ void draw()
         g_confirm_open_requested = false;
     }
     if( confirm_layer_open() ) {
-        ImGui::SetNextWindowPos( ImVec2( ImGui::GetIO().DisplaySize.x * 0.5f,
-                                         ImGui::GetIO().DisplaySize.y * 0.5f ),
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float top = ui2::shell::workspace_top();
+        ImGui::SetNextWindowPos( layout::workspace_center( display, top ),
                                  ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+        ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ),
+                                             layout::fit_panel_below( {
+            .display = display, .requested = display, .top = top,
+        } ) );
         if( ImGui::BeginPopupModal( confirm_popup_title.c_str(), nullptr,
                                     ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_AlwaysAutoResize ) ) {
@@ -2136,11 +2141,13 @@ void draw()
     }
     const ImVec2 help_display = ImGui::GetIO().DisplaySize;
     if( help_layer_open() ) {
-        ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-        ImGui::SetNextWindowSize(
-            layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
-            ImGuiCond_Always );
+        const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+            .display = help_display,
+            .size = ui2::layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+            .top = ui2::shell::workspace_top(),
+        } );
+        ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+        ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
         if( ImGui::BeginPopupModal( help_popup_title.c_str(), nullptr,
                                     ImGuiWindowFlags_NoSavedSettings ) ) {
             ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开制作面板" ) );

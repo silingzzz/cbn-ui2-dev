@@ -830,17 +830,13 @@ void draw()
     const panel_size size = preferred_panel_size( display.x, display.y,
                             ImGui::GetStyle().FontScaleMain );
     const float workspace_top = ui2::shell::workspace_top();
-    const ImVec2 fitted = ui2::layout::fit_panel_below( {
+    const ui2::layout::panel_placement placement = ui2::layout::centered_panel_placement( {
         .display = display,
-        .requested = ImVec2( size.width, size.height ),
+        .size = ImVec2( size.width, size.height ),
         .top = workspace_top,
     } );
-    ImGui::SetNextWindowPos( ui2::layout::centered_panel_pos( {
-        .display = display,
-        .size = fitted,
-        .top = workspace_top,
-    } ), ImGuiCond_Always );
-    ImGui::SetNextWindowSize( fitted, ImGuiCond_Always );
+    ImGui::SetNextWindowPos( placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( placement.size, ImGuiCond_Always );
     if( !ImGui::Begin( "消息记录", &g_open, ImGuiWindowFlags_NoNavInputs ) ) {
         if( confirm_layer_open() ) {
             g_confirm_close_requested = true;
@@ -987,8 +983,13 @@ void draw()
         g_confirm_open_requested = false;
     }
     if( confirm_layer_open() ) {
-        ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
+        const float top = ui2::shell::workspace_top();
+        ImGui::SetNextWindowPos( ui2::layout::workspace_center( display, top ),
                                  ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+        ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ),
+                                             ui2::layout::fit_panel_below( {
+            .display = display, .requested = display, .top = top,
+        } ) );
         if( ImGui::BeginPopupModal( confirm_title.c_str(), nullptr,
                                     ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_AlwaysAutoResize ) ) {
@@ -1026,11 +1027,13 @@ void draw()
         g_help_open_requested = false;
     }
     if( help_layer_open() ) {
-        ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
-                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-        ImGui::SetNextWindowSize(
-            ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
-            ImGuiCond_Always );
+        const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+            .display = display,
+            .size = ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
+            .top = ui2::shell::workspace_top(),
+        } );
+        ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+        ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
         if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                     ImGuiWindowFlags_NoSavedSettings ) ) {
             ImGui::TextDisabled( "%s", "键位表 · Esc 关闭，不离开消息面板" );

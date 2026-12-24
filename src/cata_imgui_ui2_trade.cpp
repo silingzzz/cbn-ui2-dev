@@ -1771,11 +1771,13 @@ void draw()
     // Sized and centred from the live draw space every frame, like the gear and
     // pickup tables, so a resize cannot leave it pinned off-screen.
     const ImVec2 help_display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize(
-        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
-        ImGuiCond_Always );
+    const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+        .display = help_display,
+        .size = ui2::layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        .top = ui2::shell::workspace_top(),
+    } );
+    ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
     if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                 ImGuiWindowFlags_NoSavedSettings ) ) {
         ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开交易面板" ) );

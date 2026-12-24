@@ -93,12 +93,44 @@ struct centered_panel_options {
     float margin = panel_margin;
 };
 
-inline auto centered_panel_pos( const centered_panel_options &opts ) -> ImVec2
+/// Center a fixed or preferred-size panel inside the workspace below `top`,
+/// clamping both its size and its position. Callers that pass a requested size
+/// get the fitted size back in the same result, so a low display can never put
+/// the panel above the top bar or push its bottom rows past the screen edge.
+inline auto centered_panel_placement( const centered_panel_options &opts ) -> panel_placement
 {
     const float min_top = std::max( opts.top, opts.margin );
-    const float avail_h = std::max( 0.0f, opts.display.y - min_top - opts.margin );
-    return ImVec2( std::max( opts.margin, ( opts.display.x - opts.size.x ) * 0.5f ),
-                   min_top + std::max( 0.0f, ( avail_h - opts.size.y ) * 0.5f ) );
+    const float max_w = std::max( 1.0f, opts.display.x - opts.margin * 2.0f );
+    const float avail_h = std::max( 1.0f, opts.display.y - min_top - opts.margin );
+    const ImVec2 size( std::clamp( opts.size.x, 1.0f, max_w ),
+                       std::clamp( opts.size.y, 1.0f, avail_h ) );
+    const float max_x = std::max( opts.margin, opts.display.x - size.x - opts.margin );
+    const float max_y = std::max( min_top, opts.display.y - size.y - opts.margin );
+    return {
+        .pos = ImVec2( std::clamp( ( opts.display.x - size.x ) * 0.5f, opts.margin, max_x ),
+                       std::clamp( min_top + ( avail_h - size.y ) * 0.5f, min_top, max_y ) ),
+        .size = size,
+    };
+}
+
+/// Position-only variant kept for callers that already clamped their size with
+/// fit_panel_below() and only need the centred origin. New code should use
+/// centered_panel_placement() so size and position stay in one clamp.
+inline auto centered_panel_pos( const centered_panel_options &opts ) -> ImVec2
+{
+    const panel_placement placement = centered_panel_placement( opts );
+    return placement.pos;
+}
+
+/// Centre point of the workspace below `top`, for always-auto-resize modals
+/// that are small enough to fit once their size is constrained by
+/// fit_panel_below().
+inline auto workspace_center( ImVec2 display, float top = panel_margin,
+                              float margin = panel_margin ) -> ImVec2
+{
+    const float min_top = std::max( top, margin );
+    const float avail_h = std::max( 0.0f, display.y - min_top - margin );
+    return ImVec2( std::max( margin, display.x * 0.5f ), min_top + avail_h * 0.5f );
 }
 
 /// Settings overlay size. The design size 520x340 is a preference only: the
