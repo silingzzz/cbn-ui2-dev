@@ -359,6 +359,8 @@ TEST_CASE( "ui2 missions key catalog is the single source for bar and F1 table",
         m::key_id::page_next,
         m::key_id::first_row,
         m::key_id::last_row,
+        m::key_id::tab_prev,
+        m::key_id::tab_next,
         m::key_id::focus_next,
         m::key_id::activate_focus,
         m::key_id::help_keys,
@@ -376,7 +378,7 @@ TEST_CASE( "ui2 missions key catalog is the single source for bar and F1 table",
     CHECK( footer.label.empty() );
     CHECK( m::key_table_all_bindings() == footer );
     CHECK( std::ranges::count( catalog, m::key_id::all_bindings, &m::key_entry::id ) == 1 );
-    CHECK( catalog.size() == 12 );
+    CHECK( catalog.size() == 14 );
 
     const std::vector<std::pair<std::string, m::key_entry>> expected_labels = {
         { "↑", catalog[0] },
@@ -385,11 +387,13 @@ TEST_CASE( "ui2 missions key catalog is the single source for bar and F1 table",
         { "PgDn", catalog[3] },
         { "Home", catalog[4] },
         { "End", catalog[5] },
-        { "Tab / Shift+Tab", catalog[6] },
-        { "Enter / Space", catalog[7] },
-        { "F1", catalog[8] },
-        { "Esc", catalog[9] },
-        { "F10", catalog[10] },
+        { "←", catalog[6] },
+        { "→", catalog[7] },
+        { "Tab / Shift+Tab", catalog[8] },
+        { "Enter / Space", catalog[9] },
+        { "F1", catalog[10] },
+        { "Esc", catalog[11] },
+        { "F10", catalog[12] },
     };
     for( const auto &[label, entry] : expected_labels ) {
         CHECK( entry.label == label );

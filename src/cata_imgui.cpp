@@ -727,7 +727,13 @@ void init( SDL_Window *window, SDL_Renderer *renderer )
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // UI2 panels implement their own focus ring, Tab/Shift+Tab cycle and
+    // Enter/Space activation in process_event()/handle_key(). ImGui's built-in
+    // keyboard navigation fights that model: Tab moves ImGui's own nav focus
+    // onto the first InputText (re-activating it behind the panel's back), so
+    // the panel's focus ring advances but Space edits the text field instead of
+    // activating the focused button, and Escape only clears ImGui's focus.
+    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
     // The project palette must win over the framework default, so apply it last.
     ImGui::StyleColorsDark();
     ::ui2::style::apply();

@@ -55,6 +55,8 @@ enum class key_id : std::uint8_t {
     page_next,
     first_row,
     last_row,
+    tab_prev,
+    tab_next,
     focus_next,
     activate_focus,
     help_keys,

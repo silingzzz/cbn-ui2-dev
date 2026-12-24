@@ -34,6 +34,7 @@ namespace
 {
 
 bool g_shell_bar_visible = true;
+panel_button_observer g_panel_button_observer = nullptr;
 
 auto panel_name( panel p ) -> const char *
 {
@@ -148,7 +149,19 @@ void draw_panel_button( const char *label, panel target )
         ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.18f, 0.38f, 0.58f, 1.0f ) );
         ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.22f, 0.46f, 0.68f, 1.0f ) );
     }
-    if( ImGui::Button( label, ImVec2( 64.0f, 28.0f ) ) ) {
+    const auto pressed = ImGui::Button( label, ImVec2( 64.0f, 28.0f ) );
+    if( g_panel_button_observer != nullptr ) {
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        g_panel_button_observer( {
+            .target = target,
+            .x = min.x,
+            .y = min.y,
+            .width = max.x - min.x,
+            .height = max.y - min.y,
+        } );
+    }
+    if( pressed ) {
         if( on ) {
             close_all();
         } else {
@@ -353,9 +366,15 @@ void set_shell_bar_visible( bool visible )
     g_shell_bar_visible = visible;
 }
 
+void set_panel_button_observer_for_test( panel_button_observer observer )
+{
+    g_panel_button_observer = observer;
+}
+
 void reset_session()
 {
     g_shell_bar_visible = true;
+    g_panel_button_observer = nullptr;
 }
 
 void return_to_game()
