@@ -44,6 +44,10 @@
 #include <SDL3/SDL.h>
 #endif
 
+#if defined(TILES)
+#include "cata_imgui_ui2_prompt.h"
+#endif
+
 // Display data
 int TERMX;
 int TERMY;
@@ -723,6 +727,15 @@ int border_helper::border_connection::as_curses_line() const
 
 bool query_yn( const std::string &text, bool default_yes )
 {
+#if defined(TILES)
+    if( ui2::prompt::should_use_ui2_confirm() ) {
+        return ui2::prompt::confirm_yn( {
+            .title = _( "确认" ),
+            .message = text,
+            .default_yes = default_yes,
+        } );
+    }
+#endif
     // TODO: Queries are often opened in test_mode, shouldn't it be an error?
     const bool force_uc = get_option<bool>( "FORCE_CAPITAL_YN" );
     const auto &allow_key = force_uc ? input_context::disallow_lower_case

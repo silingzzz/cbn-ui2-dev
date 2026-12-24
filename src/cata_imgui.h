@@ -190,6 +190,22 @@ void forget_key_ownership();
 /// (Esc / Enter-commit semantics for forms).
 void clear_widget_focus();
 
+/// True when called from inside an ImGui frame (for example a panel's draw
+/// callback), where a blocking modal loop must not nest another frame.
+auto in_frame() -> bool;
+
+/// True while legacy_popup_scope has yielded the overlay to an ncurses popup.
+auto legacy_popup_active() -> bool;
+
+/// Temporarily show the overlay for a blocking UI 2.0 modal (confirm/menu) and
+/// restore the previous overlay/focus state when the modal closes.
+void begin_modal_overlay();
+void end_modal_overlay();
+
+/// Pump one real frame for an active blocking modal. Production repaints through
+/// the game display path; tests without the sdltiles display render directly.
+void pump_modal_frame();
+
 /// Temporarily yield the mouse/keyboard to a legacy ncurses popup.
 /// The overlay is hidden while the popup is active and restored afterwards.
 void begin_legacy_popup();

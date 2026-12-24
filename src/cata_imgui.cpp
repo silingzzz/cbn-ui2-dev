@@ -26,6 +26,7 @@
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_pickup.h"
+#include "cata_imgui_ui2_prompt.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
@@ -43,6 +44,7 @@
 #include "options.h"
 #include "output.h"
 #include "path_info.h"
+#include "sdltiles.h"
 #include "translations.h"
 
 namespace
@@ -108,6 +110,10 @@ static void sync_text_input( bool want_text )
 // are running. The overlay yields for their lifetime and is restored after.
 int g_legacy_popup_depth = 0;
 bool g_legacy_restore_overlay = false;
+// Blocking UI 2.0 modals (confirm/menu) own input and drawing at the event
+// layer. The overlay is forced visible for their lifetime and restored after.
+int g_modal_overlay_depth = 0;
+bool g_modal_saved_open = false;
 // After a legacy modal loop returns, the same key/mouse event that dismissed it
 // is still in the queue. Skip one overlay input frame so Esc/Enter cannot fall
 // through and close the shell that just came back.
@@ -829,6 +835,8 @@ void shutdown()
     g_window_mouse = ImVec2( 0.0f, 0.0f );
     g_legacy_popup_depth = 0;
     g_legacy_restore_overlay = false;
+    g_modal_overlay_depth = 0;
+    g_modal_saved_open = false;
     for( bool &owned : g_mouse_press_owned ) {
         owned = false;
     }
@@ -953,7 +961,8 @@ auto process_event( const SDL_Event &event ) -> bool
         // list resolves them against its per-frame hit table, so a down+up that
         // both land between two overlay frames still produces a press and a
         // release even though ImGui's MouseClicked/Released would both be false.
-        if( event.button.button == SDL_BUTTON_LEFT && ui2::aim::is_open() ) {
+        if( event.button.button == SDL_BUTTON_LEFT && ui2::aim::is_open() &&
+            !ui2::prompt::is_modal_active() ) {
             ui2::aim::queue_mouse_button( event.type == SDL_EVENT_MOUSE_BUTTON_DOWN,
                                           event_mouse.x, event_mouse.y );
         }
@@ -974,6 +983,23 @@ auto process_event( const SDL_Event &event ) -> bool
         key_owner_table[key_slot( event.key.scancode )] = KEY_OWNER_NONE;
         trace_key( event, "repeat_guard_release" );
         return true;
+    }
+
+    if( ui2::prompt::is_modal_active() ) {
+        switch( event.type ) {
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_KEY_UP:
+            case SDL_EVENT_TEXT_INPUT:
+            case SDL_EVENT_TEXT_EDITING:
+            case SDL_EVENT_MOUSE_MOTION:
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+            case SDL_EVENT_MOUSE_WHEEL:
+                ui2::prompt::handle_sdl_event( *to_feed );
+                return true;
+            default:
+                break;
+        }
     }
 
     if( event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F10 ) {
@@ -1332,6 +1358,75 @@ legacy_popup_scope::~legacy_popup_scope()
     end_legacy_popup();
 }
 
+auto in_frame() -> bool
+{
+    return g_initialized && ImGui::GetCurrentContext() != nullptr &&
+           GImGui != nullptr && GImGui->WithinFrameScope;
+}
+
+auto legacy_popup_active() -> bool
+{
+    return g_legacy_popup_depth > 0;
+}
+
+void begin_modal_overlay()
+{
+    if( g_modal_overlay_depth++ != 0 ) {
+        return;
+    }
+    g_modal_saved_open = g_open;
+    if( !g_open ) {
+        g_open = true;
+        g_mouse_passthrough = false;
+    }
+    g_redraw_pending = true;
+    clear_key_owners_preserving_presses();
+    if( g_initialized && ImGui::GetCurrentContext() != nullptr ) {
+        ImGui::ClearActiveID();
+    }
+    sync_text_input( want_text_input() );
+}
+
+void end_modal_overlay()
+{
+    if( g_modal_overlay_depth == 0 ) {
+        return;
+    }
+    if( --g_modal_overlay_depth != 0 ) {
+        return;
+    }
+    const bool restore_open = g_modal_saved_open;
+    g_modal_saved_open = false;
+    if( !restore_open ) {
+        g_open = false;
+        g_mouse_passthrough = false;
+        g_clear_text_focus = true;
+    } else {
+        g_mouse_passthrough = ui2::world::is_open();
+    }
+    g_redraw_pending = true;
+    arm_repeat_guard_for_held_keys();
+    clear_key_owners_preserving_presses();
+    if( g_initialized && ImGui::GetCurrentContext() != nullptr ) {
+        ImGui::ClearActiveID();
+    }
+    sync_text_input( want_text_input() );
+}
+
+void pump_modal_frame()
+{
+    if( !g_initialized || g_renderer == nullptr ||
+        ImGui::GetCurrentContext() == nullptr ) {
+        return;
+    }
+    const SDL_Renderer *const sdltiles_renderer = get_sdl_renderer().get();
+    if( sdltiles_renderer != nullptr && sdltiles_renderer == g_renderer ) {
+        refresh_display();
+    } else {
+        render( g_renderer );
+    }
+}
+
 auto render( SDL_Renderer *renderer ) -> void
 {
     if( !g_initialized || renderer != g_renderer ) {
@@ -1405,6 +1500,9 @@ auto render( SDL_Renderer *renderer ) -> void
         g_clear_text_focus = false;
     }
     const bool drawn_open = g_open;
+    const bool modal_active = ui2::prompt::is_modal_active();
+    const bool modal_only = modal_active && g_modal_overlay_depth > 0 &&
+                            !g_modal_saved_open;
     if( g_resume_guard_frames > 0 ) {
         // A protection frame draws nothing. Left-button events that arrived since
         // the previous frame would otherwise sit in the aim list's buffer and be
@@ -1413,12 +1511,15 @@ auto render( SDL_Renderer *renderer ) -> void
         --g_resume_guard_frames;
         g_redraw_pending = true;
         ui2::aim::discard_pending_clicks();
-    } else if( g_open ) {
+    } else if( g_open && !modal_only ) {
         ui2::draw();
     } else {
         // Overlay hidden (legacy popup in front): the aim panel may still be
         // logically open, so its queue must be emptied here too.
         ui2::aim::discard_pending_clicks();
+    }
+    if( modal_active ) {
+        ui2::prompt::draw();
     }
     if( trace_on() ) {
         // Live per-frame input facts. `btn`/`hover` used to be fields that
@@ -1534,7 +1635,7 @@ auto want_capture_keyboard() -> bool
     // setting the player is changing. While the zone panel is selecting a map
     // rectangle its still-open logical panel must not keep the keyboard.
     return g_open && ( ( ui2::shell::any_open() && !ui2::zone::is_selecting() ) ||
-                       ui2::settings::is_open() );
+                       ui2::settings::is_open() || ui2::prompt::is_modal_active() );
 }
 
 auto want_text_input() -> bool
@@ -1548,6 +1649,7 @@ auto want_text_input() -> bool
     // re-deriving `g_open`, which is what left letters dead behind a bare shell
     // bar after Esc closed the last panel.
     return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
+           ui2::prompt::wants_text_input() ||
            ( ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput );
 }
 
