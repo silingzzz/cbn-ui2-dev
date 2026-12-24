@@ -311213,3 +311213,19 @@ msgstr "激活当前焦点按钮（搬运 / 旧版界面）"
 #: src/cata_imgui_ui2_slash.cpp:1508
 msgid "关闭右键菜单/键位表，或退出过滤/关闭面板"
 msgstr "关闭右键菜单/键位表，或退出过滤/关闭面板"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "是"
+msgstr "是"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "否"
+msgstr "否"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "过滤选项…"
+msgstr "过滤选项…"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "无匹配项"
+msgstr "无匹配项"
