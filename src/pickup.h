@@ -87,6 +87,13 @@ enum from_where : int {
 auto pick_up( const tripoint_bub_ms &p, int min, from_where get_items_from = prompt ) -> void;
 /** Pick up items from the player's tile and every adjacent tile. */
 auto pick_up_all_nearby() -> void;
+/// Every item available at this tile: unsealed ground items plus the vehicle
+/// CARGO part sharing the tile. Sealed ground tiles contribute no ground items
+/// but still expose their vehicle cargo.
+auto pickup_items_at( const tripoint_bub_ms &p ) -> std::vector<item *>;
+/// Pick up every item returned by pickup_items_at(p) immediately. Returns true
+/// when the tile has no available items left afterwards.
+auto pick_up_all_at( const tripoint_bub_ms &p ) -> bool;
 /** Determines the cost of moving an item by a character. */
 auto cost_to_move_item( const Character &who, const item &it ) -> int;
 

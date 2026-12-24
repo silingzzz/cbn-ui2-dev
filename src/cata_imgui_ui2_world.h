@@ -25,6 +25,14 @@ enum class action_kind {
     open,
     close,
     walk_to,
+    unlock,
+    move_up,
+    move_down,
+    butcher,
+    pickup_all,
+    talk_trade,
+    control_vehicle,
+    fire,
 };
 
 struct request {
@@ -168,6 +176,9 @@ void set_hover( const tripoint_bub_ms &pos );
 void clear_hover();
 void on_left_click( const tripoint_bub_ms &pos );
 void on_right_click( const tripoint_bub_ms &pos );
+/// F10 hides the whole overlay: collapse the world popup layers and drop any
+/// mouse capture they owned without discarding the panel's logical open state.
+void on_overlay_hidden();
 
 /// Handles Escape before the shell closes the panel. Unwinds F1 help table ->
 /// right-click menu -> selection -> status message without dropping tile
@@ -195,8 +206,11 @@ void set_result( const std::string &text, bool error );
 void reset_session();
 
 /// Single-source tile action catalog shared by hover readout, inline action
-/// buttons and right-click context menu.
+/// buttons, left-click default action and right-click context menu.
+auto world_tile_action_catalog( const tripoint_bub_ms &pos ) -> std::vector<tile_action_item>;
 auto tile_actions_for( const tripoint_bub_ms &pos ) -> std::vector<tile_action_item>;
+/// First enabled action the shared catalog selects for a plain left click.
+auto default_action_for( const tripoint_bub_ms &pos ) -> action_kind;
 auto inline_actions_for_test() -> std::vector<tile_action_item>;
 auto hover_actions_for_test() -> std::vector<tile_action_item>;
 auto context_menu_open() -> bool;

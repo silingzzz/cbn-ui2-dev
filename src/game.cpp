@@ -3575,7 +3575,7 @@ bool game::handle_mouseview( input_context &ctxt, std::string &action )
                 ui2::mapview::clear_hover();
                 ui2::world::clear_hover();
             }
-            const bool world_inspect = ui2::world::is_open();
+            const bool world_inspect = ui2::world::is_open() && cata_imgui::is_open();
             if( world_inspect ) {
                 // World inspect owns the map cursor. The old Mouse View panel
                 // must not open underneath it, or its continuous refresh looks

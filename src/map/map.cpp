@@ -4871,21 +4871,22 @@ auto map::close_door(const tripoint_bub_ms& p, const bool inside, const bool che
     se.description = _("swish");
     se.id = "close_door";
     se.variant = ter.id.str();
-    // Prefer a furniture with its own close link, then fall back to the
-    // terrain.  An open curtain has an open link but no close link, so it
-    // must not mask the window's close link; an ordinary furniture with no
-    // door links must not block closing the terrain door either.
-    if (furn.close) {
-        if (!check_only) {
-            sounds::sound(se);
-            furn_set(p, furn.close);
-        }
-        return true;
-    }
+    // Mirror open_door's terrain-first order: the terrain window/door layer
+    // closes before a furniture curtain overlay, so open/close traverse the
+    // same layers in the same order. A furniture with its own close link still
+    // closes when the terrain has no close link (e.g. f_curtain_open over
+    // t_floor), and ordinary furniture never blocks a door.
     if (ter.close) {
         if (!check_only) {
             sounds::sound(se);
             ter_set(p, ter.close);
+        }
+        return true;
+    }
+    if (furn.close) {
+        if (!check_only) {
+            sounds::sound(se);
+            furn_set(p, furn.close);
         }
         return true;
     }
