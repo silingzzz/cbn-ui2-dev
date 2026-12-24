@@ -353,7 +353,7 @@ auto preferred_panel_size( float display_w, float display_h, float font_scale ) 
 auto key_catalog() -> std::vector<key_entry>
 {
     std::vector<key_entry> keys;
-    keys.reserve( 12 );
+    keys.reserve( 14 );
 
     keys.push_back( { .id = key_id::nav_up, .group = key_group::nav,
                       .label = "↑", .action = _( "选择上一个任务" ),
@@ -373,6 +373,12 @@ auto key_catalog() -> std::vector<key_entry>
     keys.push_back( { .id = key_id::last_row, .group = key_group::nav,
                       .label = "End", .action = _( "跳到末个任务" ),
                       .bar_action = _( "末项" ), .sdl_key = SDLK_END } );
+    keys.push_back( { .id = key_id::tab_prev, .group = key_group::nav,
+                      .label = "←", .action = _( "切换到上一个页签" ),
+                      .bar_action = _( "上页签" ), .sdl_key = SDLK_LEFT } );
+    keys.push_back( { .id = key_id::tab_next, .group = key_group::nav,
+                      .label = "→", .action = _( "切换到下一个页签" ),
+                      .bar_action = _( "下页签" ), .sdl_key = SDLK_RIGHT } );
 
     keys.push_back( { .id = key_id::focus_next, .group = key_group::list,
                       .label = "Tab / Shift+Tab",
@@ -443,6 +449,11 @@ auto key_handles( key_id id, const keybar_context &context ) -> bool
         case key_id::first_row:
         case key_id::last_row:
             return context.has_rows && context.focus == focus_slot::list;
+        case key_id::tab_prev:
+        case key_id::tab_next:
+            // Left/Right cycle the three state tabs from any non-text layer,
+            // matching the character panel's tab keys and the key bar hint.
+            return true;
         case key_id::activate_focus:
             switch( context.focus ) {
                 case focus_slot::tab_active:
@@ -472,6 +483,8 @@ auto key_dispatch_effect( key_id id, const keybar_context &context ) -> key_effe
         case key_id::page_next:
         case key_id::first_row:
         case key_id::last_row:
+        case key_id::tab_prev:
+        case key_id::tab_next:
         case key_id::focus_next:
             return key_effect::changed;
         case key_id::activate_focus:
@@ -596,6 +609,11 @@ auto keybar_shown_text() -> std::string
 auto keys_help_open() -> bool
 {
     return g_help_open;
+}
+
+auto native_nav_allowed() -> bool
+{
+    return !g_open || help_layer_open();
 }
 
 auto focus_ring_visible() -> bool
@@ -750,6 +768,38 @@ tab_kind current_tab()
 {
     return g_tab;
 }
+
+namespace
+{
+
+auto is_tab_focus_slot( focus_slot slot ) -> bool
+{
+    return slot == focus_slot::tab_active ||
+           slot == focus_slot::tab_completed ||
+           slot == focus_slot::tab_failed;
+}
+
+auto switch_tab_delta( int delta ) -> bool
+{
+    const auto count = static_cast<int>( tab_kind::failed ) + 1;
+    auto index = ( static_cast<int>( g_tab ) + delta ) % count;
+    if( index < 0 ) {
+        index += count;
+    }
+    const auto next = static_cast<tab_kind>( index );
+    if( next == g_tab ) {
+        return false;
+    }
+    const bool tab_focus = is_tab_focus_slot( g_focus );
+    set_tab( next );
+    if( tab_focus ) {
+        g_focus = tab_slot( next );
+    }
+    g_scroll_to_selection = false;
+    return true;
+}
+
+} // namespace
 
 bool track_mission( mission *target )
 {
@@ -939,6 +989,12 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
                         g_viewport.focus( static_cast<int>( g_visible.size() ) - 1 );
                         g_scroll_to_selection = true;
                     }
+                    return true;
+                case key_id::tab_prev:
+                    switch_tab_delta( -1 );
+                    return true;
+                case key_id::tab_next:
+                    switch_tab_delta( 1 );
                     return true;
                 case key_id::focus_next:
                     g_focus = cycle_focus( g_focus, shift, context );

@@ -6,9 +6,11 @@
 #include "action.h"
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_shell.h"
 #include "catch/catch.hpp"
+#include "cata_utility.h"
 #include "calendar.h"
 #include "drop_token.h"
 #include "game.h"
@@ -20,6 +22,7 @@
 #include "pickup_menu.h"
 #include "pickup_token.h"
 #include "state_helpers.h"
+#include "ui2_runtime_fixture.h"
 
 #include <algorithm>
 #include <climits>
@@ -862,6 +865,79 @@ TEST_CASE( "pickup F1 table ends with all bindings and unwinds one layer",
     CHECK( picked_row_count( *pp::active_state() ) == picked_before );
 
     pp::reset_session();
+}
+
+TEST_CASE( "pickup F1 table keeps production native ImGui keyboard navigation",
+           "[pickup][ui][overlay_kb]" )
+{
+    namespace pp = ui2::pickup_panel;
+    clear_all_state();
+    ui2_test::cata_imgui_runtime_fixture runtime;
+    REQUIRE( runtime.valid() );
+    REQUIRE( ( ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard ) != 0 );
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
+    pp::reset_session();
+
+    pickup_panel_draw_stack stack;
+    stack.insert_with_return( item::spawn( "jeans" ) );
+    stack.insert_with_return( item::spawn( "longshirt" ) );
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    const auto cleanup = on_out_of_scope( []() {
+        ui2::all_bindings::abandon_request();
+        ui2::all_bindings::take_reopen_request();
+        pp::reset_session();
+        ui2::shell::close_all();
+        ui2::shell::reset_session();
+    } );
+    REQUIRE( pp::open( { .rows = rows, .rows_per_page = 10 } ) );
+    runtime.render();
+    runtime.render();
+
+    const auto press_key = [&runtime]( SDL_Keycode key, SDL_Scancode scancode ) {
+        const SDL_Event down = ui2_test::make_key_event( runtime.window, SDL_EVENT_KEY_DOWN,
+                                key, scancode );
+        const bool consumed = cata_imgui::process_event( down );
+        runtime.render();
+        const SDL_Event up = ui2_test::make_key_event( runtime.window, SDL_EVENT_KEY_UP,
+                              key, scancode );
+        cata_imgui::process_event( up );
+        runtime.render();
+        return consumed;
+    };
+
+    REQUIRE( press_key( SDLK_F1, SDL_SCANCODE_F1 ) );
+    REQUIRE( pp::keys_help_open() );
+    runtime.render();
+    ImGuiWindow *table = nullptr;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window != nullptr && window->Active &&
+            std::string( window->Name ).find( "键位表" ) != std::string::npos ) {
+            table = window;
+            break;
+        }
+    }
+    REQUIRE( table != nullptr );
+    const pp::key_entry footer = pp::key_table_all_bindings();
+    const std::string footer_label =
+        std::string( footer.action ) + "##pickup_all_bindings";
+    const ImGuiID footer_id = table->GetID( footer_label.c_str() );
+    REQUIRE( footer_id != 0 );
+    const auto nav_on_footer = [footer_id]() {
+        return ImGui::GetCurrentContext() != nullptr &&
+               ImGui::GetCurrentContext()->NavId == footer_id;
+    };
+    // The popup initially focuses the only button with the highlight hidden;
+    // one Tab is what a player presses to reveal the ring.
+    press_key( SDLK_TAB, SDL_SCANCODE_TAB );
+    for( int step = 0; step < 4 && !nav_on_footer(); ++step ) {
+        press_key( SDLK_TAB, SDL_SCANCODE_TAB );
+    }
+    REQUIRE( nav_on_footer() );
+    CHECK( ImGui::GetCurrentContext()->NavCursorVisible );
+    REQUIRE( press_key( SDLK_RETURN, SDL_SCANCODE_RETURN ) );
+    CHECK( pp::all_bindings_pending() );
+    CHECK_FALSE( pp::keys_help_open() );
 }
 
 TEST_CASE( "pickup all bindings row adds no keybinding", "[pickup][ui]" )

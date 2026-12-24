@@ -27,6 +27,22 @@ enum class panel {
     pickup,
 };
 
+/// Screen rectangle of one shell panel button. Used only by the test observer
+/// below so real event-driven tests can click the exact button the frame drew.
+struct panel_button_rect {
+    panel target = panel::none;
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
+using panel_button_observer = void ( * )( const panel_button_rect & );
+
+/// Optional observer invoked for every shell panel button after it is drawn;
+/// null in production. Tests use it to locate the real rendered button.
+void set_panel_button_observer_for_test( panel_button_observer observer );
+
 /// Draw the always-available console while the ImGui overlay is open.
 void draw();
 

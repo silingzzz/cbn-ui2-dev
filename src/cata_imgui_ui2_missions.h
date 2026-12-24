@@ -55,6 +55,8 @@ enum class key_id : std::uint8_t {
     page_next,
     first_row,
     last_row,
+    tab_prev,
+    tab_next,
     focus_next,
     activate_focus,
     help_keys,
@@ -191,6 +193,10 @@ auto keybar_shown_text() -> std::string;
 
 /// Whether the F1 key table is logically open.
 auto keys_help_open() -> bool;
+
+/// True when ImGui's native keyboard navigation must stay enabled while this
+/// panel draws (its F1 key table modal owns real ImGui buttons).
+auto native_nav_allowed() -> bool;
 
 /// Whether the last drawn frame actually drew a focus ring.
 auto focus_ring_visible() -> bool;

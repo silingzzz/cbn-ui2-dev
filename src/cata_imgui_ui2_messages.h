@@ -171,6 +171,11 @@ auto keys_help_open() -> bool;
 /// Whether the clear-record confirmation layer is open.
 auto confirm_clear_open() -> bool;
 
+/// True when ImGui's native keyboard navigation must stay enabled while this
+/// panel draws: its main window uses the panel's own focus ring, while the
+/// confirmation and F1 key-table modals own real ImGui buttons.
+auto native_nav_allowed() -> bool;
+
 /// Whether the last drawn frame actually drew a focus ring.
 auto focus_ring_visible() -> bool;
 
