@@ -451,12 +451,12 @@ auto draw_tile_contents( const tripoint_bub_ms &p ) -> void
 
     const ter_id terrain = here.ter( p );
     if( terrain ) {
-        ImGui::TextWrapped( "地形：%s", terrain->name() );
+        ImGui::TextWrapped( "地形：%s", terrain->name().c_str() );
         ImGui::TextDisabled( "  %s", terrain.id().str().c_str() );
     }
     const furn_id furn = here.furn( p );
     if( furn ) {
-        ImGui::TextWrapped( "家具：%s", furn.obj().name() );
+        ImGui::TextWrapped( "家具：%s", furn.obj().name().c_str() );
         ImGui::TextDisabled( "  %s", furn.id().str().c_str() );
     }
 

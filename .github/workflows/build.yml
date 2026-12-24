@@ -263,39 +263,11 @@ jobs:
         if: runner.os == 'Windows'
         run: vcpkg integrate install
 
-      # Pin ccache 4.9. With ccache 4.13, MSVC fails on test files that use a PCH (error C1010).
-      # ccache-action skips its own install when ccache is on PATH. Its install needs unzip, and windows-2022 images from 20261207 have no unzip.
-      - name: Install ccache (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          $dir = "$env:RUNNER_TEMP\ccache-4.9-windows-x86_64"
-          Invoke-WebRequest https://github.com/ccache/ccache/releases/download/v4.9/ccache-4.9-windows-x86_64.zip -OutFile "$dir.zip"
-          Expand-Archive "$dir.zip" -DestinationPath $env:RUNNER_TEMP -Force
-          $sha = (Get-FileHash "$dir\ccache.exe" -Algorithm SHA256).Hash.ToLower()
-          if ($sha -ne "cf18d274a54b49dcd77f6c289c26eeb89d180cb8329711e607478ed5ef74918c") { throw "ccache.exe SHA256 is $sha" }
-          $dir >> $env:GITHUB_PATH
-
-      - name: Setup ccache (Windows)
-        if: runner.os == 'Windows'
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          # Build mode changes MSVC compiler inputs.
-          key: windows-${{ matrix.artifact }}-${{ inputs.mode }}-${{ github.ref_name }}
-          restore-keys: |
-            windows-${{ matrix.artifact }}-${{ inputs.mode }}-${{ github.ref_name }}
-            windows-${{ matrix.artifact }}-${{ inputs.mode }}-main
-            windows-${{ matrix.artifact }}-${{ inputs.mode }}-
-          max-size: 3G
-          verbose: 2
-          save: ${{ github.event_name != 'pull_request' }}
-
-      - name: Configure ccache for MSVC
-        if: runner.os == 'Windows'
-        run: |
-          echo "CCACHE_BASEDIR=${{ github.workspace }}" >> $env:GITHUB_ENV
-          echo "CCACHE_SLOPPINESS=include_file_ctime,include_file_mtime,time_macros,pch_defines" >> $env:GITHUB_ENV
-          echo "CCACHE_NOHASHDIR=1" >> $env:GITHUB_ENV
-          echo "CCACHE_COMPILERCHECK=content" >> $env:GITHUB_ENV
+      # Windows MSVC Release intentionally uses /Zi (ProgramDatabase) so the
+      # common static archive stays under the 4 GB COFF limit (see
+      # build-scripts/MSVC.cmake). ccache 4.9 and current releases treat /Zi as
+      # an unsupported compiler option (only /Z7 is cacheable), so Windows
+      # builds do not install or wrap ccache.
 
       # Linux setup
       - name: Install dependencies (Linux)
@@ -534,6 +506,7 @@ jobs:
             "-DRELEASE=$release" `
             -DJSON_FORMAT=OFF `
             -DCATA_FORMAT_TARGETS=OFF `
+            -DCATA_CCACHE=OFF `
             -DCMAKE_INSTALL_MESSAGE=NEVER
 
       - name: Build CBN (windows msvc)
@@ -546,20 +519,6 @@ jobs:
           cmake --build "${{ github.workspace }}/out/build/windows-tiles-sounds-x64-msvc" `
             --config Release `
             --target $targets
-
-      - name: Verify ccache compatibility (windows msvc)
-        if: runner.os == 'Windows'
-        run: |
-          $stats = ccache -s -vv 2>&1
-          $stats
-          $cacheable = [int64](($stats | Select-String 'Cacheable calls:\s+(\d+)').Matches[0].Groups[1].Value)
-          $unsupported = [int64](($stats | Select-String 'Unsupported compiler option:\s+(\d+)').Matches[0].Groups[1].Value)
-          if ($cacheable -le 100) {
-            throw "ccache did not see enough cacheable MSVC compile calls"
-          }
-          if ($unsupported -ge $cacheable) {
-            throw "ccache saw more unsupported MSVC compiler options than cacheable calls"
-          }
 
       - name: Create distribution package (windows msvc)
         if: runner.os == 'Windows' && inputs.package-artifacts && (!inputs.upload-artifacts || matrix.upload-artifact == true)

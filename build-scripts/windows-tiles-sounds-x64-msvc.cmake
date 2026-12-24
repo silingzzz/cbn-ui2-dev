@@ -77,13 +77,6 @@ if(NOT EXISTS "${_user_presets}")
     message(STATUS "Customize it to add local build overrides (see CMakeUserPresets.json.example).")
 endif()
 
-# ccache integration for MSVC with Ninja
-find_program(CCACHE_EXE ccache)
-if(CCACHE_EXE)
-    set(CMAKE_C_COMPILER_LAUNCHER   ccache)
-    set(CMAKE_CXX_COMPILER_LAUNCHER ccache)
-endif()
-
 # Automatic gettext setup for Windows
 # Download pre-built gettext binaries to avoid vcpkg MSYS2 build issues
 set(GETTEXT_VERSION "1.0-v1.18-r1")

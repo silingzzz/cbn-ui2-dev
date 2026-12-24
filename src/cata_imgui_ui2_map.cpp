@@ -105,12 +105,12 @@ void draw()
 
     const ter_id terrain = here.ter( p );
     if( terrain ) {
-        ImGui::Text( "地形：%s", terrain->name() );
+        ImGui::Text( "地形：%s", terrain->name().c_str() );
         ImGui::TextDisabled( "  %s", terrain.id().str().c_str() );
     }
     const furn_id furn = here.furn( p );
     if( furn ) {
-        ImGui::Text( "家具：%s", furn.obj().name() );
+        ImGui::Text( "家具：%s", furn.obj().name().c_str() );
         ImGui::TextDisabled( "  %s", furn.id().str().c_str() );
     }
 
