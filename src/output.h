@@ -411,7 +411,7 @@ std::string word_rewrap( const std::string &ins, int width, uint32_t split = ' '
 std::vector<size_t> get_tag_positions( const std::string &s );
 std::vector<std::string> split_by_color( const std::string &s );
 
-bool query_yn( const std::string &text );
+bool query_yn( const std::string &text, bool default_yes = false );
 template<typename ...Args>
 inline bool query_yn( const char *const msg, Args &&... args )
 {

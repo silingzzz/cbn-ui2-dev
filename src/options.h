@@ -205,6 +205,18 @@ class options_manager
         std::string show( bool ingame = false, bool world_options_only = false,
                           const std::function<bool()> &on_quit = nullptr );
 
+        /// Apply one native options-screen activation (LEFT, RIGHT or CONFIRM)
+        /// to `option_name` in `target` (global options when null). Returns
+        /// true when the action changed the stored value. Interactive int and
+        /// float text entry stays in show() where the input popup lives.
+        auto apply_option_action( const std::string &option_name, const std::string &action,
+                                  options_container *target = nullptr ) -> bool;
+
+        /// Write options.json and, when the native page changed
+        /// IMGUI_PROTOTYPE, record the explicit-choice marker so the stored
+        /// value keeps outranking CBN_IMGUI without pinning the old value.
+        auto commit_option_changes( bool ui2_toggle_changed ) -> bool;
+
         void add_value( const std::string &lvar, const std::string &lval,
                         const translation &lvalname );
 

@@ -3778,6 +3778,45 @@ struct string_col {
     string_col( const std::string &s, nc_color col ) : s( s ), col( col ) { }
 };
 
+auto options_manager::apply_option_action( const std::string &option_name,
+        const std::string &action, options_container *target ) -> bool
+{
+    auto &container = target != nullptr ? *target : options;
+    auto iter = container.find( option_name );
+    if( iter == container.end() ) {
+        return false;
+    }
+    auto &current_opt = iter->second;
+    if( action == "LEFT" ) {
+        current_opt.setPrev();
+        return true;
+    }
+    if( action == "RIGHT" ) {
+        current_opt.setNext();
+        return true;
+    }
+    if( action == "CONFIRM" &&
+        ( current_opt.getType() == "bool" || current_opt.getType() == "string_select" ||
+          current_opt.getType() == "string_input" || current_opt.getType() == "int_map" ) ) {
+        current_opt.setNext();
+        return true;
+    }
+    return false;
+}
+
+auto options_manager::commit_option_changes( bool ui2_toggle_changed ) -> bool
+{
+    const auto saved = save();
+#if defined(TILES)
+    if( ui2_toggle_changed ) {
+        cata_imgui::mark_prototype_explicit( true );
+    }
+#else
+    ( void )ui2_toggle_changed;
+#endif
+    return saved;
+}
+
 std::string options_manager::show( bool ingame, const bool world_options_only,
                                    const std::function<bool()> &on_quit )
 {
@@ -4125,15 +4164,13 @@ std::string options_manager::show( bool ingame, const bool world_options_only,
                 return;
             }
 
-            if( action == "LEFT" ) {
-                current_opt.setPrev();
-            } else if( action == "RIGHT" ) {
-                current_opt.setNext();
+            if( action == "LEFT" || action == "RIGHT" ) {
+                apply_option_action( curr_item.data, action, &cOPTIONS );
             } else {
                 assert( action == "CONFIRM" );
                 if( current_opt.getType() == "bool" || current_opt.getType() == "string_select" ||
                     current_opt.getType() == "string_input" || current_opt.getType() == "int_map" ) {
-                    current_opt.setNext();
+                    apply_option_action( curr_item.data, action, &cOPTIONS );
                 } else {
                     const bool is_int = current_opt.getType() == "int";
                     const bool is_float = current_opt.getType() == "float";
@@ -4250,6 +4287,8 @@ std::string options_manager::show( bool ingame, const bool world_options_only,
     // as explicit as the settings overlay, so it must start outranking
     // CBN_IMGUI from the next start on.
     bool ui2_toggle_changed = false;
+#else
+    const bool ui2_toggle_changed = false;
 #endif
 
     for( auto &iter : OPTIONS_OLD ) {
@@ -4303,18 +4342,16 @@ std::string options_manager::show( bool ingame, const bool world_options_only,
     }
 
     if( options_changed ) {
-        if( query_yn( _( "Save changes?" ) ) ) {
+        // Saving is the expected action after editing options; keep explicit
+        // confirmation but default the cursor to YES so Enter persists the
+        // change instead of silently discarding it (Esc/no still cancels).
+        if( query_yn( std::string( _( "Save changes?" ) ), /*default_yes=*/true ) ) {
             static_popup popup;
             popup.message( "%s", _( "Please wait…\nApplying option changes…" ) );
             ui_manager::redraw();
             refresh_display();
 
-            save();
-#if defined(TILES)
-            if( ui2_toggle_changed ) {
-                cata_imgui::mark_prototype_explicit( true );
-            }
-#endif
+            commit_option_changes( ui2_toggle_changed );
             if( ingame && world_options_changed ) {
                 world_generator->active_world->info->WORLD_OPTIONS = ACTIVE_WORLD_OPTIONS;
                 world_generator->active_world->info->save();

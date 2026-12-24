@@ -867,4 +867,74 @@ TEST_CASE( "ui2 character 1366x768 keeps five tabs and keybar while list pages",
     REQUIRE( ch::handle_key( SDLK_ESCAPE, false, false ) );
 }
 
+TEST_CASE( "ui2 character multi-page bionics keeps row zero visible",
+           "[ui][character][ui2_character]" )
+{
+    character_test_scope scope;
+    avatar &you = get_avatar();
+    you.my_bionics->clear();
+    you.set_power_level( 0_kJ );
+    you.set_max_power_level( 0_kJ );
+    const std::vector<bionic_id> installed = {
+        bionic_id( "bio_power_storage" ),
+        bionic_id( "bio_flashlight" ),
+        bionic_id( "bio_tools" ),
+        bionic_id( "bio_adrenaline" ),
+        bionic_id( "bio_ads" ),
+        bionic_id( "bio_wings" ),
+        bionic_id( "bio_alarm" ),
+        bionic_id( "bio_ankles" ),
+        bionic_id( "bio_armor_arms" ),
+        bionic_id( "bio_armor_eyes" ),
+        bionic_id( "bio_armor_head" ),
+        bionic_id( "bio_armor_legs" ),
+        bionic_id( "bio_armor_torso" ),
+        bionic_id( "bio_batteries" ),
+        bionic_id( "bio_blade" ),
+        bionic_id( "bio_monowire" ),
+        bionic_id( "bio_shotgun" ),
+        bionic_id( "bio_blindfold" ),
+        bionic_id( "bio_blood_anal" ),
+        bionic_id( "bio_blood_filter" ),
+        bionic_id( "bio_cable" ),
+        bionic_id( "bio_cable_mkII" ),
+        bionic_id( "bio_carbon" ),
+        bionic_id( "bio_chain_lightning" ),
+        bionic_id( "bio_claws" ),
+        bionic_id( "bio_climate" ),
+        bionic_id( "bio_cloak" ),
+        bionic_id( "bio_cqb" ),
+        bionic_id( "bio_deformity" ),
+        bionic_id( "bio_dex_enhancer" ),
+        bionic_id( "bio_digestion" ),
+        bionic_id( "bio_dis_acid" ),
+        bionic_id( "bio_dis_shock" ),
+        bionic_id( "bio_drain" ),
+        bionic_id( "bio_ears" ),
+        bionic_id( "bio_emp_armgun" ),
+        bionic_id( "bio_ethanol" ),
+    };
+    for( const bionic_id &id : installed ) {
+        REQUIRE( id.is_valid() );
+        you.add_bionic( id );
+    }
+    you.set_power_level( you.get_max_power_level() );
+
+    character_imgui_test_context imgui( ImVec2( 1366.0f, 768.0f ) );
+    REQUIRE( imgui.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ch::draw();
+        ImGui::EndFrame();
+    };
+    reset_character_panel( ch::tab_kind::bionics );
+    frame();
+    frame();
+    REQUIRE( ch::visible_rows( ch::tab_kind::bionics ).size() >
+             static_cast<size_t>( ch::list_page_size() ) );
+    CHECK( ch::selected_row_key() == "bio_flashlight" );
+    CHECK( ch::list_start_index() == 0 );
+}
+
 #endif // TILES

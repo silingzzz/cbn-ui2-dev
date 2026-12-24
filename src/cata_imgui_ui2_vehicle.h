@@ -73,6 +73,13 @@ struct feature_entry {
     auto operator==( const feature_entry & ) const -> bool = default;
 };
 
+/// Screen-space rectangle of one quick-toggle button from the last drawn
+/// frame. Exposed so real-event tests can click the same pixel the game draws.
+struct feature_button_rect {
+    std::string flag;
+    layout_rect rect;
+};
+
 enum class deferred_kind : std::uint8_t {
     none = 0,
     interact,
@@ -218,6 +225,7 @@ auto set_cargo_section_open_for_test( bool open ) -> void;
 auto preferred_panel_size( float display_w, float display_h, float font_scale = 1.0f )
 -> panel_size;
 auto last_layout() -> panel_layout;
+auto feature_button_rects_for_test() -> const std::vector<feature_button_rect> &; // *NOPAD*
 
 /// Viewport page start and scroll positions for state-preservation tests.
 auto vehicle_list_page_start() -> int;

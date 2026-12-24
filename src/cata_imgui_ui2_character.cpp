@@ -82,6 +82,7 @@ float g_list_scroll_y = 0.0f;
 int g_list_page_size = 0;
 bool g_drawn_focus_ring = false;
 std::string g_keybar_shown;
+std::vector<ui2::character::switch_rect> g_switch_rects;
 
 auto contains_ci( const std::string &haystack, const std::string &needle ) -> bool
 {
@@ -360,6 +361,30 @@ auto sync_state() -> void
             g_applied_filter = query;
             g_applied_only_trained = g_only_trained_skills;
             ui2::list::reset_view( g_viewport );
+            // The bionics tab commonly starts with a passive implant such as
+            // power storage. Landing the list cursor on the first row that
+            // actually has an inline switch makes Tab reach that switch in one
+            // step instead of skipping row_switch and wrapping to the filter.
+            if( g_tab == ui2::character::tab_kind::bionics ) {
+                for( size_t display = 0; display < g_visible.size(); ++display ) {
+                    const auto source = g_visible[display];
+                    if( source >= 0 && source < static_cast<int>( g_rows.size() ) &&
+                        g_rows[static_cast<size_t>( source )].switchable ) {
+                        g_viewport.selected = static_cast<int>( display );
+                        if( g_viewport.maxitems > 0 ) {
+                            const auto page = g_viewport.maxitems;
+                            g_viewport.start = ( g_viewport.selected / page ) * page;
+                            ui2::list::clamp_view( g_viewport, g_visible.size() );
+                        } else {
+                            // The first layout pass has not measured the page
+                            // yet; keep row 0 visible and let that pass clamp
+                            // against the real page size.
+                            g_viewport.start = 0;
+                        }
+                        return;
+                    }
+                }
+            }
             ui2::list::clamp_view( g_viewport, g_visible.size() );
             return;
         }
@@ -606,6 +631,7 @@ void draw_list_pane( float list_width, float list_height )
         const int limit = g_viewport.visible_end( g_visible.size() );
         const float row_width = ImGui::GetContentRegionAvail().x;
         const ImGuiStyle &style = ImGui::GetStyle();
+        bool row_toggled = false;
         for( int current = start; current < limit; ++current ) {
             const int source = ui2::list::true_index( g_visible, current );
             if( source < 0 || source >= static_cast<int>( g_rows.size() ) ) {
@@ -650,12 +676,25 @@ void draw_list_pane( float list_width, float list_height )
                 ImGui::PushStyleVar( ImGuiStyleVar_FramePadding,
                                      ImVec2( style.FramePadding.x, 0.0f ) );
                 const std::string switch_label = row.suffix + "###char_row_switch";
-                if( ImGui::Button( switch_label.c_str(),
-                                   ImVec2( switch_width, row_item_height ) ) ) {
+                const bool switch_clicked = ImGui::Button( switch_label.c_str(),
+                                           ImVec2( switch_width, row_item_height ) );
+                {
+                    const ImVec2 min = ImGui::GetItemRectMin();
+                    const ImVec2 max = ImGui::GetItemRectMax();
+                    g_switch_rects.push_back( {
+                        .display_row = current,
+                        .key = row.key,
+                        .x = min.x,
+                        .y = min.y,
+                        .width = std::max( 0.0f, max.x - min.x ),
+                        .height = std::max( 0.0f, max.y - min.y ),
+                    } );
+                }
+                if( switch_clicked ) {
                     g_viewport.selected = current;
                     g_focus = ui2::character::focus_slot::row_switch;
                     if( queue_row_toggle( row ) ) {
-                        sync_state();
+                        row_toggled = true;
                     }
                 }
                 ImGui::PopStyleVar();
@@ -668,6 +707,11 @@ void draw_list_pane( float list_width, float list_height )
                 ImGui::SetScrollHereY( 0.5f );
                 g_scroll_to_selection = false;
             }
+        }
+        if( row_toggled ) {
+            // Rebuild rows after the loop so no row reference/iterator is
+            // invalidated while the list is still being drawn in this frame.
+            sync_state();
         }
     }
     g_list_scroll_y = ImGui::GetScrollY();
@@ -924,6 +968,7 @@ void reset_session()
     g_list_scroll_y = 0.0f;
     g_list_page_size = 0;
     g_drawn_focus_ring = false;
+    g_switch_rects.clear();
     clear_layer_state();
 }
 
@@ -1312,6 +1357,11 @@ auto focused_slot() -> focus_slot
     return g_focus;
 }
 
+auto switch_rects_for_test() -> const std::vector<switch_rect> & // *NOPAD*
+{
+    return g_switch_rects;
+}
+
 auto key_table_all_bindings() -> key_entry
 {
     const std::vector<key_entry> catalog = key_catalog();
@@ -1607,6 +1657,7 @@ void draw()
         return;
     }
     g_drawn_focus_ring = false;
+    g_switch_rects.clear();
 
     if( g == nullptr ) {
         ImGui::TextDisabled( "世界尚未载入。" );
@@ -1684,8 +1735,15 @@ void draw()
         const int rows_per_page = std::max( 1,
                                             static_cast<int>( ( main_height - 8.0f ) / row_height ) );
         if( g_viewport.maxitems != rows_per_page ) {
+            const bool first_layout = g_viewport.maxitems == 0;
             g_viewport.maxitems = rows_per_page;
             ui2::list::clamp_view( g_viewport, g_visible.size() );
+            if( first_layout ) {
+                // The initial sync ran before the list height was measured;
+                // align the page to the chosen row now that the page size is
+                // real, instead of leaving a one-row-misaligned start at 1.
+                g_viewport.clamp_to_selection();
+            }
         }
         if( g_tab == tab_kind::stats ) {
             if( ImGui::BeginChild( "##char_stats_body", ImVec2( 0.0f, main_height ), false ) ) {
