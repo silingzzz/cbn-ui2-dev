@@ -343,6 +343,90 @@ TEST_CASE( "ui2 construction right-click menu, button confirm, and placement han
     CHECK( handed_off == group_nanofab );
 }
 
+TEST_CASE( "ui2 construction inline build button click confirms buildable row safely across multi-row list",
+           "[ui][ui2_construction][overlay_kb]" )
+{
+    construction_test_scope scope;
+    override_option opt_ui2( "IMGUI_PROTOTYPE", "true" );
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+
+    const auto click_at = [&]( float x, float y ) {
+        auto motion = ui2_test::make_mouse_motion( runtime.window, x, y );
+        auto down = ui2_test::make_mouse_button( runtime.window, true, x, y, SDL_BUTTON_LEFT );
+        auto up = ui2_test::make_mouse_button( runtime.window, false, x, y, SDL_BUTTON_LEFT );
+        cata_imgui::process_event( motion );
+        cata_imgui::process_event( down );
+        runtime.render();
+        cata_imgui::process_event( up );
+        runtime.render();
+    };
+
+    const auto find_row_rect = []( int display_row ) -> std::optional<con_ui::construction_row_rect> {
+        for( const auto &entry : con_ui::row_rects_for_test() ) {
+            if( entry.display_row == display_row ) {
+                return entry;
+            }
+        }
+        return std::nullopt;
+    };
+
+    add_item_to_avatar( "portable_nanofab", 1 );
+
+    // 1. Multi-row WORKSHOP list: click inline "建造…" button on buildable row.
+    ui2::shell::open_standalone( ui2::shell::panel::construction );
+    REQUIRE( con_ui::select_category( cat_workshop ) );
+    REQUIRE( con_ui::visible_row_count() >= 2 );
+    const auto nano_row = select_group_in_list( group_nanofab );
+    runtime.render();
+
+    const auto nano_entry = find_row_rect( nano_row );
+    REQUIRE( nano_entry.has_value() );
+    REQUIRE_FALSE( nano_entry->build_button_rect.empty() );
+
+    auto handed_off = std::optional<construction_group_str_id>();
+    auto overlay_open_during_place = true;
+    con_ui::set_placement_handler_for_test( [&]( const construction_group_str_id & grp ) {
+        handed_off = grp;
+        overlay_open_during_place = cata_imgui::is_open();
+    } );
+
+    const auto btn = nano_entry->build_button_rect;
+    click_at( ( btn.x0 + btn.x1 ) * 0.5f, ( btn.y0 + btn.y1 ) * 0.5f );
+
+    CHECK_FALSE( con_ui::is_open() );
+    CHECK_FALSE( cata_imgui::is_open() );
+    CHECK( con_ui::pending_placement_group() == group_nanofab );
+    CHECK( ui2::has_pending_deferred_action() );
+
+    REQUIRE( con_ui::take_deferred_action() );
+    CHECK( handed_off == group_nanofab );
+    CHECK_FALSE( overlay_open_during_place );
+    CHECK_FALSE( con_ui::has_deferred_action() );
+    CHECK_FALSE( cata_imgui::is_open() );
+
+    // 2. Multi-row FURN list: click disabled inline "建造…" button on unbuildable row.
+    handed_off.reset();
+    ui2::shell::open_standalone( ui2::shell::panel::construction );
+    REQUIRE( con_ui::select_category( cat_furn ) );
+    REQUIRE( con_ui::visible_row_count() >= 2 );
+    const auto crate_row = select_group_in_list( group_build_crate );
+    runtime.render();
+
+    const auto crate_entry = find_row_rect( crate_row );
+    REQUIRE( crate_entry.has_value() );
+    REQUIRE_FALSE( crate_entry->build_button_rect.empty() );
+
+    const auto disabled_btn = crate_entry->build_button_rect;
+    click_at( ( disabled_btn.x0 + disabled_btn.x1 ) * 0.5f,
+              ( disabled_btn.y0 + disabled_btn.y1 ) * 0.5f );
+
+    CHECK( con_ui::is_open() );
+    CHECK( cata_imgui::is_open() );
+    CHECK_FALSE( con_ui::pending_placement_group().has_value() );
+    CHECK_FALSE( con_ui::has_deferred_action() );
+}
+
 TEST_CASE( "ui2 construction layered escape, tab focus ring, keybar, and F1 help table",
            "[ui][ui2_construction][overlay_kb]" )
 {

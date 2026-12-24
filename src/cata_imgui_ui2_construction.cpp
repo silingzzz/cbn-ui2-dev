@@ -901,7 +901,7 @@ auto context_menu_move_cursor( const std::vector<con_ui::row_action_item> &items
     }
 }
 
-auto context_menu_activate_cursor( const con_ui::row_action_query &query,
+auto context_menu_activate_cursor( con_ui::row_action_query query,
                                    const std::vector<con_ui::row_action_item> &items ) -> void
 {
     const auto cursor = g_context_menu_cursor;
@@ -1934,16 +1934,25 @@ auto draw() -> void
         ImGui::ClearActiveID();
     }
 
+    // Actions that mutate g_candidates/g_tabs or close the panel are deferred
+    // until after their owning loops / ImGui::End() so no drawn frame can
+    // dereference invalidated vector references.
+    auto confirm_requested = false;
+    auto toggle_favorite_target = std::optional<construction_group_str_id>();
+    auto pending_menu_action = std::optional<row_action_id>();
+    auto pending_menu_query = row_action_query{};
+
     // Category tabs strip (wraps smoothly on narrower displays).
     {
         const auto style = ImGui::GetStyle();
         const auto avail_right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        auto clicked_tab = std::optional<int>();
         ImGui::BeginDisabled( menu_active );
         for( auto idx = 0; idx < static_cast<int>( g_tabs.size() ); ++idx ) {
-            const auto &tab = g_tabs[static_cast<std::size_t>( idx )];
+            const auto tab_label = g_tabs[static_cast<std::size_t>( idx )].label;
             const auto is_current = idx == g_tab_index;
             if( idx > 0 ) {
-                const auto next_w = ImGui::CalcTextSize( tab.label.c_str() ).x +
+                const auto next_w = ImGui::CalcTextSize( tab_label.c_str() ).x +
                                     style.FramePadding.x * 2.0f + style.ItemSpacing.x;
                 if( ImGui::GetItemRectMax().x + next_w < avail_right ) {
                     ImGui::SameLine();
@@ -1954,9 +1963,8 @@ auto draw() -> void
                 ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ui2::style::active_bg );
             }
             ImGui::PushID( idx );
-            if( ImGui::SmallButton( tab.label.c_str() ) && !menu_active ) {
-                select_tab( idx );
-                g_focus = focus_slot::tabs;
+            if( ImGui::SmallButton( tab_label.c_str() ) && !menu_active ) {
+                clicked_tab = idx;
             }
             interaction::hover_cursor( interaction::cursor::hand );
             if( is_current && g_focus == focus_slot::tabs ) {
@@ -1968,6 +1976,10 @@ auto draw() -> void
             }
         }
         ImGui::EndDisabled();
+        if( clicked_tab.has_value() ) {
+            select_tab( *clicked_tab );
+            g_focus = focus_slot::tabs;
+        }
     }
 
     ImGui::Separator();
@@ -2057,8 +2069,11 @@ auto draw() -> void
                 if( source < 0 || static_cast<std::size_t>( source ) >= g_candidates.size() ) {
                     continue;
                 }
-                const auto &row = g_candidates[static_cast<std::size_t>( source )];
+                // Snapshot fields by value so nothing in this loop can hold a
+                // dangling reference into g_candidates.
+                const auto row = g_candidates[static_cast<std::size_t>( source )];
                 const auto is_selected = g_selected_group.has_value() && *g_selected_group == row.group;
+                const auto can_build_row = row.status.can_build();
                 const auto draw_width = is_selected
                                         ? std::max( 80.0f, full_avail_w - inline_btn_w - spacing_x )
                                         : full_avail_w;
@@ -2076,7 +2091,7 @@ auto draw() -> void
                 if( is_selected && g_focus == focus_slot::list ) {
                     draw_focus_ring( true );
                 }
-                if( !row.status.can_build() && !row.status.reason.empty() &&
+                if( !can_build_row && !row.status.reason.empty() &&
                     ImGui::IsItemHovered() && !menu_active ) {
                     ImGui::SetTooltip( "%s", row.status.reason.c_str() );
                 }
@@ -2087,13 +2102,13 @@ auto draw() -> void
                     g_inline_row_actions = selected_actions;
                     ImGui::SameLine();
                     ImGui::PushID( cur );
-                    ImGui::BeginDisabled( menu_active || !row.status.can_build() );
+                    ImGui::BeginDisabled( menu_active || !can_build_row );
                     if( ImGui::SmallButton( _( "建造…" ) ) && !menu_active ) {
-                        confirm_selected_for_placement();
+                        confirm_requested = true;
                     }
                     ImGui::EndDisabled();
                     build_btn_rect = current_item_rect();
-                    if( !row.status.can_build() && !row.status.reason.empty() &&
+                    if( !can_build_row && !row.status.reason.empty() &&
                         ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) && !menu_active ) {
                         ImGui::SetTooltip( "%s", row.status.reason.c_str() );
                     }
@@ -2171,7 +2186,7 @@ auto draw() -> void
             ImGui::BeginDisabled( menu_active || !detail.status.can_build() );
             const auto detail_build_label = std::string( _( "建造…" ) ) + "##detail_build";
             if( ImGui::Button( detail_build_label.c_str(), ImVec2( 120.0f, 0.0f ) ) && !menu_active ) {
-                confirm_selected_for_placement();
+                confirm_requested = true;
             }
             ImGui::EndDisabled();
             g_detail_build_button_rect = current_item_rect();
@@ -2189,9 +2204,8 @@ auto draw() -> void
             ImGui::BeginDisabled( menu_active );
             const auto *fav_label = detail.favorite ? _( "取消收藏" ) : _( "加入收藏" );
             if( ImGui::Button( fav_label ) && !menu_active ) {
-                toggle_favorite_group( detail.group );
+                toggle_favorite_target = detail.group;
                 g_focus = focus_slot::favorite_button;
-                refresh_model();
             }
             ImGui::EndDisabled();
             interaction::hover_cursor( interaction::cursor::hand );
@@ -2356,7 +2370,14 @@ auto draw() -> void
                 } else if( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                            ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ) {
                     g_swallow_enter_text = true;
-                    context_menu_activate_cursor( g_context_menu_query, menu_items );
+                    const auto cursor = g_context_menu_cursor;
+                    if( context_menu_entry_enabled( menu_items, cursor ) ) {
+                        if( cursor < static_cast<int>( menu_items.size() ) ) {
+                            pending_menu_action = menu_items[static_cast<std::size_t>( cursor )].id;
+                            pending_menu_query = g_context_menu_query;
+                        }
+                        g_context_menu_close_requested = true;
+                    }
                 }
             }
             const auto *cancel_label = _( "取消" );
@@ -2424,7 +2445,8 @@ auto draw() -> void
                             0.0f, 0, 1.5f );
                     }
                     if( chosen && !close_requested && item.enabled ) {
-                        activate_row_action( g_context_menu_query, item.id );
+                        pending_menu_action = item.id;
+                        pending_menu_query = g_context_menu_query;
                         g_context_menu_close_requested = true;
                         close_requested = true;
                     }
@@ -2533,6 +2555,18 @@ auto draw() -> void
     }
 
     ImGui::End();
+
+    // Execute deferred frame-mutating / panel-closing actions after ImGui::End()
+    // so no widget loop or detail section can observe cleared state or dangling refs.
+    if( toggle_favorite_target.has_value() ) {
+        toggle_favorite_group( *toggle_favorite_target );
+        refresh_model();
+    }
+    if( pending_menu_action.has_value() ) {
+        activate_row_action( pending_menu_query, *pending_menu_action );
+    } else if( confirm_requested ) {
+        confirm_selected_for_placement();
+    }
 }
 
 } // namespace construction
