@@ -1,4 +1,5 @@
 #include "cata_imgui_ui2.h"
+#include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_craft.h"
@@ -22,9 +23,15 @@
 namespace ui2
 {
 
+auto is_enabled() -> bool
+{
+    return ui2::settings::ui2_enabled();
+}
+
 void reset_session()
 {
     ui2::shell::reset_session();
+    ui2::activate::reset_session();
     ui2::aim::reset_session();
     ui2::gear::reset_session();
     ui2::slash::reset_session();
@@ -55,7 +62,8 @@ auto has_pending_deferred_action() -> bool
            ui2::trade::has_deferred_action() ||
            ui2::veh::has_deferred_action() ||
            ui2::world::has_request() ||
-           ui2::pickup_panel::has_deferred_action();
+           ui2::pickup_panel::has_deferred_action() ||
+           ui2::activate::has_deferred_action();
 }
 
 void draw()
@@ -91,6 +99,8 @@ void draw()
     ui2::mapview::draw();
     // Stage 1b pickup reskin: same model and actions, drawn as an ImGui panel.
     ui2::pickup_panel::draw();
+    // Phase B-2 activate/use item (`a`) panel.
+    ui2::activate::draw();
     // Settings overlay last: it floats above whichever panel is open and is the
     // one window both the shell bar and the item panel's F1 table open.
     ui2::settings::draw();

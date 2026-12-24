@@ -25,6 +25,7 @@
 
 #if defined(TILES)
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_prompt.h"
 #endif
 
 #if defined(__ANDROID__)
@@ -1076,6 +1077,10 @@ void uilist::query( bool loop, int timeout )
     ret = UILIST_WAIT_INPUT;
 
 #if defined(TILES)
+    if( ui2::menu::should_use_ui2_menu( *this, { .loop = loop, .timeout = timeout } ) ) {
+        ret = ui2::menu::run_uilist( *this, { .loop = loop, .timeout = timeout } );
+        return;
+    }
     // Legacy uilist popups (craft component selection, item selection, etc.)
     // must own the mouse/keyboard while visible. Hide the UI2 shell for the
     // duration of the modal loop and restore it afterwards.

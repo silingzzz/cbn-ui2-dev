@@ -29,6 +29,8 @@ void load_tileset();
 void rescale_tileset( float size );
 bool save_screenshot( const std::string &file_path );
 void toggle_fullscreen_window();
+/// Repaint the SDL display buffer and present it, including the ImGui overlay.
+void refresh_display();
 extern void repoint_overmap_tilecontext();
 struct window_dimensions {
     point scaled_font_size;

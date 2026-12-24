@@ -7,6 +7,9 @@
 namespace ui2
 {
 
+/// True when UI 2.0 is enabled in options (`IMGUI_PROTOTYPE`).
+auto is_enabled() -> bool;
+
 /// Draw the UI 2.0 platform shell and business panels. Must be called inside
 /// an ImGui frame (between NewFrame and Render).
 void draw();

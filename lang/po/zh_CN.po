@@ -311214,6 +311214,250 @@ msgstr "激活当前焦点按钮（搬运 / 旧版界面）"
 msgid "关闭右键菜单/键位表，或退出过滤/关闭面板"
 msgstr "关闭右键菜单/键位表，或退出过滤/关闭面板"
 
+#: src/cata_imgui_ui2_activate.cpp:193
+msgid "穿戴"
+msgstr "穿戴"
+
+#: src/cata_imgui_ui2_activate.cpp:195
+msgid "背包"
+msgstr "背包"
+
+#: src/cata_imgui_ui2_activate.cpp:197
+msgid "地面"
+msgstr "地面"
+
+#: src/cata_imgui_ui2_activate.cpp:199
+msgid "载具"
+msgstr "载具"
+
+#: src/cata_imgui_ui2_activate.cpp:201
+msgid "内置"
+msgstr "内置"
+
+#: src/cata_imgui_ui2_activate.cpp:507
+msgid "该物品当前不可使用"
+msgstr "该物品当前不可使用"
+
+#: src/cata_imgui_ui2_activate.cpp:520
+#, c-format
+msgid "准备使用：%s"
+msgstr "准备使用：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:544
+msgid "已在右侧定位物品详情"
+msgstr "已在右侧定位物品详情"
+
+#: src/cata_imgui_ui2_activate.cpp:673
+msgid "全部"
+msgstr "全部"
+
+#: src/cata_imgui_ui2_activate.cpp:675
+msgid "工具与电子"
+msgstr "工具与电子"
+
+#: src/cata_imgui_ui2_activate.cpp:677
+msgid "消耗品"
+msgstr "消耗品"
+
+#: src/cata_imgui_ui2_activate.cpp:679
+msgid "穿戴与武器"
+msgstr "穿戴与武器"
+
+#: src/cata_imgui_ui2_activate.cpp:708
+msgid "查看详情"
+msgstr "查看详情"
+
+#: src/cata_imgui_ui2_activate.cpp:747
+msgid "键位表 · Esc 关闭，不离开激活物品面板"
+msgstr "键位表 · Esc 关闭，不离开激活物品面板"
+
+#: src/cata_imgui_ui2_activate.cpp:750
+msgid "选择与激活"
+msgstr "选择与激活"
+
+#: src/cata_imgui_ui2_activate.cpp:751
+msgid "过滤与面板"
+msgstr "过滤与面板"
+
+#: src/cata_imgui_ui2_activate.cpp:776
+msgid "关闭后选中行、分类与过滤状态保持不变。"
+msgstr "关闭后选中行、分类与过滤状态保持不变。"
+
+#: src/cata_imgui_ui2_activate.cpp:995
+#, c-format
+msgid "地面 · %s"
+msgstr "地面 · %s"
+
+#: src/cata_imgui_ui2_activate.cpp:1034
+#, c-format
+msgid "载具 · %s"
+msgstr "载具 · %s"
+
+#: src/cata_imgui_ui2_activate.cpp:1229
+msgid "该物品已不可用，取消激活。"
+msgstr "该物品已不可用，取消激活。"
+
+#: src/cata_imgui_ui2_activate.cpp:1238
+msgid "该物品当前已不可用，取消激活。"
+msgstr "该物品当前已不可用，取消激活。"
+
+#: src/cata_imgui_ui2_activate.cpp:1255
+msgid "该物品已移走或失效，取消激活。"
+msgstr "该物品已移走或失效，取消激活。"
+
+#: src/cata_imgui_ui2_activate.cpp:1350
+msgid "未选择物品"
+msgstr "未选择物品"
+
+#: src/cata_imgui_ui2_activate.cpp:1359
+msgid "使用/激活"
+msgstr "使用/激活"
+
+#: src/cata_imgui_ui2_activate.cpp:1421
+msgid "上移选中物品"
+msgstr "上移选中物品"
+
+#: src/cata_imgui_ui2_activate.cpp:1429
+msgid "下移选中物品"
+msgstr "下移选中物品"
+
+#: src/cata_imgui_ui2_activate.cpp:1437
+msgid "向上翻页"
+msgstr "向上翻页"
+
+#: src/cata_imgui_ui2_activate.cpp:1445
+msgid "向下翻页"
+msgstr "向下翻页"
+
+#: src/cata_imgui_ui2_activate.cpp:1469
+msgid "上一分类页签"
+msgstr "上一分类页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1470
+msgid "左页签"
+msgstr "左页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1477
+msgid "下一分类页签"
+msgstr "下一分类页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1478
+msgid "右页签"
+msgstr "右页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1484
+msgid "字母"
+msgstr "字母"
+
+#: src/cata_imgui_ui2_activate.cpp:1485
+msgid "按物品热键（invlet）直接激活"
+msgstr "按物品热键（invlet）直接激活"
+
+#: src/cata_imgui_ui2_activate.cpp:1486
+msgid "热键直选"
+msgstr "热键直选"
+
+#: src/cata_imgui_ui2_activate.cpp:1493
+msgid "使用/激活当前物品或触发聚焦控件"
+msgstr "使用/激活当前物品或触发聚焦控件"
+
+#: src/cata_imgui_ui2_activate.cpp:1501
+msgid "在页签、过滤框、列表、操作按钮间切换焦点"
+msgstr "在页签、过滤框、列表、操作按钮间切换焦点"
+
+#: src/cata_imgui_ui2_activate.cpp:1509
+msgid "打开或关闭本面板键位表"
+msgstr "打开或关闭本面板键位表"
+
+#: src/cata_imgui_ui2_activate.cpp:1517
+msgid "依次关闭右键菜单、键位表、退出过滤或关闭面板"
+msgstr "依次关闭右键菜单、键位表、退出过滤或关闭面板"
+
+#: src/cata_imgui_ui2_activate.cpp:1525
+msgid "隐藏 UI2 覆盖层并返回地图"
+msgstr "隐藏 UI2 覆盖层并返回地图"
+
+#: src/cata_imgui_ui2_activate.cpp:2025
+msgid "激活 / 使用物品"
+msgstr "激活 / 使用物品"
+
+#: src/cata_imgui_ui2_activate.cpp:2039
+#, c-format
+msgid "当前显示 %d 项（可用 %d 项 / 总计 %d 项）"
+msgstr "当前显示 %d 项（可用 %d 项 / 总计 %d 项）"
+
+#: src/cata_imgui_ui2_activate.cpp:2044
+msgid "关闭 (Esc)"
+msgstr "关闭 (Esc)"
+
+#: src/cata_imgui_ui2_activate.cpp:2095
+msgid "搜索过滤："
+msgstr "搜索过滤："
+
+#: src/cata_imgui_ui2_activate.cpp:2101
+msgid "清空"
+msgstr "清空"
+
+#: src/cata_imgui_ui2_activate.cpp:2109
+msgid "按名称、动作、来源或分类筛选…"
+msgstr "按名称、动作、来源或分类筛选…"
+
+#: src/cata_imgui_ui2_activate.cpp:2158
+msgid "你没有任何可以使用的物品。"
+msgstr "你没有任何可以使用的物品。"
+
+#: src/cata_imgui_ui2_activate.cpp:2160
+msgid "当前分类或过滤条件下没有匹配的可使用物品。"
+msgstr "当前分类或过滤条件下没有匹配的可使用物品。"
+
+#: src/cata_imgui_ui2_activate.cpp:2186
+msgid "不可用"
+msgstr "不可用"
+
+#: src/cata_imgui_ui2_activate.cpp:2290
+#, c-format
+msgid "热键：%c · 来源：%s"
+msgstr "热键：%c · 来源：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2293
+#, c-format
+msgid "来源：%s"
+msgstr "来源：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2296
+#, c-format
+msgid "动作：%s"
+msgstr "动作：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2299
+#, c-format
+msgid "不可用：%s"
+msgstr "不可用：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2328
+msgid "无更多物品说明。"
+msgstr "无更多物品说明。"
+
+#: src/cata_imgui_ui2_activate.cpp:2331
+msgid "选择左侧物品查看详情与激活说明。"
+msgstr "选择左侧物品查看详情与激活说明。"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "是"
+msgstr "是"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "否"
+msgstr "否"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "过滤选项…"
+msgstr "过滤选项…"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "无匹配项"
+msgstr "无匹配项"
+
 #: src/cata_imgui_ui2_construction.cpp:215
 msgid "可建"
 msgstr "可建"
@@ -311290,10 +311534,6 @@ msgstr "附近缺少前置地形或设施：%s"
 #: src/cata_imgui_ui2_construction.cpp:498
 msgid "未找到可用的施工阶段"
 msgstr "未找到可用的施工阶段"
-
-#: src/cata_imgui_ui2_construction.cpp:521
-msgid "全部"
-msgstr "全部"
 
 #: src/cata_imgui_ui2_construction.cpp:526
 msgid "仅可建造"
@@ -311415,169 +311655,169 @@ msgstr "输入施工搜索关键词…"
 msgid "施工建造"
 msgstr "施工建造"
 
-#: src/cata_imgui_ui2_construction.cpp:1981
+#: src/cata_imgui_ui2_construction.cpp:1993
 msgid "搜索施工名称 / 材料 / 工具…"
 msgstr "搜索施工名称 / 材料 / 工具…"
 
-#: src/cata_imgui_ui2_construction.cpp:1993
+#: src/cata_imgui_ui2_construction.cpp:2005
 msgid "仅看可建造"
 msgstr "仅看可建造"
 
-#: src/cata_imgui_ui2_construction.cpp:2002
+#: src/cata_imgui_ui2_construction.cpp:2014
 #, c-format
 msgid "配方 %d / %d"
 msgstr "配方 %d / %d"
 
-#: src/cata_imgui_ui2_construction.cpp:2008
+#: src/cata_imgui_ui2_construction.cpp:2020
 msgid "旧版施工界面…"
 msgstr "旧版施工界面…"
 
-#: src/cata_imgui_ui2_construction.cpp:2045
+#: src/cata_imgui_ui2_construction.cpp:2057
 msgid "（没有匹配的施工配方）"
 msgstr "（没有匹配的施工配方）"
 
-#: src/cata_imgui_ui2_construction.cpp:2091
+#: src/cata_imgui_ui2_construction.cpp:2106
 msgid "建造…"
 msgstr "建造…"
 
-#: src/cata_imgui_ui2_construction.cpp:2157
+#: src/cata_imgui_ui2_construction.cpp:2172
 msgid "请在左侧选择一个施工配方。"
 msgstr "请在左侧选择一个施工配方。"
 
-#: src/cata_imgui_ui2_construction.cpp:2161
+#: src/cata_imgui_ui2_construction.cpp:2176
 #, c-format
 msgid "分类：%s ｜ 来源：%s"
 msgstr "分类：%s ｜ 来源：%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2162
+#: src/cata_imgui_ui2_construction.cpp:2177
 msgid "其他"
 msgstr "其他"
 
-#: src/cata_imgui_ui2_construction.cpp:2165
+#: src/cata_imgui_ui2_construction.cpp:2180
 #, c-format
 msgid "状态：%s%s%s"
 msgstr "状态：%s%s%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2190
+#: src/cata_imgui_ui2_construction.cpp:2205
 msgid "取消收藏"
 msgstr "取消收藏"
 
-#: src/cata_imgui_ui2_construction.cpp:2190
+#: src/cata_imgui_ui2_construction.cpp:2205
 msgid "加入收藏"
 msgstr "加入收藏"
 
-#: src/cata_imgui_ui2_construction.cpp:2204
+#: src/cata_imgui_ui2_construction.cpp:2218
 #, c-format
 msgid "阶段/变体 #%d：%s"
 msgstr "阶段/变体 #%d：%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2207
+#: src/cata_imgui_ui2_construction.cpp:2221
 #, c-format
 msgid "产物：%s"
 msgstr "产物：%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2214
+#: src/cata_imgui_ui2_construction.cpp:2228
 msgid "不可破坏"
 msgstr "不可破坏"
 
-#: src/cata_imgui_ui2_construction.cpp:2216
+#: src/cata_imgui_ui2_construction.cpp:2230
 #, c-format
 msgid "移动消耗：%d ｜ 破坏强度：%s"
 msgstr "移动消耗：%d ｜ 破坏强度：%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2221
+#: src/cata_imgui_ui2_construction.cpp:2235
 #, c-format
 msgid "前置地形/设施：%s（%s）"
 msgstr "前置地形/设施：%s（%s）"
 
-#: src/cata_imgui_ui2_construction.cpp:2223
+#: src/cata_imgui_ui2_construction.cpp:2237
 msgid "附近满足"
 msgstr "附近满足"
 
-#: src/cata_imgui_ui2_construction.cpp:2223
+#: src/cata_imgui_ui2_construction.cpp:2237
 msgid "附近缺少"
 msgstr "附近缺少"
 
-#: src/cata_imgui_ui2_construction.cpp:2233
+#: src/cata_imgui_ui2_construction.cpp:2247
 #, c-format
 msgid "地形标签要求：%s"
 msgstr "地形标签要求：%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2236
+#: src/cata_imgui_ui2_construction.cpp:2250
 #, c-format
 msgid "说明：%s"
 msgstr "说明：%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2239
+#: src/cata_imgui_ui2_construction.cpp:2253
 #, c-format
 msgid "预计耗时：%s"
 msgstr "预计耗时：%s"
 
-#: src/cata_imgui_ui2_construction.cpp:2244
+#: src/cata_imgui_ui2_construction.cpp:2258
 msgid "技能要求："
 msgstr "技能要求："
 
-#: src/cata_imgui_ui2_construction.cpp:2246
+#: src/cata_imgui_ui2_construction.cpp:2260
 msgid "无需技能"
 msgstr "无需技能"
 
-#: src/cata_imgui_ui2_construction.cpp:2251
+#: src/cata_imgui_ui2_construction.cpp:2265
 #, c-format
 msgid "  • %s：需要 %d 级（当前 %d 级）"
 msgstr "  • %s：需要 %d 级（当前 %d 级）"
 
-#: src/cata_imgui_ui2_construction.cpp:2258
+#: src/cata_imgui_ui2_construction.cpp:2272
 msgid "工具与品质要求："
 msgstr "工具与品质要求："
 
-#: src/cata_imgui_ui2_construction.cpp:2260
+#: src/cata_imgui_ui2_construction.cpp:2274
 msgid "无需工具"
 msgstr "无需工具"
 
-#: src/cata_imgui_ui2_construction.cpp:2265
+#: src/cata_imgui_ui2_construction.cpp:2279
 #, c-format
 msgid "  • %s %d 级（需 %d 件，当前最高 %d 级）"
 msgstr "  • %s %d 级（需 %d 件，当前最高 %d 级）"
 
-#: src/cata_imgui_ui2_construction.cpp:2273
+#: src/cata_imgui_ui2_construction.cpp:2287
 msgid " 或 "
 msgstr " 或 "
 
-#: src/cata_imgui_ui2_construction.cpp:2276
+#: src/cata_imgui_ui2_construction.cpp:2290
 #, c-format
 msgid "%s（需 %d，无限）"
 msgstr "%s（需 %d，无限）"
 
-#: src/cata_imgui_ui2_construction.cpp:2279
+#: src/cata_imgui_ui2_construction.cpp:2293
 #, c-format
 msgid "%s（需 %d，已有 %d，缺 %d）"
 msgstr "%s（需 %d，已有 %d，缺 %d）"
 
-#: src/cata_imgui_ui2_construction.cpp:2283
+#: src/cata_imgui_ui2_construction.cpp:2297
 #, c-format
 msgid "%s（需 %d，已有 %d）"
 msgstr "%s（需 %d，已有 %d）"
 
-#: src/cata_imgui_ui2_construction.cpp:2296
+#: src/cata_imgui_ui2_construction.cpp:2310
 msgid "材料消耗："
 msgstr "材料消耗："
 
-#: src/cata_imgui_ui2_construction.cpp:2298
+#: src/cata_imgui_ui2_construction.cpp:2312
 msgid "无需材料"
 msgstr "无需材料"
 
-#: src/cata_imgui_ui2_construction.cpp:2483
+#: src/cata_imgui_ui2_construction.cpp:2505
 msgid "键位表 · Esc 关闭，不离开施工建造面板"
 msgstr "键位表 · Esc 关闭，不离开施工建造面板"
 
-#: src/cata_imgui_ui2_construction.cpp:2486
+#: src/cata_imgui_ui2_construction.cpp:2508
 msgid "分类与焦点"
 msgstr "分类与焦点"
 
-#: src/cata_imgui_ui2_construction.cpp:2487
+#: src/cata_imgui_ui2_construction.cpp:2509
 msgid "施工操作"
 msgstr "施工操作"
 
-#: src/cata_imgui_ui2_construction.cpp:2505
+#: src/cata_imgui_ui2_construction.cpp:2527
 msgid "关闭后选中施工配方、搜索与滚动位置保持不变。"
 msgstr "关闭后选中施工配方、搜索与滚动位置保持不变。"

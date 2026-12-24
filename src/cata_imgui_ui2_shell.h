@@ -28,6 +28,7 @@ enum class panel {
     character,
     pickup,
     construction,
+    activate,
 };
 
 /// Screen rectangle of one shell panel button. Used only by the test observer
