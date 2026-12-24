@@ -2025,6 +2025,16 @@ bool game::handle_action()
         const tripoint_bub_ms target = world_request.target;
         const bool seen = you.sees( target );
         const bool near = square_dist( target.xy(), you.bub_pos().xy() ) <= 1;
+        const auto catalog_block_reason = [&]( ui2::world::action_kind kind ) -> std::string {
+            const std::vector<ui2::world::tile_action_item> items =
+                ui2::world::world_tile_action_catalog( target );
+            const auto found = std::ranges::find( items, kind,
+                                                  &ui2::world::tile_action_item::kind );
+            if( found == items.end() ) {
+                return "当前地块不支持该动作";
+            }
+            return found->enabled ? std::string() : found->reason;
+        };
         switch( world_request.kind ) {
             case ui2::world::action_kind::examine:
                 if( !seen ) {
@@ -2042,7 +2052,7 @@ bool game::handle_action()
                     ui2::world::set_result( "看不到这个地块", true );
                 } else if( !near ) {
                     ui2::world::set_result( "太远，拾取需站在相邻格", true );
-                } else if( get_map().i_at( target ).empty() ) {
+                } else if( pickup::pickup_items_at( target ).empty() ) {
                     ui2::world::set_result( "这里没有可拾取的物品", true );
                 } else if( pickup::uses_imgui_panel() ) {
                     // The reskinned pickup panel draws over the world panel; no
@@ -2111,6 +2121,90 @@ bool game::handle_action()
                         g->u.set_destination( route );
                         ui2::world::set_result( "已开始走向目标地块", false );
                     }
+                }
+                break;
+            case ui2::world::action_kind::unlock:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else {
+                    iexamine::locked_object( get_avatar(), target );
+                    ui2::world::set_result( "已尝试撬锁/解锁", false );
+                }
+                break;
+            case ui2::world::action_kind::move_up:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else {
+                    vertical_move( 1, false );
+                    ui2::world::set_result( "已上楼", false );
+                }
+                break;
+            case ui2::world::action_kind::move_down:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else {
+                    vertical_move( -1, false );
+                    ui2::world::set_result( "已下楼", false );
+                }
+                break;
+            case ui2::world::action_kind::butcher:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else {
+                    butcher();
+                    ui2::world::set_result( "已进入屠宰流程", false );
+                }
+                break;
+            case ui2::world::action_kind::pickup_all:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else {
+                    bool picked_all = false;
+                    {
+#if defined( TILES )
+                        cata_imgui::legacy_popup_scope scope;
+#endif
+                        picked_all = pickup::pick_up_all_at( target );
+                    }
+                    ui2::world::set_result( picked_all ? "已全部拾取" :
+                                            "未能拾取全部物品，详见游戏消息", !picked_all );
+                }
+                break;
+            case ui2::world::action_kind::talk_trade:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else if( npc *who = g->critter_at<npc>( target ) ) {
+                    who->talk_to_u();
+                    ui2::world::set_result( "已开始对话 / 交易", false );
+                } else {
+                    ui2::world::set_result( "这里没有可对话的 NPC", true );
+                }
+                break;
+            case ui2::world::action_kind::control_vehicle:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else {
+                    control_vehicle();
+                    ui2::world::set_result( "已请求控制车辆", false );
+                }
+                break;
+            case ui2::world::action_kind::fire:
+                if( const std::string blocked = catalog_block_reason( world_request.kind );
+                    !blocked.empty() ) {
+                    ui2::world::set_result( blocked, true );
+                } else {
+#if defined( TILES )
+                    cata_imgui::legacy_popup_scope scope;
+#endif
+                    fire();
+                    ui2::world::set_result( "已进入瞄准 / 射击流程", false );
                 }
                 break;
             case ui2::world::action_kind::none:
@@ -2279,10 +2373,24 @@ bool game::handle_action()
             mouse_target = mouse_pos;
 
 #if defined( TILES )
-            if( ui2::world::is_open() ) {
+            const bool world_overlay_open =
+                ui2::world::is_open() && cata_imgui::is_open();
+            if( world_overlay_open ) {
                 // In world inspect, the first click selects, the second click on
                 // the same tile runs the default action, and right click opens
                 // the action menu. Do not run auto-move or the legacy click map.
+                if( act == ACTION_SELECT ) {
+                    ui2::world::on_left_click( *mouse_target );
+                    return false;
+                }
+                if( act == ACTION_SEC_SELECT ) {
+                    ui2::world::on_right_click( *mouse_target );
+                    return false;
+                }
+            } else if( cata_imgui::is_open() ) {
+                // A visible UI2 shell owns map clicks even when the right-side
+                // world companion panel is collapsed, so right click still pops
+                // the one shared tile-action catalog menu.
                 if( act == ACTION_SELECT ) {
                     ui2::world::on_left_click( *mouse_target );
                     return false;

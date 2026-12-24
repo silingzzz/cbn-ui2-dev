@@ -9,6 +9,7 @@
 #include "calendar.h"
 #include "cata_utility.h"
 #include "catacharset.h"
+#include "cata_imgui.h"
 #include "catalua_coord.h"
 #include "catalua_hooks.h"
 #include "catalua_icallback_actor.h"
@@ -2991,6 +2992,11 @@ int burst_penalty( const Character &p, const item &gun, int gun_recoil )
 
 target_handler::trajectory target_ui::run()
 {
+#if defined( TILES )
+    // The aiming loop is a blocking input screen; hide the UI2 overlay while
+    // it owns the keyboard so key events are not swallowed by the world panel.
+    cata_imgui::legacy_popup_scope imgui_gate;
+#endif
     if( mode == TargetMode::Spell && !no_mana && !casting->can_cast( *you ) ) {
         you->add_msg_if_player( m_bad, _( "You don't have enough %s to cast this spell" ),
                                 casting->energy_string() );
