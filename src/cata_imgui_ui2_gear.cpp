@@ -86,6 +86,7 @@ auto container_rejection( const item &dest, const item &child ) -> std::string
 
 #include "avatar.h"
 #include "avatar_action.h"
+#include "bodypart.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_layout.h"
@@ -93,6 +94,7 @@ auto container_rejection( const item &dest, const item &child ) -> std::string
 #include "character.h"
 #include "inventory.h"
 #include "options.h"
+#include "string_formatter.h"
 #include "translations.h"
 
 namespace
@@ -115,6 +117,7 @@ enum class pending_kind {
     take_child,
     use,
     drop,
+    change_side,
 };
 
 struct pending_action {
@@ -662,6 +665,27 @@ void apply_pending()
             }
             break;
         }
+        case pending_kind::change_side: {
+            const auto rows = build_rows();
+            const auto still_worn = std::ranges::any_of( rows, [&it]( const gear_row & row ) {
+                return row.source == aim_row_source::worn && row.ptr == &it;
+            } );
+            if( !still_worn || !you.is_worn( it ) ) {
+                you.add_msg_if_player( m_info, _( "该物品未穿戴，取消换侧。" ) );
+                g_notice = _( "该物品未穿戴，无法换侧" );
+                g_notice_error = true;
+            } else if( !you.change_side( &it ) ) {
+                g_notice = std::string( _( "不能换侧：" ) ) + name;
+                g_notice_error = true;
+            } else {
+                const auto *side_label = it.get_side() == side::LEFT ? _( "左侧" )
+                                         : ( it.get_side() == side::RIGHT ? _( "右侧" ) : "" );
+                g_notice = side_label[0] != '\0'
+                           ? std::string( _( "已换侧：" ) ) + name + "（" + side_label + "）"
+                           : std::string( _( "已换侧：" ) ) + name;
+            }
+            break;
+        }
         default:
             break;
     }
@@ -704,6 +728,8 @@ auto gear_row_action_id_text( row_action_id id ) -> const char *
             return "drop";
         case row_action_id::take_child:
             return "take_child";
+        case row_action_id::change_side:
+            return "change_side";
     }
     return "wield";
 }
@@ -725,6 +751,8 @@ auto gear_row_action_label( row_action_id id ) -> const char *
             return "丢下到地面";
         case row_action_id::take_child:
             return "取出到背包";
+        case row_action_id::change_side:
+            return _( "换侧" );
     }
     return "";
 }
@@ -747,6 +775,8 @@ const row_action_availability & // *NOPAD*
             return states.drop;
         case row_action_id::take_child:
             return states.take_child;
+        case row_action_id::change_side:
+            return states.change_side;
     }
     return states.wield;
 }
@@ -772,6 +802,7 @@ auto row_action_offers( const row_action_query &query ) -> row_action_states
         states.use.reason = "未选中物品";
         states.drop.reason = "未选中物品";
         states.take_child.reason = "未选中物品";
+        states.change_side.reason = "未选中物品";
         return states;
     }
     const bool parented = query.parent != nullptr;
@@ -782,6 +813,7 @@ auto row_action_offers( const row_action_query &query ) -> row_action_states
         states.wear.reason = "需在装备栏顶层（先取出）";
         states.use.reason = "需在装备栏顶层（先取出）";
         states.drop.reason = "需在装备栏顶层（先取出）";
+        states.change_side.reason = "需在装备栏顶层（先取出）";
         const bool liquid = it->made_of( LIQUID );
         states.take_child = { .enabled = !liquid,
                               .reason = liquid ? "液体需倒入合适容器，不能直接取出到背包。" : "" };
@@ -800,6 +832,17 @@ auto row_action_offers( const row_action_query &query ) -> row_action_states
     states.drop = { .enabled = backpack,
                     .reason = backpack ? "" : "需在背包中（先脱下/收起）" };
     states.take_child = { .enabled = false, .reason = "仅容器内子物品" };
+    if( !it->is_sided() ) {
+        states.change_side = { .enabled = false, .reason = _( "该物品不分左右侧" ) };
+    } else if( !worn ) {
+        states.change_side = { .enabled = false, .reason = _( "未穿戴" ) };
+    } else {
+        const auto swap_check = get_avatar().can_swap( *it );
+        states.change_side = {
+            .enabled = swap_check.success(),
+            .reason = swap_check.success() ? "" : swap_check.str(),
+        };
+    }
     return states;
 }
 
@@ -808,7 +851,7 @@ auto row_action_items( const row_action_states &states ) -> std::vector<row_acti
     const row_action_id order[] = {
         row_action_id::wield, row_action_id::unwield, row_action_id::takeoff,
         row_action_id::wear, row_action_id::use, row_action_id::drop,
-        row_action_id::take_child,
+        row_action_id::take_child, row_action_id::change_side,
     };
     std::vector<row_action_item> items;
     items.reserve( std::size( order ) );
@@ -868,6 +911,9 @@ auto activate_row_action( const row_action_query &query, row_action_id id ) -> b
             return true;
         case row_action_id::take_child:
             g_pending = { pending_kind::take_child, it, query.parent, nullptr };
+            return true;
+        case row_action_id::change_side:
+            g_pending = { pending_kind::change_side, it, nullptr, nullptr };
             return true;
     }
     return false;
@@ -1552,6 +1598,10 @@ void draw()
                                  units::to_gram( it.weight() ) / 1000.0,
                                  units::to_milliliter( it.volume() ) / 1000.0,
                                  contents_of( it ).size() );
+            if( it.is_sided() && it.get_side() != side::BOTH ) {
+                const auto *side_text = it.get_side() == side::LEFT ? _( "左侧" ) : _( "右侧" );
+                ImGui::TextDisabled( "%s", string_format( _( "穿戴侧：%s" ), side_text ).c_str() );
+            }
             auto draw_move_combo = [&]() {
                 ImGui::SetNextItemWidth( 240.0f );
                 if( ImGui::BeginCombo( "移入容器", "选择目标容器（含嵌套）" ) ) {
@@ -1628,6 +1678,8 @@ void draw()
                         gear_row_action_item( g_inline_row_actions, row_action_id::use );
                     const row_action_item *drop_item =
                         gear_row_action_item( g_inline_row_actions, row_action_id::drop );
+                    const auto *change_side_item =
+                        gear_row_action_item( g_inline_row_actions, row_action_id::change_side );
                     ImGui::Separator();
                     if( wield_item != nullptr && wield_item->enabled ) {
                         if( ImGui::Button( wield_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
@@ -1657,12 +1709,33 @@ void draw()
                         }
                     }
                     ImGui::Spacing();
-                    if( use_item != nullptr && use_item->enabled ) {
+                    const auto use_drawn = use_item != nullptr && use_item->enabled;
+                    if( use_drawn ) {
                         if( ImGui::Button( use_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
                             activate_row_action( action_query, use_item->id );
                         }
                         if( ImGui::IsItemHovered() ) {
                             ImGui::SetTooltip( "暂让覆盖层给游戏原有使用界面，完成后自动恢复。" );
+                        }
+                    }
+                    if( change_side_item != nullptr ) {
+                        if( use_drawn ) {
+                            ImGui::SameLine();
+                        }
+                        const auto change_side_enabled = change_side_item->enabled;
+                        if( !change_side_enabled ) {
+                            ImGui::BeginDisabled();
+                        }
+                        if( ImGui::Button( change_side_item->label.c_str(),
+                                           ImVec2( 90.0f, 0.0f ) ) ) {
+                            activate_row_action( action_query, change_side_item->id );
+                        }
+                        if( !change_side_enabled ) {
+                            ImGui::EndDisabled();
+                            if( !change_side_item->reason.empty() &&
+                                ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+                                ImGui::SetTooltip( "%s", change_side_item->reason.c_str() );
+                            }
                         }
                     }
                     if( drop_item != nullptr && drop_item->enabled ) {

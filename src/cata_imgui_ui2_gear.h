@@ -88,6 +88,7 @@ enum class row_action_id : std::uint8_t {
     use,
     drop,
     take_child,
+    change_side,
 };
 
 struct row_action_availability {
@@ -104,6 +105,7 @@ struct row_action_states {
     row_action_availability use;
     row_action_availability drop;
     row_action_availability take_child;
+    row_action_availability change_side;
 };
 
 /// Named inputs a row action's availability depends on. A parented child only
