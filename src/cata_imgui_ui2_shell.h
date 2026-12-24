@@ -4,6 +4,8 @@
 
 #if defined( TILES )
 
+#include <vector>
+
 namespace ui2
 {
 namespace shell
@@ -39,9 +41,29 @@ struct panel_button_rect {
 
 using panel_button_observer = void ( * )( const panel_button_rect & );
 
+/// Layout snapshot of the shell top bar from the last drawn frame. Used by
+/// layout tests to verify 1366x768 / 1920x1080 fit with zero horizontal scroll
+/// and non-overlapping tabs.
+struct topbar_layout_state {
+    bool valid = false;
+    float window_x = 0.0f;
+    float window_y = 0.0f;
+    float window_width = 0.0f;
+    float window_height = 0.0f;
+    float scroll_x = 0.0f;
+    float max_scroll_x = 0.0f;
+    bool compact = false;
+    bool wrapped = false;
+    std::vector<panel_button_rect> tab_buttons;
+    std::vector<panel_button_rect> action_buttons;
+};
+
 /// Optional observer invoked for every shell panel button after it is drawn;
 /// null in production. Tests use it to locate the real rendered button.
 void set_panel_button_observer_for_test( panel_button_observer observer );
+
+/// Last drawn shell top-bar geometry and horizontal scroll telemetry.
+auto topbar_layout_for_test() -> const topbar_layout_state &; // *NOPAD*
 
 /// Draw the always-available console while the ImGui overlay is open.
 void draw();

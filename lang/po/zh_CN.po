@@ -311112,3 +311112,63 @@ msgstr "框选中：键盘与鼠标归地图"
 #: src/cata_imgui_ui2_zone.cpp:1144
 msgid "选择区域类型…"
 msgstr "选择区域类型…"
+
+#: src/cata_imgui_ui2_slash.cpp:609
+msgid "确认菜单项"
+msgstr "确认菜单项"
+
+#: src/cata_imgui_ui2_slash.cpp:1468
+msgid "选择上一行物品"
+msgstr "选择上一行物品"
+
+#: src/cata_imgui_ui2_slash.cpp:1471
+msgid "选择下一行物品"
+msgstr "选择下一行物品"
+
+#: src/cata_imgui_ui2_slash.cpp:1474
+msgid "上一页物品"
+msgstr "上一页物品"
+
+#: src/cata_imgui_ui2_slash.cpp:1477
+msgid "下一页物品"
+msgstr "下一页物品"
+
+#: src/cata_imgui_ui2_slash.cpp:1480
+msgid "跳到首项物品"
+msgstr "跳到首项物品"
+
+#: src/cata_imgui_ui2_slash.cpp:1483
+msgid "跳到末项物品"
+msgstr "跳到末项物品"
+
+#: src/cata_imgui_ui2_slash.cpp:1486
+msgid "切换到左栏列表"
+msgstr "切换到左栏列表"
+
+#: src/cata_imgui_ui2_slash.cpp:1487
+msgid "左栏"
+msgstr "左栏"
+
+#: src/cata_imgui_ui2_slash.cpp:1489
+msgid "切换到右栏列表"
+msgstr "切换到右栏列表"
+
+#: src/cata_imgui_ui2_slash.cpp:1490
+msgid "右栏"
+msgstr "右栏"
+
+#: src/cata_imgui_ui2_slash.cpp:1493
+msgid "勾选或取消勾选当前物品"
+msgstr "勾选或取消勾选当前物品"
+
+#: src/cata_imgui_ui2_slash.cpp:1497
+msgid "切换焦点（旧版界面→左过滤→左栏→右过滤→右栏→搬运按钮）"
+msgstr "切换焦点（旧版界面→左过滤→左栏→右过滤→右栏→搬运按钮）"
+
+#: src/cata_imgui_ui2_slash.cpp:1501
+msgid "激活当前焦点按钮（搬运 / 旧版界面）"
+msgstr "激活当前焦点按钮（搬运 / 旧版界面）"
+
+#: src/cata_imgui_ui2_slash.cpp:1508
+msgid "关闭右键菜单/键位表，或退出过滤/关闭面板"
+msgstr "关闭右键菜单/键位表，或退出过滤/关闭面板"

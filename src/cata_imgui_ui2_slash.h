@@ -5,6 +5,7 @@
 #if defined( TILES )
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -113,10 +114,155 @@ auto context_menu_open() -> bool;
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;
 auto inline_row_action_query_for_test() -> row_action_query;
 
-/// Event-layer routing for the right-click menu and its input isolation.
+/// Event-layer routing for the panel experience layer and right-click menu.
 auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
+auto handle_key_event( int sdl_key, bool shift, bool num_lock, bool repeat ) -> bool;
+auto handle_escape( bool text_input ) -> bool;
 auto handle_text( const char *text ) -> bool;
 auto handle_wheel( float delta ) -> bool;
+
+/// Groups keep the key bar's order fixed (navigation, list/focus, panel). A
+/// context change only adds or removes entries inside a group, so the line
+/// never re-shuffles under the player's eyes.
+enum class key_group : std::uint8_t {
+    nav = 0,
+    list = 1,
+    panel = 2,
+};
+
+/// One key this panel really handles. The catalog is the single record the key
+/// bar, the F1 table and the dispatch all read, so a displayed key cannot drift
+/// from a handled one.
+enum class key_id : std::uint8_t {
+    nav_up,
+    nav_down,
+    page_prev,
+    page_next,
+    first_row,
+    last_row,
+    pane_left,
+    pane_right,
+    toggle_check,
+    focus_next,
+    activate_focus,
+    help_keys,
+    dismiss,
+    hide_overlay,
+    /// The F1 table's last row. It is not a key: it opens the shared legacy
+    /// global keybindings screen, so the bar and the dispatch never own it.
+    all_bindings,
+};
+
+/// One catalog entry. `sdl_key` is the SDL key the event layer maps to this
+/// entry (0 for the table-only `all_bindings` row).
+struct key_entry {
+    key_id id = key_id::dismiss;
+    key_group group = key_group::panel;
+    std::string label;
+    std::string action;
+    std::string bar_action;
+    int sdl_key = 0;
+    std::string hint;
+    auto operator==( const key_entry & ) const -> bool = default;
+};
+
+/// Tab walks this fixed order and wraps around; unavailable transfer buttons
+/// are skipped automatically.
+enum class focus_slot : std::uint8_t {
+    legacy = 0,
+    left_filter = 1,
+    left_list = 2,
+    right_filter = 3,
+    right_list = 4,
+    move_checked_lr = 5,
+    move_checked_rl = 6,
+    move_all_lr = 7,
+    move_all_rl = 8,
+};
+
+/// What the bar shows this frame. Every flag mirrors a dispatch predicate, so
+/// the bar only advertises keys the same frame really handles.
+struct keybar_context {
+    bool active_pane_has_rows = false;
+    bool left_has_checked = false;
+    bool right_has_checked = false;
+    bool left_has_rows = false;
+    bool right_has_rows = false;
+    bool filter_focused = false;
+    bool help_open = false;
+    bool menu_open = false;
+    focus_slot focus = focus_slot::left_list;
+};
+
+/// What one key asks the panel to do. `none` means the bar hides it too.
+enum class key_effect : int {
+    none = 0,
+    changed,
+    activate,
+    help,
+    dismiss,
+    /// Consumed by the overlay layer (F10) before the panel dispatch sees it.
+    overlay,
+};
+
+/// Single-source key catalog shared by the keybar, F1 table and handle_key().
+auto key_catalog() -> std::vector<key_entry>;
+auto key_table_entries() -> std::vector<key_entry>;
+auto key_handles( key_id id, const keybar_context &context ) -> bool;
+auto key_dispatch_effect( key_id id, const keybar_context &context ) -> key_effect;
+auto keybar_entries( const keybar_context &context ) -> std::vector<key_entry>;
+auto keybar_text( const keybar_context &context ) -> std::string;
+auto keybar_context_now() -> keybar_context;
+auto key_for_key( int sdl_key, bool shift, const keybar_context &context )
+-> std::optional<key_id>;
+auto keybar_shown_text() -> std::string;
+auto keys_help_open() -> bool;
+
+/// The F1 table's last row: opens the shared legacy global keybindings screen.
+auto key_table_all_bindings() -> key_entry;
+auto activate_key_table_all_bindings() -> void;
+auto all_bindings_pending() -> bool;
+auto reopen_key_table_after_all_bindings() -> void;
+
+/// Focus ring queries and helpers.
+auto focus_order() -> std::vector<focus_slot>;
+auto focus_enabled( focus_slot slot, const keybar_context &context ) -> bool;
+auto cycle_focus( focus_slot current, bool backwards, const keybar_context &context )
+-> focus_slot;
+auto focused_slot() -> focus_slot;
+auto focus_ring_visible() -> bool;
+auto active_pane_index() -> int;
+
+/// Deterministic filter hooks for tests.
+auto set_filter_for_test( int pane, const std::string &query ) -> void;
+auto filter_text_for_test( int pane ) -> std::string;
+
+/// Screen-space rectangle captured from the last drawn frame for layout tests.
+struct layout_rect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    auto valid() const -> bool;
+    auto intersects( const layout_rect &other ) const -> bool;
+};
+
+struct panel_layout {
+    layout_rect panel;
+    layout_rect legacy_button;
+    layout_rect body;
+    layout_rect left_pane;
+    layout_rect right_pane;
+    layout_rect left_filter;
+    layout_rect right_filter;
+    layout_rect left_list;
+    layout_rect right_list;
+    layout_rect action_bar;
+    layout_rect status_area;
+    layout_rect keybar;
+};
+
+auto last_layout() -> panel_layout;
 
 /// Test hook: in-place panel state, used to assert the return-from-native
 /// cleanup (stale checks and notice must not survive the old screen).

@@ -10,12 +10,16 @@
 // collides with ImGui's own DebugLog declaration.
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #endif
 
 #include "aim_action.h"
 #include "avatar.h"
 #include "catch/catch.hpp"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
+#include "cata_imgui_ui2_all_bindings.h"
+#include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_slash.h"
 #include "detached_ptr.h"
 #include "enums.h"
@@ -24,11 +28,13 @@
 #include "item.h"
 #include "item_contents.h"
 #include "map/map.h"
+#include "options_helpers.h"
 #include "player_helpers.h"
 #include "slash_inventory.h"
 #include "state_helpers.h"
 #include "translations.h"
 #include "type_id.h"
+#include "ui2_runtime_fixture.h"
 #include "vehicle/vehicle.h"
 #include "vehicle/vpart_position.h"
 
@@ -1662,6 +1668,591 @@ TEST_CASE( "slash context menu clamps inside 1920x1080 and 1366x768 displays",
         frame();
         frame();
         CHECK_FALSE( ui2::slash::context_menu_state_for_test().open );
+    }
+}
+
+namespace
+{
+
+struct slash_ux_scope {
+    bool was_overlay = cata_imgui::is_open();
+
+    slash_ux_scope() {
+        ui2::list::set_row_draw_observer_for_test( nullptr );
+        ui2::shell::set_panel_button_observer_for_test( nullptr );
+        ui2::all_bindings::abandon_request();
+        ui2::all_bindings::take_reopen_request();
+        ui2::slash::set_open( false );
+        ui2::reset_session();
+        clear_all_state();
+    }
+
+    ~slash_ux_scope() {
+        ui2::list::set_row_draw_observer_for_test( nullptr );
+        ui2::shell::set_panel_button_observer_for_test( nullptr );
+        ui2::all_bindings::abandon_request();
+        ui2::all_bindings::take_reopen_request();
+        ui2::slash::set_open( false );
+        ui2::reset_session();
+        if( cata_imgui::initialized() && cata_imgui::is_open() != was_overlay ) {
+            cata_imgui::toggle();
+        }
+        clear_all_state();
+    }
+
+    slash_ux_scope( const slash_ux_scope & ) = delete;
+    auto operator=( const slash_ux_scope & ) -> slash_ux_scope & = delete;
+};
+
+auto button_rects_overlap( const ui2::shell::panel_button_rect &a,
+                           const ui2::shell::panel_button_rect &b ) -> bool
+{
+    constexpr float eps = 0.5f;
+    return a.x + a.width > b.x + eps && b.x + b.width > a.x + eps &&
+           a.y + a.height > b.y + eps && b.y + b.height > a.y + eps;
+}
+
+auto slash_rect_contains( const ui2::slash::layout_rect &outer,
+                          const ui2::slash::layout_rect &inner ) -> bool
+{
+    constexpr float tol = 0.5f;
+    return inner.x >= outer.x - tol &&
+           inner.y >= outer.y - tol &&
+           inner.x + inner.width <= outer.x + outer.width + tol &&
+           inner.y + inner.height <= outer.y + outer.height + tol;
+}
+
+auto find_slash_active_window( const char *needle ) -> ImGuiWindow *
+{
+    if( ImGui::GetCurrentContext() == nullptr ) {
+        return nullptr;
+    }
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( window != nullptr && window->Active &&
+            std::string( window->Name ).find( needle ) != std::string::npos ) {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<ui2::list::row_layout> g_slash_observed_rows;
+
+auto observe_slash_row_layout( const ui2::list::row_layout &layout ) -> void
+{
+    g_slash_observed_rows.push_back( layout );
+}
+
+auto press_slash_tab_until( ui2::slash::focus_slot target ) -> void
+{
+    for( int step = 0; step < 24 && ui2::slash::focused_slot() != target; ++step ) {
+        REQUIRE( ui2::slash::handle_key( SDLK_TAB, false, false ) );
+    }
+    REQUIRE( ui2::slash::focused_slot() == target );
+}
+
+auto send_runtime_key( ui2_test::cata_imgui_runtime_fixture &runtime, SDL_Keycode key,
+                       SDL_Scancode scancode, SDL_Keymod mod = SDL_KMOD_NONE ) -> bool
+{
+    const SDL_Event down = ui2_test::make_key_event( runtime.window, SDL_EVENT_KEY_DOWN,
+                            key, scancode, false, mod );
+    const bool consumed = cata_imgui::process_event( down );
+    runtime.render();
+    const SDL_Event up = ui2_test::make_key_event( runtime.window, SDL_EVENT_KEY_UP,
+                          key, scancode, false, mod );
+    cata_imgui::process_event( up );
+    runtime.render();
+    return consumed;
+}
+
+auto send_runtime_click( ui2_test::cata_imgui_runtime_fixture &runtime, float x, float y ) -> bool
+{
+    const SDL_Event move = ui2_test::make_mouse_motion( runtime.window, x, y );
+    const bool move_owned = cata_imgui::process_event( move );
+    runtime.render();
+    const SDL_Event down = ui2_test::make_mouse_button( runtime.window, true, x, y );
+    const bool down_owned = cata_imgui::process_event( down );
+    runtime.render();
+    const SDL_Event up = ui2_test::make_mouse_button( runtime.window, false, x, y );
+    const bool up_owned = cata_imgui::process_event( up );
+    runtime.render();
+    runtime.render();
+    return move_owned && down_owned && up_owned;
+}
+
+} // namespace
+
+TEST_CASE( "ui2 shell topbar fits 1366x768 and 1920x1080 without horizontal scroll or overlap",
+           "[ui][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    prepare_world();
+    slash_imgui_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+
+    for( const ImVec2 display : { ImVec2( 1366.0f, 768.0f ), ImVec2( 1920.0f, 1080.0f ) } ) {
+        for( const float font_scale : { 1.0f, 1.25f } ) {
+            INFO( "display " << display.x << "x" << display.y << " scale=" << font_scale );
+            io.DisplaySize = display;
+            ImGui::GetStyle().FontScaleMain = font_scale;
+            ui2::shell::set_shell_bar_visible( true );
+            for( int frame = 0; frame < 3; ++frame ) {
+                ImGui::NewFrame();
+                ui2::shell::draw();
+                ImGui::EndFrame();
+            }
+
+            const ui2::shell::topbar_layout_state &bar = ui2::shell::topbar_layout_for_test();
+            REQUIRE( bar.valid );
+            CHECK( bar.scroll_x == Approx( 0.0f ) );
+            CHECK( bar.max_scroll_x == Approx( 0.0f ) );
+            CHECK( bar.window_x >= 0.0f );
+            CHECK( bar.window_x + bar.window_width <= display.x + 0.5f );
+            CHECK( bar.window_y >= 0.0f );
+            CHECK( bar.window_y + bar.window_height <= display.y + 0.5f );
+            REQUIRE( bar.tab_buttons.size() == 11 );
+            REQUIRE( bar.action_buttons.size() == 3 );
+
+            std::vector<ui2::shell::panel_button_rect> all_buttons = bar.tab_buttons;
+            all_buttons.insert( all_buttons.end(), bar.action_buttons.begin(),
+                                bar.action_buttons.end() );
+            for( std::size_t i = 0; i < all_buttons.size(); ++i ) {
+                const auto &btn = all_buttons[i];
+                CHECK( btn.width > 0.0f );
+                CHECK( btn.height > 0.0f );
+                CHECK( btn.x >= bar.window_x - 0.5f );
+                CHECK( btn.x + btn.width <= display.x + 0.5f );
+                CHECK( btn.x + btn.width <= bar.window_x + bar.window_width + 0.5f );
+                CHECK( btn.y >= bar.window_y - 0.5f );
+                CHECK( btn.y + btn.height <= bar.window_y + bar.window_height + 0.5f );
+                for( std::size_t j = i + 1; j < all_buttons.size(); ++j ) {
+                    CHECK_FALSE( button_rects_overlap( btn, all_buttons[j] ) );
+                }
+            }
+        }
+    }
+    ImGui::GetStyle().FontScaleMain = 1.0f;
+}
+
+TEST_CASE( "ui2 shell topbar click at 1366x768 opens slash panel and real SDL keys work",
+           "[slash][ui][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    prepare_world( true );
+    avatar &you = get_avatar();
+    you.i_add( item::spawn( "bandages" ) );
+    you.i_add( item::spawn( "hammer" ) );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+    runtime.render();
+    runtime.render();
+
+    const ui2::shell::topbar_layout_state &bar = ui2::shell::topbar_layout_for_test();
+    REQUIRE( bar.valid );
+    CHECK( bar.scroll_x == Approx( 0.0f ) );
+    CHECK( bar.max_scroll_x == Approx( 0.0f ) );
+    CHECK( bar.window_x + bar.window_width <= 1366.5f );
+
+    const auto slash_tab = std::ranges::find( bar.tab_buttons, ui2::shell::panel::slash,
+                           &ui2::shell::panel_button_rect::target );
+    REQUIRE( slash_tab != bar.tab_buttons.end() );
+    CHECK( slash_tab->x + slash_tab->width <= 1366.5f );
+    REQUIRE( send_runtime_click( runtime, slash_tab->x + slash_tab->width * 0.5f,
+                                 slash_tab->y + slash_tab->height * 0.5f ) );
+    REQUIRE( ui2::shell::active() == ui2::shell::panel::slash );
+    REQUIRE( ui2::slash::is_open() );
+    CHECK( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_list );
+    CHECK_FALSE( ui2::slash::keybar_shown_text().empty() );
+
+    // Real F1 opens the key table; real Esc closes only the key table.
+    REQUIRE( send_runtime_key( runtime, SDLK_F1, SDL_SCANCODE_F1 ) );
+    CHECK( ui2::slash::keys_help_open() );
+    CHECK( find_slash_active_window( "键位表" ) != nullptr );
+    REQUIRE( send_runtime_key( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    CHECK_FALSE( ui2::slash::keys_help_open() );
+    CHECK( ui2::slash::is_open() );
+
+    // Real Shift+Tab lands on left filter; real Esc leaves filter without closing panel;
+    // second real Esc closes the slash panel back to the shell bar.
+    REQUIRE( send_runtime_key( runtime, SDLK_TAB, SDL_SCANCODE_TAB, SDL_KMOD_SHIFT ) );
+    CHECK( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_filter );
+    REQUIRE( send_runtime_key( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    CHECK( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_list );
+    CHECK( ui2::slash::is_open() );
+    REQUIRE( send_runtime_key( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    CHECK_FALSE( ui2::slash::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::none );
+}
+
+TEST_CASE( "slash keybar and F1 key table stay single-source across all contexts",
+           "[slash][ui][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    namespace sl = ui2::slash;
+
+    const std::vector<sl::key_entry> catalog = sl::key_catalog();
+    const std::vector<sl::key_entry> table = sl::key_table_entries();
+    REQUIRE( catalog == table );
+    REQUIRE_FALSE( catalog.empty() );
+
+    const sl::key_entry footer = sl::key_table_all_bindings();
+    CHECK( catalog.back() == footer );
+    CHECK( footer.id == sl::key_id::all_bindings );
+    CHECK( footer.action == ui2::all_bindings::action_text() );
+    CHECK( footer.hint == ui2::all_bindings::hint_text() );
+    CHECK( footer.sdl_key == 0 );
+
+    const sl::keybar_context left_list_ctx{
+        .active_pane_has_rows = true,
+        .left_has_checked = false,
+        .right_has_checked = false,
+        .left_has_rows = true,
+        .right_has_rows = true,
+        .filter_focused = false,
+        .help_open = false,
+        .menu_open = false,
+        .focus = sl::focus_slot::left_list,
+    };
+    const sl::keybar_context right_list_ctx{
+        .active_pane_has_rows = true,
+        .left_has_checked = true,
+        .right_has_checked = false,
+        .left_has_rows = true,
+        .right_has_rows = true,
+        .filter_focused = false,
+        .help_open = false,
+        .menu_open = false,
+        .focus = sl::focus_slot::right_list,
+    };
+    const sl::keybar_context filter_ctx{
+        .active_pane_has_rows = true,
+        .left_has_checked = false,
+        .right_has_checked = false,
+        .left_has_rows = true,
+        .right_has_rows = false,
+        .filter_focused = true,
+        .help_open = false,
+        .menu_open = false,
+        .focus = sl::focus_slot::left_filter,
+    };
+    const sl::keybar_context action_ctx{
+        .active_pane_has_rows = true,
+        .left_has_checked = true,
+        .right_has_checked = false,
+        .left_has_rows = true,
+        .right_has_rows = false,
+        .filter_focused = false,
+        .help_open = false,
+        .menu_open = false,
+        .focus = sl::focus_slot::move_checked_lr,
+    };
+    const sl::keybar_context help_ctx{
+        .active_pane_has_rows = true,
+        .left_has_checked = true,
+        .right_has_checked = false,
+        .left_has_rows = true,
+        .right_has_rows = true,
+        .filter_focused = false,
+        .help_open = true,
+        .menu_open = false,
+        .focus = sl::focus_slot::left_list,
+    };
+    const sl::keybar_context menu_ctx{
+        .active_pane_has_rows = true,
+        .left_has_checked = false,
+        .right_has_checked = false,
+        .left_has_rows = true,
+        .right_has_rows = true,
+        .filter_focused = false,
+        .help_open = false,
+        .menu_open = true,
+        .focus = sl::focus_slot::left_list,
+    };
+
+    const sl::keybar_context contexts[] = {
+        left_list_ctx, right_list_ctx, filter_ctx, action_ctx, help_ctx, menu_ctx,
+    };
+    for( const sl::keybar_context &ctx : contexts ) {
+        const std::vector<sl::key_entry> bar = sl::keybar_entries( ctx );
+        for( const sl::key_entry &entry : catalog ) {
+            const bool handled = sl::key_handles( entry.id, ctx );
+            const bool in_bar = std::ranges::find( bar, entry.id, &sl::key_entry::id ) != bar.end();
+            CHECK( in_bar == handled );
+            if( entry.id == sl::key_id::all_bindings ) {
+                CHECK_FALSE( handled );
+                CHECK( sl::key_dispatch_effect( entry.id, ctx ) == sl::key_effect::none );
+                CHECK_FALSE( sl::key_for_key( 0, false, ctx ).has_value() );
+                continue;
+            }
+            if( handled ) {
+                CHECK( sl::key_dispatch_effect( entry.id, ctx ) != sl::key_effect::none );
+                if( entry.id == sl::key_id::activate_focus ) {
+                    CHECK( sl::key_for_key( SDLK_RETURN, false, ctx ) == entry.id );
+                    if( !ctx.menu_open ) {
+                        CHECK( sl::key_for_key( SDLK_SPACE, false, ctx ) == entry.id );
+                    } else {
+                        CHECK_FALSE( sl::key_for_key( SDLK_SPACE, false, ctx ).has_value() );
+                    }
+                } else {
+                    CHECK( sl::key_for_key( entry.sdl_key, false, ctx ) == entry.id );
+                }
+            } else {
+                CHECK( sl::key_dispatch_effect( entry.id, ctx ) == sl::key_effect::none );
+                const std::optional<sl::key_id> mapped = sl::key_for_key( entry.sdl_key, false, ctx );
+                CHECK( mapped != entry.id );
+            }
+        }
+        CHECK_FALSE( sl::keybar_text( ctx ).empty() );
+    }
+
+    // List navigation and filter input hint never coexist.
+    const std::string list_bar = sl::keybar_text( left_list_ctx );
+    CHECK( list_bar.find( "↑ 上移" ) != std::string::npos );
+    CHECK( list_bar.find( "Space 勾选" ) != std::string::npos );
+    CHECK( list_bar.find( "→ 右栏" ) != std::string::npos );
+    CHECK( list_bar.find( "F1 键位表" ) != std::string::npos );
+    CHECK( list_bar.find( "输入过滤关键词…" ) == std::string::npos );
+
+    const std::string filter_bar = sl::keybar_text( filter_ctx );
+    CHECK( filter_bar.find( "输入过滤关键词…" ) != std::string::npos );
+    CHECK( filter_bar.find( "Esc 退出过滤" ) != std::string::npos );
+    CHECK( filter_bar.find( "↑ 上移" ) == std::string::npos );
+    CHECK( filter_bar.find( "Space 勾选" ) == std::string::npos );
+
+    const std::string help_bar = sl::keybar_text( help_ctx );
+    CHECK( help_bar.find( "F1 键位表" ) != std::string::npos );
+    CHECK( help_bar.find( "Esc 关闭键位表" ) != std::string::npos );
+    CHECK( help_bar.find( "Tab / Shift+Tab" ) == std::string::npos );
+
+    const std::string menu_bar = sl::keybar_text( menu_ctx );
+    CHECK( menu_bar.find( "Enter 确认菜单项" ) != std::string::npos );
+    CHECK( menu_bar.find( "Esc 关闭菜单" ) != std::string::npos );
+    CHECK( menu_bar.find( "F1 键位表" ) == std::string::npos );
+
+    // F1 footer "全部键位…" queues the shared global bindings screen and reopens F1.
+    sl::set_open( true );
+    REQUIRE( sl::handle_key( SDLK_F1, false, false ) );
+    CHECK( sl::keys_help_open() );
+    sl::activate_key_table_all_bindings();
+    CHECK( sl::all_bindings_pending() );
+    CHECK_FALSE( sl::keys_help_open() );
+    CHECK( sl::has_deferred_action() );
+    sl::reopen_key_table_after_all_bindings();
+    CHECK_FALSE( sl::all_bindings_pending() );
+    CHECK( sl::keys_help_open() );
+    CHECK_FALSE( sl::has_deferred_action() );
+    REQUIRE( sl::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( sl::keys_help_open() );
+    CHECK( sl::is_open() );
+}
+
+TEST_CASE( "slash Tab focus ring and layered Escape preserve selection and scroll",
+           "[slash][ui][ui2_list][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    const tripoint_bub_ms center = prepare_world( true );
+    avatar &you = get_avatar();
+    map &here = get_map();
+    add_many_slash_items( you );
+    here.add_item_or_charges( center, item::spawn( "rock" ) );
+
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    slash_imgui_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2( 1366.0f, 768.0f );
+
+    ui2::shell::open( ui2::shell::panel::slash );
+    REQUIRE( ui2::slash::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::slash::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+
+    // Navigate down and page down on left list, check an item with Space, and verify focus ring.
+    REQUIRE( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_list );
+    REQUIRE( ui2::slash::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( ui2::slash::handle_key( SDLK_DOWN, false, false ) );
+    REQUIRE( ui2::slash::handle_key( SDLK_SPACE, false, false ) );
+    frame();
+    frame();
+    const auto after_pick = ui2::slash::debug_state_for_test();
+    CHECK( after_pick.viewport[0].selected == 2 );
+    REQUIRE( after_pick.checked[0].size() == 1 );
+    const float saved_scroll = after_pick.scroll_y[0];
+    CHECK( ui2::slash::focus_ring_visible() );
+
+    // Right arrow switches to right list; Left arrow returns to left list.
+    REQUIRE( ui2::slash::handle_key( SDLK_RIGHT, false, false ) );
+    CHECK( ui2::slash::focused_slot() == ui2::slash::focus_slot::right_list );
+    CHECK( ui2::slash::active_pane_index() == 1 );
+    REQUIRE( ui2::slash::handle_key( SDLK_LEFT, false, false ) );
+    CHECK( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_list );
+    CHECK( ui2::slash::active_pane_index() == 0 );
+
+    // Tab into left_filter: activates real ImGui text input and isolates panel hotkeys.
+    press_slash_tab_until( ui2::slash::focus_slot::left_filter );
+    for( int settle = 0; settle < 3; ++settle ) {
+        frame();
+    }
+    REQUIRE( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_filter );
+    REQUIRE( io.WantTextInput );
+    CHECK_FALSE( ui2::slash::handle_key( SDLK_DOWN, false, false ) );
+    CHECK_FALSE( ui2::slash::handle_key( SDLK_SPACE, false, false ) );
+    CHECK( ui2::slash::keybar_shown_text().find( "输入过滤关键词…" ) != std::string::npos );
+
+    // From filter focus: F1 opens key table -> Esc #1 closes F1 (stays on filter) ->
+    // Esc #2 exits filter back to left_list without losing selection or scroll ->
+    // Esc #3 closes panel.
+    REQUIRE( ui2::slash::handle_key( SDLK_F1, false, false ) );
+    frame();
+    CHECK( ui2::slash::keys_help_open() );
+    CHECK( find_slash_active_window( "键位表" ) != nullptr );
+
+    REQUIRE( ui2::slash::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK_FALSE( ui2::slash::keys_help_open() );
+    CHECK( ui2::slash::is_open() );
+    CHECK( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_filter );
+
+    REQUIRE( ui2::slash::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    CHECK( ui2::slash::is_open() );
+    CHECK( ui2::slash::focused_slot() == ui2::slash::focus_slot::left_list );
+    CHECK_FALSE( io.WantTextInput );
+    const auto after_unwind = ui2::slash::debug_state_for_test();
+    CHECK( after_unwind.viewport[0].selected == 2 );
+    CHECK( after_unwind.scroll_y[0] == Approx( saved_scroll ) );
+    CHECK( after_unwind.checked[0].size() == 1 );
+
+    // Tab to move_checked_lr and press Enter to execute the transfer via keyboard.
+    press_slash_tab_until( ui2::slash::focus_slot::move_checked_lr );
+    frame();
+    CHECK( ui2::slash::focus_ring_visible() );
+    REQUIRE( ui2::slash::handle_key( SDLK_RETURN, false, false ) );
+    frame();
+    CHECK( ui2::slash::debug_state_for_test().checked[0].empty() );
+    CHECK( ui2::slash::focused_slot() != ui2::slash::focus_slot::move_checked_lr );
+
+    // Final Escape closes the panel.
+    REQUIRE( ui2::slash::handle_key( SDLK_ESCAPE, false, false ) );
+    CHECK_FALSE( ui2::slash::is_open() );
+}
+
+TEST_CASE( "slash layout fits 1366x768 and 1920x1080 without clipping or row text overlap",
+           "[slash][ui][ui2_list][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    const tripoint_bub_ms center = prepare_world( true );
+    avatar &you = get_avatar();
+    map &here = get_map();
+    add_many_slash_items( you );
+    here.add_item_or_charges( center, item::spawn( "bandages" ) );
+    here.add_item_or_charges( center, item::spawn( "hammer" ) );
+
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    slash_imgui_context imgui;
+    REQUIRE( imgui.valid() );
+    ImGuiIO &io = ImGui::GetIO();
+    ui2::slash::set_open( true );
+    ui2::list::set_row_draw_observer_for_test( observe_slash_row_layout );
+
+    const auto frame = []() {
+        g_slash_observed_rows.clear();
+        ImGui::NewFrame();
+        ui2::slash::draw();
+        ImGui::EndFrame();
+    };
+
+    for( const ImVec2 display : { ImVec2( 1366.0f, 768.0f ), ImVec2( 1920.0f, 1080.0f ) } ) {
+        INFO( "display " << display.x << "x" << display.y );
+        io.DisplaySize = display;
+        frame();
+        frame();
+
+        ImGuiWindow *panel = find_slash_active_window( "高级整理（双栏）" );
+        REQUIRE( panel != nullptr );
+        CHECK( panel->Pos.x >= 0.0f );
+        CHECK( panel->Pos.y >= 0.0f );
+        CHECK( panel->Pos.x + panel->Size.x <= display.x + 0.5f );
+        CHECK( panel->Pos.y + panel->Size.y <= display.y + 0.5f );
+        CHECK( panel->ContentSize.x <= panel->Size.x + 1.0f );
+        CHECK( panel->ContentSize.y <= panel->Size.y + 1.0f );
+
+        const ui2::slash::panel_layout layout = ui2::slash::last_layout();
+        REQUIRE( layout.panel.valid() );
+        REQUIRE( layout.legacy_button.valid() );
+        REQUIRE( layout.body.valid() );
+        REQUIRE( layout.left_pane.valid() );
+        REQUIRE( layout.right_pane.valid() );
+        REQUIRE( layout.left_filter.valid() );
+        REQUIRE( layout.right_filter.valid() );
+        REQUIRE( layout.left_list.valid() );
+        REQUIRE( layout.right_list.valid() );
+        REQUIRE( layout.action_bar.valid() );
+        REQUIRE( layout.status_area.valid() );
+        REQUIRE( layout.keybar.valid() );
+
+        CHECK( slash_rect_contains( layout.panel, layout.legacy_button ) );
+        CHECK( slash_rect_contains( layout.panel, layout.body ) );
+        CHECK( slash_rect_contains( layout.body, layout.left_pane ) );
+        CHECK( slash_rect_contains( layout.body, layout.right_pane ) );
+        CHECK( slash_rect_contains( layout.left_pane, layout.left_filter ) );
+        CHECK( slash_rect_contains( layout.right_pane, layout.right_filter ) );
+        CHECK( slash_rect_contains( layout.left_pane, layout.left_list ) );
+        CHECK( slash_rect_contains( layout.right_pane, layout.right_list ) );
+        CHECK( slash_rect_contains( layout.panel, layout.action_bar ) );
+        CHECK( slash_rect_contains( layout.panel, layout.status_area ) );
+        CHECK( slash_rect_contains( layout.panel, layout.keybar ) );
+
+        CHECK_FALSE( layout.left_pane.intersects( layout.right_pane ) );
+        CHECK_FALSE( layout.body.intersects( layout.action_bar ) );
+        CHECK_FALSE( layout.action_bar.intersects( layout.status_area ) );
+        CHECK_FALSE( layout.status_area.intersects( layout.keybar ) );
+        CHECK_FALSE( layout.body.intersects( layout.keybar ) );
+
+        REQUIRE_FALSE( g_slash_observed_rows.empty() );
+        for( const ui2::list::row_layout &row : g_slash_observed_rows ) {
+            CHECK( row.row_width > 0.0f );
+            if( !row.suffix.text.empty() ) {
+                CHECK( row.name.right() <= row.suffix.x + 0.5f );
+                CHECK( row.suffix.right() <= row.row_width + 0.5f );
+            } else {
+                CHECK( row.name.right() <= row.row_width + 0.5f );
+            }
+        }
+
+        CHECK_FALSE( ui2::slash::keybar_shown_text().empty() );
+        CHECK( ui2::slash::keybar_shown_text() ==
+               ui2::slash::keybar_text( ui2::slash::keybar_context_now() ) );
+        CHECK( ui2::slash::focus_ring_visible() );
+
+        // F1 key table fits inside the viewport without clipping.
+        REQUIRE( ui2::slash::handle_key( SDLK_F1, false, false ) );
+        frame();
+        frame();
+        ImGuiWindow *table = find_slash_active_window( "键位表" );
+        REQUIRE( table != nullptr );
+        CHECK( table->Pos.x >= -0.5f );
+        CHECK( table->Pos.y >= -0.5f );
+        CHECK( table->Pos.x + table->Size.x <= display.x + 0.5f );
+        CHECK( table->Pos.y + table->Size.y <= display.y + 0.5f );
+        CHECK( table->ContentSize.x <= table->Size.x + 1.0f );
+        CHECK( table->ContentSize.y <= table->Size.y + 1.0f );
+        REQUIRE( ui2::slash::handle_key( SDLK_ESCAPE, false, false ) );
+        frame();
+        frame();
+        CHECK_FALSE( ui2::slash::keys_help_open() );
+        CHECK( find_slash_active_window( "键位表" ) == nullptr );
+        CHECK( ui2::slash::is_open() );
     }
 }
 #endif
