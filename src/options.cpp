@@ -4287,6 +4287,8 @@ std::string options_manager::show( bool ingame, const bool world_options_only,
     // as explicit as the settings overlay, so it must start outranking
     // CBN_IMGUI from the next start on.
     bool ui2_toggle_changed = false;
+#else
+    const bool ui2_toggle_changed = false;
 #endif
 
     for( auto &iter : OPTIONS_OLD ) {

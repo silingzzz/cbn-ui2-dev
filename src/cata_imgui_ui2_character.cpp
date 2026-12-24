@@ -371,9 +371,17 @@ auto sync_state() -> void
                     if( source >= 0 && source < static_cast<int>( g_rows.size() ) &&
                         g_rows[static_cast<size_t>( source )].switchable ) {
                         g_viewport.selected = static_cast<int>( display );
-                        const auto page = std::max( 1, g_viewport.maxitems );
-                        g_viewport.start = ( g_viewport.selected / page ) * page;
-                        break;
+                        if( g_viewport.maxitems > 0 ) {
+                            const auto page = g_viewport.maxitems;
+                            g_viewport.start = ( g_viewport.selected / page ) * page;
+                            ui2::list::clamp_view( g_viewport, g_visible.size() );
+                        } else {
+                            // The first layout pass has not measured the page
+                            // yet; keep row 0 visible and let that pass clamp
+                            // against the real page size.
+                            g_viewport.start = 0;
+                        }
+                        return;
                     }
                 }
             }
@@ -1727,8 +1735,15 @@ void draw()
         const int rows_per_page = std::max( 1,
                                             static_cast<int>( ( main_height - 8.0f ) / row_height ) );
         if( g_viewport.maxitems != rows_per_page ) {
+            const bool first_layout = g_viewport.maxitems == 0;
             g_viewport.maxitems = rows_per_page;
             ui2::list::clamp_view( g_viewport, g_visible.size() );
+            if( first_layout ) {
+                // The initial sync ran before the list height was measured;
+                // align the page to the chosen row now that the page size is
+                // real, instead of leaving a one-row-misaligned start at 1.
+                g_viewport.clamp_to_selection();
+            }
         }
         if( g_tab == tab_kind::stats ) {
             if( ImGui::BeginChild( "##char_stats_body", ImVec2( 0.0f, main_height ), false ) ) {
