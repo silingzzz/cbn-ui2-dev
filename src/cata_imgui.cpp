@@ -541,8 +541,13 @@ auto pointer_over_interactive_window( const ImVec2 &mouse ) -> bool
         if( window == nullptr || !window->WasActive || window->Hidden ) {
             continue;
         }
-        // Hover cards and tooltips are intentionally pass-through.
-        if( ( window->Flags & ImGuiWindowFlags_NoInputs ) != 0 ) {
+        // Hover cards and tooltips are intentionally pass-through. Check the
+        // single mouse-input disable bit, not the combined ImGuiWindowFlags_NoInputs
+        // mask: that mask also includes NoNavInputs, which every self-managed UI2
+        // panel sets to keep ImGui's native Tab/arrow nav out of its own focus
+        // ring. Testing the combined mask silently skipped those panels here, so
+        // clicks on them were reported as map clicks and leaked to the world.
+        if( ( window->Flags & ImGuiWindowFlags_NoMouseInputs ) != 0 ) {
             continue;
         }
         if( window->Rect().Contains( mouse ) ) {

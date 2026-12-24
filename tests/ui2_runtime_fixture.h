@@ -27,13 +27,13 @@ struct cata_imgui_runtime_fixture {
     bool init_attempted = false;
     bool valid_ = false;
 
-    cata_imgui_runtime_fixture() {
+    cata_imgui_runtime_fixture( int width = 800, int height = 600 ) {
         const char *old_env = SDL_getenv( "CBN_IMGUI" );
         had_env = old_env != nullptr;
         saved_env = had_env ? old_env : "";
         SDL_setenv_unsafe( "CBN_IMGUI", "1", 1 );
         cata_imgui::reset_prototype_explicit_for_test();
-        window = SDL_CreateWindow( "cata_imgui_runtime_test", 800, 600, SDL_WINDOW_HIDDEN );
+        window = SDL_CreateWindow( "cata_imgui_runtime_test", width, height, SDL_WINDOW_HIDDEN );
         if( window != nullptr ) {
             renderer = SDL_CreateRenderer( window, "software" );
         }
