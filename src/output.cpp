@@ -727,17 +727,19 @@ int border_helper::border_connection::as_curses_line() const
 
 bool query_yn( const std::string &text, bool default_yes )
 {
+    const bool force_uc = get_option<bool>( "FORCE_CAPITAL_YN" );
 #if defined(TILES)
     if( ui2::prompt::should_use_ui2_confirm() ) {
         return ui2::prompt::confirm_yn( {
             .title = _( "确认" ),
-            .message = text,
+            .message = string_format( force_uc ?
+                                      pgettext( "query_yn", "%s (Case Sensitive)" ) :
+                                      pgettext( "query_yn", "%s" ), text ),
             .default_yes = default_yes,
         } );
     }
 #endif
     // TODO: Queries are often opened in test_mode, shouldn't it be an error?
-    const bool force_uc = get_option<bool>( "FORCE_CAPITAL_YN" );
     const auto &allow_key = force_uc ? input_context::disallow_lower_case
                             : input_context::allow_all_keys;
 

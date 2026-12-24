@@ -90,8 +90,31 @@ auto rect_from_points( const ImVec2 &min, const ImVec2 &max ) -> prompt::modal_r
 void draw_dim_background()
 {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    ImGui::GetBackgroundDrawList()->AddRectFilled(
-        ImVec2( 0.0f, 0.0f ), display, IM_COL32( 0, 0, 0, 120 ) );
+    // The scrim is a real full-screen window created after ui2::draw(), so it
+    // covers the lower UI2 panels instead of sitting behind them on the
+    // background draw list. The modal window itself is focused after this one.
+    ImGui::SetNextWindowPos( ImVec2( 0.0f, 0.0f ), ImGuiCond_Always );
+    ImGui::SetNextWindowSize( display, ImGuiCond_Always );
+    ImGui::SetNextWindowFocus();
+    ImGui::SetNextWindowBgAlpha( 0.0f );
+    ImGui::PushStyleVar( ImGuiStyleVar_WindowPadding, ImVec2( 0.0f, 0.0f ) );
+    ImGui::PushStyleVar( ImGuiStyleVar_WindowBorderSize, 0.0f );
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
+                                   ImGuiWindowFlags_NoResize |
+                                   ImGuiWindowFlags_NoMove |
+                                   ImGuiWindowFlags_NoCollapse |
+                                   ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoScrollbar |
+                                   ImGuiWindowFlags_NoScrollWithMouse |
+                                   ImGuiWindowFlags_NoNav |
+                                   ImGuiWindowFlags_NoInputs |
+                                   ImGuiWindowFlags_NoFocusOnAppearing;
+    if( ImGui::Begin( "##ui2_modal_scrim", nullptr, flags ) ) {
+        ImGui::GetWindowDrawList()->AddRectFilled(
+            ImVec2( 0.0f, 0.0f ), display, IM_COL32( 0, 0, 0, 120 ) );
+    }
+    ImGui::End();
+    ImGui::PopStyleVar( 2 );
 }
 
 void draw_wrapped_plain_text( const std::string &text, const float max_alpha = 1.0f )
@@ -110,6 +133,18 @@ void draw_wrapped_plain_text( const std::string &text, const float max_alpha = 1
     }
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+}
+
+/// Put a quit event back for the game loop. SDL3's SDL_PollEvent ends the
+/// current poll cycle with an internal sentinel; consume that sentinel first so
+/// the re-pushed quit is the next event the main loop sees instead of being
+/// hidden behind the end-of-cycle marker.
+void repush_quit_event( SDL_Event &quit_event )
+{
+    SDL_Event discard{};
+    while( SDL_PollEvent( &discard ) ) {
+    }
+    SDL_PushEvent( &quit_event );
 }
 
 void pop_utf8_codepoint( std::string &text )
@@ -140,6 +175,7 @@ struct confirm_state {
     prompt::confirm_request request;
     std::string title;
     std::string message;
+    bool force_capital = false;
     bool focused_yes = false;
     bool pressed_yes = false;
     bool pressed_no = false;
@@ -181,9 +217,10 @@ void handle_confirm_event( confirm_state &state, const SDL_Event &event )
                 return;
             }
             const int key = static_cast<int>( event.key.key );
-            if( key == SDLK_Y ) {
+            const bool upper = ( event.key.mod & ( SDL_KMOD_SHIFT | SDL_KMOD_CAPS ) ) != 0;
+            if( key == SDLK_Y && ( !state.force_capital || upper ) ) {
                 finish_confirm( state, true );
-            } else if( key == SDLK_N ) {
+            } else if( key == SDLK_N && ( !state.force_capital || upper ) ) {
                 finish_confirm( state, false );
             } else if( key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_RETURN2 ) {
                 finish_confirm( state, state.focused_yes );
@@ -259,6 +296,7 @@ void draw_confirm( confirm_state &state )
     ImGui::SetNextWindowSizeConstraints( ImVec2( width, 0.0f ),
                                          ImVec2( width, std::max( 1.0f, display.y - 24.0f ) ) );
     ImGui::SetNextWindowBgAlpha( 0.98f );
+    ImGui::SetNextWindowFocus();
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoMove |
@@ -597,7 +635,10 @@ void handle_menu_key( menu_state &state, const SDL_Event &event )
     if( state.done ) {
         return;
     }
-    const int key = static_cast<int>( event.key.key );
+    int key = static_cast<int>( event.key.key );
+    if( ( event.key.mod & SDL_KMOD_SHIFT ) != 0 && key >= SDLK_A && key <= SDLK_Z ) {
+        key = key - SDLK_A + 'A';
+    }
     state.last_key = key;
     if( event.key.repeat ) {
         const bool nav_repeat = key == SDLK_UP || key == SDLK_DOWN ||
@@ -879,6 +920,7 @@ void draw_menu( menu_state &state )
                              ImGuiCond_Always );
     ImGui::SetNextWindowSize( ImVec2( width, height ), ImGuiCond_Always );
     ImGui::SetNextWindowBgAlpha( 0.98f );
+    ImGui::SetNextWindowFocus();
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoMove |
@@ -1141,19 +1183,36 @@ auto confirm_yn( const confirm_request &request ) -> bool
     state->request = request;
     state->title = clean_prompt_text( request.title.empty() ? _( "确认" ) : request.title );
     state->message = clean_prompt_text( request.message );
+    state->force_capital = get_option<bool>( "FORCE_CAPITAL_YN" );
     state->focused_yes = request.default_yes;
     g_confirm = std::move( state );
 
     cata_imgui::begin_modal_overlay();
+    bool quit_requested = false;
+    SDL_Event quit_event{};
     while( !g_confirm->result.has_value() ) {
         bool processed_event = false;
         SDL_Event event;
         while( SDL_PollEvent( &event ) ) {
+            if( event.type == SDL_EVENT_QUIT ) {
+                quit_event = event;
+                quit_requested = true;
+                finish_confirm( *g_confirm, false );
+                break;
+            }
             processed_event = true;
             cata_imgui::process_event( event );
         }
+        if( quit_requested ) {
+            break;
+        }
         if( g_confirm->result.has_value() ) {
             while( SDL_PollEvent( &event ) ) {
+                if( event.type == SDL_EVENT_QUIT ) {
+                    quit_event = event;
+                    quit_requested = true;
+                    break;
+                }
                 cata_imgui::process_event( event );
             }
             break;
@@ -1166,6 +1225,9 @@ auto confirm_yn( const confirm_request &request ) -> bool
     const bool result = g_confirm->result.value_or( false );
     g_confirm.reset();
     cata_imgui::end_modal_overlay();
+    if( quit_requested ) {
+        repush_quit_event( quit_event );
+    }
     return result;
 }
 
@@ -1248,15 +1310,31 @@ auto run_uilist( uilist &menu, const run_options &opts ) -> int
     }
     g_menu = build_menu_state( menu );
     cata_imgui::begin_modal_overlay();
+    bool quit_requested = false;
+    SDL_Event quit_event{};
     while( !g_menu->done ) {
         bool processed_event = false;
         SDL_Event event;
         while( SDL_PollEvent( &event ) ) {
+            if( event.type == SDL_EVENT_QUIT ) {
+                quit_event = event;
+                quit_requested = true;
+                finish_menu( *g_menu, UILIST_CANCEL, 0 );
+                break;
+            }
             processed_event = true;
             cata_imgui::process_event( event );
         }
+        if( quit_requested ) {
+            break;
+        }
         if( g_menu->done ) {
             while( SDL_PollEvent( &event ) ) {
+                if( event.type == SDL_EVENT_QUIT ) {
+                    quit_event = event;
+                    quit_requested = true;
+                    break;
+                }
                 cata_imgui::process_event( event );
             }
             break;
@@ -1269,6 +1347,9 @@ auto run_uilist( uilist &menu, const run_options &opts ) -> int
     const int result = g_menu->result;
     g_menu.reset();
     cata_imgui::end_modal_overlay();
+    if( quit_requested ) {
+        repush_quit_event( quit_event );
+    }
     return result;
 }
 
