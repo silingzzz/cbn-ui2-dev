@@ -309969,6 +309969,47 @@ msgstr "面板"
 msgid "关闭后选中槽位与滚动位置保持不变。"
 msgstr "关闭后选中槽位与滚动位置保持不变。"
 
+#: src/cata_imgui_ui2_gear.cpp:740
+msgid "换侧"
+msgstr "换侧"
+
+#: src/cata_imgui_ui2_gear.cpp:810
+msgid "该物品不分左右侧"
+msgstr "该物品不分左右侧"
+
+#: src/cata_imgui_ui2_gear.cpp:812
+msgid "未穿戴"
+msgstr "未穿戴"
+
+#: src/cata_imgui_ui2_gear.cpp:654
+msgid "该物品未穿戴，取消换侧。"
+msgstr "该物品未穿戴，取消换侧。"
+
+#: src/cata_imgui_ui2_gear.cpp:655
+msgid "该物品未穿戴，无法换侧"
+msgstr "该物品未穿戴，无法换侧"
+
+#: src/cata_imgui_ui2_gear.cpp:658
+msgid "不能换侧："
+msgstr "不能换侧："
+
+#: src/cata_imgui_ui2_gear.cpp:661
+msgid "左侧"
+msgstr "左侧"
+
+#: src/cata_imgui_ui2_gear.cpp:662
+msgid "右侧"
+msgstr "右侧"
+
+#: src/cata_imgui_ui2_gear.cpp:664
+msgid "已换侧："
+msgstr "已换侧："
+
+#: src/cata_imgui_ui2_gear.cpp:1580
+#, c-format
+msgid "穿戴侧：%s"
+msgstr "穿戴侧：%s"
+
 #: src/cata_imgui_ui2_pickup.cpp:594
 msgid "上一页（翻到末页）"
 msgstr "上一页（翻到末页）"

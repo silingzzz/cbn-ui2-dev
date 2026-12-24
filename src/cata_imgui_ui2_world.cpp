@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "action.h"
 #include "avatar.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_all_bindings.h"
@@ -24,22 +25,28 @@
 #include "cata_imgui_ui2_text.h"
 #include "clzones.h"
 #include "creature.h"
+#include "flag.h"
 #include "game.h"
 #include "item.h"
 #include "line.h"
 #include "map/map.h"
 #include "map/mapdata.h"
+#include "monster.h"
 #include "npc.h"
 #include "options.h"
 #include "output.h"
+#include "pickup.h"
 #include "translations.h"
 #include "vehicle/vehicle.h"
+#include "vehicle/vehicle_part.h"
 #include "vehicle/vpart_position.h"
+#include "vehicle/vpart_range.h"
 
 namespace
 {
 
 constexpr const char *k_context_popup_id = "##world_actions";
+const trait_flag_str_id trait_flag_mutation_swim( "MUTATION_SWIM" );
 
 bool g_open = false;
 std::optional<tripoint_bub_ms> g_hover;
@@ -122,6 +129,20 @@ auto clear_help_layer() -> void
     g_help_popup_id = 0;
 }
 
+auto close_world_popups() -> void
+{
+    if( ImGui::GetCurrentContext() == nullptr ) {
+        return;
+    }
+    const bool context_open = g_context_popup_id != 0 &&
+                              ImGui::IsPopupOpen( g_context_popup_id, ImGuiPopupFlags_AnyPopupLevel );
+    const bool help_open = g_help_popup_id != 0 &&
+                           ImGui::IsPopupOpen( g_help_popup_id, ImGuiPopupFlags_AnyPopupLevel );
+    if( context_open || help_open ) {
+        ImGui::ClosePopupToLevel( 0, true );
+    }
+}
+
 auto rect_from_last_item() -> ui2::world::layout_rect
 {
     const ImVec2 min = ImGui::GetItemRectMin();
@@ -150,12 +171,120 @@ auto can_open_at( const avatar &you, const tripoint_bub_ms &p ) -> bool
 
 auto can_close_at( const avatar &you, const tripoint_bub_ms &p ) -> bool
 {
-    return get_map().close_door( p, inside_for( you ), true );
+    map &here = get_map();
+    if( const optional_vpart_position vp = here.veh_at( p ) ) {
+        const bool outside =
+            veh_pointer_or_null( here.veh_at( you.bub_pos() ) ) != &vp->vehicle();
+        if( vp->vehicle().next_part_to_close( vp->part_index(), outside ) >= 0 ) {
+            return true;
+        }
+    }
+    return here.close_door( p, inside_for( you ), true );
 }
 
 auto has_items_at( const tripoint_bub_ms &p ) -> bool
 {
-    return !get_map().i_at( p ).empty();
+    return !pickup::pickup_items_at( p ).empty();
+}
+
+auto item_stack_count_at( const tripoint_bub_ms &p ) -> size_t
+{
+    const std::vector<item *> items = pickup::pickup_items_at( p );
+    size_t total = 0;
+    for( const item *it : items ) {
+        if( it != nullptr ) {
+            total += static_cast<size_t>( std::max( 1, it->count() ) );
+        }
+    }
+    return total;
+}
+
+auto is_locked_tile( const tripoint_bub_ms &p ) -> bool
+{
+    map &here = get_map();
+    if( here.has_flag( "LOCKED", p ) ) {
+        return true;
+    }
+    const auto lockpickable = []( const auto &result ) -> bool {
+        return !result.str().empty() && !result.is_null();
+    };
+    if( lockpickable( here.ter( p )->lockpick_result ) ) {
+        return true;
+    }
+    if( lockpickable( here.furn( p )->lockpick_result ) ) {
+        return true;
+    }
+    if( const optional_vpart_position vp = here.veh_at( p ) ) {
+        const auto lock = vp.part_with_feature( "DOOR_LOCKING", true );
+        return lock.has_value() && lock->part().enabled;
+    }
+    return false;
+}
+
+auto can_move_up_at( const tripoint_bub_ms &p ) -> bool
+{
+    map &here = get_map();
+    const avatar &you = get_avatar();
+    if( here.has_flag( "SWIMMABLE", p ) && here.has_flag( "DEEP_WATER", p ) ) {
+        return you.swim_speed() < 500 || you.is_wearing( itype_id( "swim_fins" ) ) ||
+               you.has_trait_flag( trait_flag_mutation_swim );
+    }
+    return here.has_flag( "GOES_UP", p );
+}
+
+auto can_move_down_at( const tripoint_bub_ms &p ) -> bool
+{
+    map &here = get_map();
+    const avatar &you = get_avatar();
+    if( here.has_flag( "SWIMMABLE", p ) && here.has_flag( "DEEP_WATER", p ) ) {
+        return !you.is_underwater() && !you.worn_with_flag( flag_FLOTATION );
+    }
+    return here.has_flag( "GOES_DOWN", p );
+}
+
+auto has_corpse_at( const tripoint_bub_ms &p ) -> bool
+{
+    for( const item *it : get_map().i_at( p ) ) {
+        if( it != nullptr && it->is_corpse() ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+auto has_hostile_monster_at( const tripoint_bub_ms &p ) -> bool
+{
+    const monster *mon = g != nullptr ? g->critter_at<monster>( p ) : nullptr;
+    return mon != nullptr && mon->attitude_to( get_avatar() ) == Attitude::A_HOSTILE;
+}
+
+auto has_ranged_weapon( const avatar &you ) -> bool
+{
+    return you.is_armed() &&
+           ( you.primary_weapon().is_gun() || you.primary_weapon().reach_range( you ) > 1 );
+}
+
+auto vehicle_controls_reachable( const tripoint_bub_ms &target,
+                                 const tripoint_bub_ms &from ) -> bool
+{
+    map &here = get_map();
+    const optional_vpart_position target_vp = here.veh_at( target );
+    if( !target_vp ) {
+        return false;
+    }
+    const vehicle *const target_vehicle = &target_vp->vehicle();
+    for( const tripoint_bub_ms &pos : here.points_in_radius( from, 1 ) ) {
+        const optional_vpart_position vp = here.veh_at( pos );
+        if( !vp || &vp->vehicle() != target_vehicle ) {
+            continue;
+        }
+        const vehicle &veh = vp->vehicle();
+        if( veh.avail_part_with_feature( vp->part_index(), "CONTROLS", true ) >= 0 ||
+            veh.avail_part_with_feature( vp->part_index(), "CONTROL_ANIMAL", true ) >= 0 ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 auto action_id_string( ui2::world::action_kind kind ) -> const char *
@@ -171,6 +300,22 @@ auto action_id_string( ui2::world::action_kind kind ) -> const char *
             return "close";
         case ui2::world::action_kind::walk_to:
             return "walk_to";
+        case ui2::world::action_kind::unlock:
+            return "unlock";
+        case ui2::world::action_kind::move_up:
+            return "move_up";
+        case ui2::world::action_kind::move_down:
+            return "move_down";
+        case ui2::world::action_kind::butcher:
+            return "butcher";
+        case ui2::world::action_kind::pickup_all:
+            return "pickup_all";
+        case ui2::world::action_kind::talk_trade:
+            return "talk_trade";
+        case ui2::world::action_kind::control_vehicle:
+            return "control_vehicle";
+        case ui2::world::action_kind::fire:
+            return "fire";
         case ui2::world::action_kind::none:
         default:
             return "";
@@ -190,30 +335,111 @@ auto action_key_string( ui2::world::action_kind kind ) -> const char *
             return "C";
         case ui2::world::action_kind::walk_to:
             return "W";
+        default:
+            return "";
+    }
+}
+
+auto window_label( ui2::world::action_kind kind, const tripoint_bub_ms &p,
+                   const ter_str_id &terrain ) -> const char *
+{
+    map &here = get_map();
+    if( const optional_vpart_position vp = here.veh_at( p ) ) {
+        if( vp.part_with_feature( "CURTAIN", false ).has_value() ) {
+            return kind == ui2::world::action_kind::open ? _( "拉开窗帘" ) : _( "拉上窗帘" );
+        }
+    }
+    if( kind == ui2::world::action_kind::open ) {
+        if( terrain == ter_str_id( "t_curtains" ) ) {
+            return _( "拉开窗帘" );
+        }
+        if( terrain == ter_str_id( "t_window_domestic" ) ) {
+            return _( "打开窗户" );
+        }
+        if( here.has_flag( "BARRICADABLE_WINDOW_CURTAINS", p ) ||
+            here.furn( p ).id().str().find( "curtain" ) != std::string::npos ) {
+            return _( "拉开窗帘" );
+        }
+        return here.has_flag( "WINDOW", p ) ? _( "打开窗户" ) : _( "开门" );
+    }
+    if( terrain == ter_str_id( "t_window_domestic" ) ) {
+        return _( "拉上窗帘" );
+    }
+    if( terrain == ter_str_id( "t_window_open" ) ) {
+        return _( "关闭窗户" );
+    }
+    if( terrain == ter_str_id( "t_curtains" ) ) {
+        return _( "拉上窗帘" );
+    }
+    if( here.has_flag( "BARRICADABLE_WINDOW_CURTAINS", p ) ||
+        here.furn( p ).id().str().find( "curtain" ) != std::string::npos ) {
+        return _( "拉上窗帘" );
+    }
+    return here.has_flag( "WINDOW", p ) ? _( "关闭窗户" ) : _( "关门" );
+}
+
+auto action_label( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> const char *
+{
+    switch( kind ) {
+        case ui2::world::action_kind::open:
+        case ui2::world::action_kind::close:
+            return window_label( kind, p, get_map().ter( p ).id() );
+        case ui2::world::action_kind::examine:
+            return _( "查看" );
+        case ui2::world::action_kind::pickup:
+            return _( "拾取" );
+        case ui2::world::action_kind::walk_to:
+            return _( "走到" );
+        case ui2::world::action_kind::unlock:
+            return _( "撬锁/解锁" );
+        case ui2::world::action_kind::move_up:
+            return _( "上楼" );
+        case ui2::world::action_kind::move_down:
+            return _( "下楼" );
+        case ui2::world::action_kind::butcher:
+            return _( "屠宰" );
+        case ui2::world::action_kind::pickup_all:
+            return _( "全部拾取" );
+        case ui2::world::action_kind::talk_trade:
+            return _( "对话 / 交易" );
+        case ui2::world::action_kind::control_vehicle:
+            return _( "控制/驾驶车辆" );
+        case ui2::world::action_kind::fire:
+            return _( "瞄准 / 射击" );
         case ui2::world::action_kind::none:
         default:
             return "";
     }
 }
 
-auto action_label( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> const char *
+auto extra_applicable( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> bool
 {
-    if( kind != ui2::world::action_kind::open &&
-        kind != ui2::world::action_kind::close ) {
-        return kind == ui2::world::action_kind::examine ? _( "查看" ) :
-               kind == ui2::world::action_kind::pickup ? _( "拾取" ) :
-               kind == ui2::world::action_kind::walk_to ? _( "走到" ) : "";
-    }
     map &here = get_map();
-    const bool curtain = here.has_flag( "BARRICADABLE_WINDOW_CURTAINS", p ) ||
-                         here.furn( p ).id().str().find( "curtain" ) != std::string::npos;
-    if( curtain ) {
-        return kind == ui2::world::action_kind::open ? _( "打开窗帘" ) : _( "关闭窗帘" );
+    if( !here.inbounds( p ) || !world_ready_now() || !get_avatar().sees( p ) ) {
+        return false;
     }
-    if( here.has_flag( "WINDOW", p ) ) {
-        return kind == ui2::world::action_kind::open ? _( "打开窗户" ) : _( "关闭窗户" );
+    switch( kind ) {
+        case ui2::world::action_kind::unlock:
+            return is_locked_tile( p );
+        case ui2::world::action_kind::move_up:
+            return can_move_up_at( p );
+        case ui2::world::action_kind::move_down:
+            return can_move_down_at( p );
+        case ui2::world::action_kind::butcher:
+            return has_corpse_at( p ) && can_butcher_at( p );
+        case ui2::world::action_kind::pickup_all:
+            return item_stack_count_at( p ) > 1;
+        case ui2::world::action_kind::talk_trade: {
+            const npc *who = g != nullptr ? g->critter_at<npc>( p ) : nullptr;
+            return who != nullptr && !who->is_enemy();
+        }
+        case ui2::world::action_kind::control_vehicle:
+            return static_cast<bool>( here.veh_at( p ) );
+        case ui2::world::action_kind::fire:
+            return has_hostile_monster_at( p ) && has_ranged_weapon( get_avatar() );
+        default:
+            return false;
     }
-    return kind == ui2::world::action_kind::open ? _( "开门" ) : _( "关门" );
 }
 
 auto action_reason_for( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> std::string
@@ -223,6 +449,9 @@ auto action_reason_for( ui2::world::action_kind kind, const tripoint_bub_ms &p )
     }
     if( !world_ready_now() ) {
         return _( "世界尚未载入" );
+    }
+    if( !get_map().inbounds( p ) ) {
+        return _( "看不到这个地块" );
     }
     const avatar &you = get_avatar();
     const bool seen = you.sees( p );
@@ -264,6 +493,85 @@ auto action_reason_for( ui2::world::action_kind kind, const tripoint_bub_ms &p )
             if( p == you.bub_pos() ) {
                 return _( "你已经站在这个地块上" );
             }
+            if( !get_map().passable( p ) ) {
+                return _( "走不到：目标格不可通行（家具/墙体阻挡）" );
+            }
+            return {};
+        case ui2::world::action_kind::unlock:
+            if( !near ) {
+                return _( "太远，需站在相邻格" );
+            }
+            if( !is_locked_tile( p ) ) {
+                return _( "这里没有上锁的门或锁" );
+            }
+            return {};
+        case ui2::world::action_kind::move_up:
+            if( p != you.bub_pos() ) {
+                return _( "需站在楼梯或梯子上" );
+            }
+            if( !can_move_up_at( p ) ) {
+                return _( "这里没有向上的楼梯或梯子" );
+            }
+            return {};
+        case ui2::world::action_kind::move_down:
+            if( p != you.bub_pos() ) {
+                return _( "需站在楼梯或梯子上" );
+            }
+            if( !can_move_down_at( p ) ) {
+                return _( "这里没有向下的楼梯或梯子" );
+            }
+            return {};
+        case ui2::world::action_kind::butcher:
+            if( p != you.bub_pos() ) {
+                return _( "需站在尸体所在格" );
+            }
+            if( !has_corpse_at( p ) || !can_butcher_at( p ) ) {
+                return _( "这里没有可屠宰的尸体或缺少屠宰工具" );
+            }
+            return {};
+        case ui2::world::action_kind::pickup_all: {
+            if( !near ) {
+                return _( "太远，需站在相邻格" );
+            }
+            const size_t count = item_stack_count_at( p );
+            if( count == 0 && get_map().has_flag( "SEALED", p ) && get_map().has_items( p ) ) {
+                return _( "物品被封存在内部，无法拾取" );
+            }
+            if( count <= 1 ) {
+                return _( "这里没有多件可拾取的物品" );
+            }
+            return {};
+        }
+        case ui2::world::action_kind::talk_trade: {
+            if( !near ) {
+                return _( "太远，需站在相邻格" );
+            }
+            const npc *who = g != nullptr ? g->critter_at<npc>( p ) : nullptr;
+            if( who == nullptr || who->is_enemy() ) {
+                return _( "这里没有可对话的 NPC" );
+            }
+            return {};
+        }
+        case ui2::world::action_kind::control_vehicle: {
+            if( !near ) {
+                return _( "太远，需靠近载具" );
+            }
+            const optional_vpart_position vp = get_map().veh_at( p );
+            if( !vp ) {
+                return _( "这里没有载具" );
+            }
+            if( !vehicle_controls_reachable( p, you.bub_pos() ) ) {
+                return _( "够不到这辆载具的控制装置" );
+            }
+            return {};
+        }
+        case ui2::world::action_kind::fire:
+            if( !has_hostile_monster_at( p ) ) {
+                return _( "这里没有可瞄准的敌人" );
+            }
+            if( !has_ranged_weapon( you ) ) {
+                return _( "需要手持远程武器" );
+            }
             return {};
         case ui2::world::action_kind::none:
         default:
@@ -301,25 +609,18 @@ auto queue_default() -> void
     if( !g_selected ) {
         return;
     }
-    const avatar &you = get_avatar();
-    const tripoint_bub_ms p = *g_selected;
-    if( !you.sees( p ) ) {
-        ui2::world::set_result( _( "看不到这个地块" ), true );
+    const ui2::world::action_kind kind = ui2::world::default_action_for( *g_selected );
+    if( kind != ui2::world::action_kind::none ) {
+        queue( kind );
         return;
     }
-    const bool near = adjacent( you, p );
-    // Prefer closing an already-open door/window/curtain over opening the
-    // next layer; both links can be present on an open window.
-    if( near && can_close_at( you, p ) ) {
-        queue( ui2::world::action_kind::close );
-    } else if( near && can_open_at( you, p ) ) {
-        queue( ui2::world::action_kind::open );
-    } else if( has_items_at( p ) && near ) {
-        queue( ui2::world::action_kind::pickup );
-    } else if( near ) {
-        queue( ui2::world::action_kind::examine );
-    } else {
-        queue( ui2::world::action_kind::walk_to );
+    const std::vector<ui2::world::tile_action_item> items =
+        ui2::world::world_tile_action_catalog( *g_selected );
+    for( const ui2::world::tile_action_item &item : items ) {
+        if( !item.reason.empty() ) {
+            ui2::world::set_result( item.reason, true );
+            return;
+        }
     }
 }
 
@@ -548,7 +849,10 @@ auto draw_hover_action_directory( const std::vector<ui2::world::tile_action_item
         if( !available.empty() ) {
             available += " · ";
         }
-        available += act.label + " (" + act.key_label + ")";
+        available += act.label;
+        if( !act.key_label.empty() ) {
+            available += " (" + act.key_label + ")";
+        }
     }
     ImGui::Separator();
     if( !available.empty() ) {
@@ -811,6 +1115,7 @@ void set_open( bool open )
         g_inline_actions.clear();
         g_hover_actions.clear();
         g_layout = {};
+        close_world_popups();
         clear_context_menu();
         clear_help_layer();
     }
@@ -833,6 +1138,14 @@ void on_left_click( const tripoint_bub_ms &pos )
         g_context_requested = false;
         g_context_close_requested = true;
         g_context_cursor = -1;
+    }
+    if( !g_open ) {
+        // Without the companion panel there is no visible selection UI: a map
+        // left click runs the catalog's default action directly.
+        g_selected = pos;
+        g_result.clear();
+        queue_default();
+        return;
     }
     if( !g_selected || *g_selected != pos ) {
         g_selected = pos;
@@ -859,29 +1172,102 @@ void on_right_click( const tripoint_bub_ms &pos )
     g_context_cursor = -1;
 }
 
-auto tile_actions_for( const tripoint_bub_ms &pos ) -> std::vector<tile_action_item>
+void on_overlay_hidden()
 {
-    const std::array<action_kind, 5> kinds = {
+    close_world_popups();
+    clear_context_menu();
+    clear_help_layer();
+    clear_hover();
+    g_context_sdl_key_seen = false;
+    g_context_pos = ImVec2( 0.0f, 0.0f );
+    g_context_menu_state = {};
+    // The overlay is hidden; the world panel keeps its logical open state for
+    // the next F10, but no popup may hold SDL mouse capture meanwhile.
+    cata_imgui::set_mouse_passthrough( false );
+}
+
+auto world_tile_action_catalog( const tripoint_bub_ms &pos ) -> std::vector<tile_action_item>
+{
+    if( !get_map().inbounds( pos ) ) {
+        return {};
+    }
+    const bool ready = world_ready_now();
+    const bool visible = ready && get_avatar().sees( pos );
+    const std::array<action_kind, 5> base_kinds = {
         action_kind::examine,
         action_kind::pickup,
         action_kind::open,
         action_kind::close,
         action_kind::walk_to,
     };
-    std::vector<tile_action_item> items;
-    items.reserve( kinds.size() );
-    for( const action_kind kind : kinds ) {
+    const std::array<action_kind, 8> extra_kinds = {
+        action_kind::unlock,
+        action_kind::move_up,
+        action_kind::move_down,
+        action_kind::butcher,
+        action_kind::pickup_all,
+        action_kind::talk_trade,
+        action_kind::control_vehicle,
+        action_kind::fire,
+    };
+    const auto make_item = [&]( action_kind kind ) -> tile_action_item {
         const std::string reason = action_reason_for( kind, pos );
-        items.push_back( tile_action_item{
+        const bool terrain_sensitive = kind == action_kind::open || kind == action_kind::close;
+        return tile_action_item{
             .kind = kind,
             .action_id = action_id_string( kind ),
-            .label = world_ready_now() ? action_label( kind, pos ) : std::string(),
+            .label = ready && ( !terrain_sensitive || visible ) ? action_label( kind, pos ) :
+                     std::string(),
             .key_label = action_key_string( kind ),
             .enabled = reason.empty(),
             .reason = reason,
-        } );
+        };
+    };
+    std::vector<tile_action_item> items;
+    items.reserve( base_kinds.size() + extra_kinds.size() );
+    for( const action_kind kind : base_kinds ) {
+        items.push_back( make_item( kind ) );
+    }
+    if( visible ) {
+        for( const action_kind kind : extra_kinds ) {
+            if( extra_applicable( kind, pos ) ) {
+                items.push_back( make_item( kind ) );
+            }
+        }
     }
     return items;
+}
+
+auto tile_actions_for( const tripoint_bub_ms &pos ) -> std::vector<tile_action_item>
+{
+    return world_tile_action_catalog( pos );
+}
+
+auto default_action_for( const tripoint_bub_ms &pos ) -> action_kind
+{
+    const std::vector<tile_action_item> items = world_tile_action_catalog( pos );
+    const std::array<action_kind, 13> priority = {
+        action_kind::close,
+        action_kind::open,
+        action_kind::pickup,
+        action_kind::examine,
+        action_kind::walk_to,
+        action_kind::unlock,
+        action_kind::move_up,
+        action_kind::move_down,
+        action_kind::butcher,
+        action_kind::pickup_all,
+        action_kind::talk_trade,
+        action_kind::control_vehicle,
+        action_kind::fire,
+    };
+    for( const action_kind kind : priority ) {
+        const auto found = std::ranges::find( items, kind, &tile_action_item::kind );
+        if( found != items.end() && found->enabled ) {
+            return kind;
+        }
+    }
+    return action_kind::none;
 }
 
 auto inline_actions_for_test() -> std::vector<tile_action_item>
@@ -1212,7 +1598,7 @@ auto handle_escape() -> bool
 
 auto handle_key( int sdl_key, bool shift ) -> bool
 {
-    if( !g_open ) {
+    if( !g_open && !context_menu_active() ) {
         return false;
     }
     if( foreign_popup_open() ) {
@@ -1342,6 +1728,14 @@ auto handle_key( int sdl_key, bool shift ) -> bool
 void draw()
 {
     if( !g_open ) {
+        // With the right-side companion panel collapsed, the shared catalog
+        // context menu still draws over the map while the UI2 shell is open.
+        const bool sdl_menu_key_this_frame = g_context_sdl_key_seen;
+        g_context_sdl_key_seen = false;
+        if( context_menu_active() || g_context_close_requested ||
+            popup_open_by_id( g_context_popup_id ) ) {
+            draw_context_menu( sdl_menu_key_this_frame );
+        }
         return;
     }
     if( ui2::all_bindings::take_reopen_request() ) {
@@ -1500,7 +1894,7 @@ void draw()
 
 void highlight_tile()
 {
-    if( !g_open || !world_ready_now() ) {
+    if( ( !g_open && !context_menu_active() ) || !world_ready_now() ) {
         return;
     }
     if( g_selected ) {

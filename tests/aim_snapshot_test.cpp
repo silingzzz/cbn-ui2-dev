@@ -9783,6 +9783,7 @@ TEST_CASE( "gear row action catalog is shared by inline buttons and context menu
         ui2::gear::row_action_id::use,
         ui2::gear::row_action_id::drop,
         ui2::gear::row_action_id::take_child,
+        ui2::gear::row_action_id::change_side,
     };
     REQUIRE( inline_items.size() == std::size( expected_ids ) );
     for( std::size_t i = 0; i < inline_items.size(); ++i ) {
@@ -9915,6 +9916,7 @@ TEST_CASE( "gear row right-click menu shares inline actions and queues pending w
         ui2::gear::row_action_id::use,
         ui2::gear::row_action_id::drop,
         ui2::gear::row_action_id::take_child,
+        ui2::gear::row_action_id::change_side,
     };
     REQUIRE( menu.items.size() == std::size( expected_ids ) );
     for( std::size_t i = 0; i < menu.items.size(); ++i ) {
@@ -10142,7 +10144,7 @@ TEST_CASE( "gear context menu stays inside 1920x1080 and 1366x768 displays",
         CHECK( menu.window.y1 <= display.y + 0.5f );
         CHECK( menu.pointer.x0 == Approx( click_x ).margin( 1.0f ) );
         CHECK( menu.pointer.y0 == Approx( click_y ).margin( 1.0f ) );
-        REQUIRE( menu.items.size() == 7 );
+        REQUIRE( menu.items.size() == 8 );
         for( std::size_t i = 0; i < menu.items.size(); ++i ) {
             const ui2::gear::context_menu_item_state &item = menu.items[i];
             CAPTURE( item.action_id );
