@@ -7,6 +7,7 @@
 #include "avatar.h"
 #include "bionics.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_character.h"
@@ -20,6 +21,7 @@
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
+#include "cata_imgui_ui2_zone.h"
 #include "catch/catch.hpp"
 #include "cata_utility.h"
 #include "character_id.h"
@@ -31,7 +33,9 @@
 #include "locations.h"
 #include "map/map.h"
 #include "mission.h"
+#include "npc.h"
 #include "options_helpers.h"
+#include "player_helpers.h"
 #include "recipe.h"
 #include "recipe_dictionary.h"
 #include "state_helpers.h"
@@ -738,6 +742,43 @@ auto real_right_click( ui2_test::cata_imgui_runtime_fixture &runtime, float x, f
     return down_owned && up_owned;
 }
 
+int g_legacy_trade_calls = 0;
+bool g_legacy_trade_hidden = false;
+bool g_legacy_escape_owned = false;
+SDL_Window *g_legacy_trade_window = nullptr;
+
+void test_legacy_trade_opener()
+{
+    ++g_legacy_trade_calls;
+    g_legacy_trade_hidden = !cata_imgui::is_open();
+    const SDL_Event down = ui2_test::make_key_event( g_legacy_trade_window,
+                            SDL_EVENT_KEY_DOWN, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE );
+    g_legacy_escape_owned = cata_imgui::process_event( down );
+}
+
+auto make_trade_fixture() -> npc*
+{
+    avatar &you = get_avatar();
+    you.setpos( tripoint_bub_ms( 60, 60, 0 ) );
+    npc &target = spawn_npc( tripoint_bub_ms( 62, 60, 0 ), "test_talker" );
+    target.op_of_u.owed = 100000;
+    for( int row = 0; row < 3; ++row ) {
+        for( int copy = 0; copy < 2; ++copy ) {
+            auto fresh = item::spawn( "paper" );
+            fresh->set_var( "trade_real_row", std::to_string( row ) );
+            fresh->set_owner( target );
+            target.i_add( std::move( fresh ) );
+        }
+    }
+    for( int copy = 0; copy < 2; ++copy ) {
+        auto ours = item::spawn( "rag" );
+        ours->set_var( "trade_real_ours", "pair" );
+        ours->set_owner( you );
+        you.i_add( std::move( ours ) );
+    }
+    return &target;
+}
+
 } // namespace
 
 TEST_CASE( "ui2 messages real Tab leaves a focused search box and reaches clear",
@@ -1129,6 +1170,180 @@ TEST_CASE( "ui2 character real events reach inline switches and mouse clicks que
         CHECK( chr::bionic_enabled( installed[i] ) == expected );
     }
     CHECK( chr::selected_row_key() == target.key );
+}
+
+TEST_CASE( "ui2 trade real right click row opens the rendered context menu",
+           "[ui][trade][overlay_kb]" )
+{
+    real_event_scope scope;
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    clear_all_state();
+    make_trade_fixture();
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+    REQUIRE( find_window_named( "trade_npc_list" ) != nullptr );
+    REQUIRE( find_window_named( "trade_detail" ) != nullptr );
+    const std::vector<ui2::trade::trade_row_rect> &rects =
+        ui2::trade::row_rects_for_test();
+    REQUIRE( rects.size() >= 2 );
+    const ui2::trade::trade_row_rect target = rects[1];
+    REQUIRE( target.visible_row == 1 );
+    REQUIRE( ui2::trade::selected_row() == 0 );
+
+    const float x = ( target.text_rect.x0 + target.text_rect.x1 ) * 0.5f;
+    const float y = ( target.text_rect.y0 + target.text_rect.y1 ) * 0.5f;
+    CHECK( real_right_click( runtime, x, y ) );
+    runtime.render();
+    CHECK( ui2::trade::selected_row() == target.visible_row );
+    REQUIRE( ui2::trade::context_menu_open() );
+    const ui2::trade::trade_context_menu_state &menu =
+        ui2::trade::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    REQUIRE( menu.items.size() == 3 );
+    CHECK( menu.cancel_visible );
+    CHECK( menu.window.x1 > menu.window.x0 );
+    CHECK( menu.window.y1 > menu.window.y0 );
+    CHECK( menu.cancel_rect.x1 > menu.cancel_rect.x0 );
+    CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+    for( const ui2::trade::context_menu_item_state &item : menu.items ) {
+        CHECK_FALSE( item.label.empty() );
+        CHECK( item.rect.x1 > item.rect.x0 );
+        CHECK( item.rect.y1 > item.rect.y0 );
+    }
+
+    // Close the first menu cleanly, then switch to the avatar's tab and
+    // confirm the same right-click path after the child panes redraw.
+    REQUIRE( make_key_press( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    runtime.render();
+    runtime.render();
+    REQUIRE_FALSE( ui2::trade::context_menu_open() );
+    ui2::trade::set_tab( ui2::trade::list_tab::yours );
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+    REQUIRE_FALSE( ui2::trade::row_rects_for_test().empty() );
+    const ui2::trade::trade_row_rect yours = ui2::trade::row_rects_for_test().front();
+    const float yours_x = ( yours.text_rect.x0 + yours.text_rect.x1 ) * 0.5f;
+    const float yours_y = ( yours.text_rect.y0 + yours.text_rect.y1 ) * 0.5f;
+    CHECK( real_right_click( runtime, yours_x, yours_y ) );
+    runtime.render();
+    REQUIRE( ui2::trade::context_menu_open() );
+    const ui2::trade::trade_context_menu_state &yours_menu =
+        ui2::trade::context_menu_state_for_test();
+    REQUIRE( yours_menu.open );
+    REQUIRE( yours_menu.items.size() == 3 );
+    CHECK( yours_menu.cancel_rect.x1 > yours_menu.cancel_rect.x0 );
+
+    REQUIRE( make_key_press( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    runtime.render();
+    runtime.render();
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+    CHECK( ui2::trade::is_open() );
+}
+
+TEST_CASE( "ui2 trade real button queues legacy and legacy_popup_scope restores events",
+           "[ui][trade][overlay_kb]" )
+{
+    real_event_scope scope;
+    g_legacy_trade_calls = 0;
+    g_legacy_trade_hidden = false;
+    g_legacy_escape_owned = false;
+    g_legacy_trade_window = nullptr;
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    clear_all_state();
+    make_trade_fixture();
+    g_observed_buttons = {};
+    ui2::shell::set_panel_button_observer_for_test( &observe_shell_button );
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+    const std::optional<ui2::shell::panel_button_rect> zone =
+        observed_button( ui2::shell::panel::zone );
+    REQUIRE( zone.has_value() );
+    const float zone_x = zone->x + zone->width * 0.5f;
+    const float zone_y = zone->y + zone->height * 0.5f;
+
+    const ui2::trade::context_menu_rect button =
+        ui2::trade::open_legacy_button_rect_for_test();
+    REQUIRE( button.x1 > button.x0 );
+    REQUIRE( button.y1 > button.y0 );
+    const float button_x = ( button.x0 + button.x1 ) * 0.5f;
+    const float button_y = ( button.y0 + button.y1 ) * 0.5f;
+    CHECK( mouse_click( runtime, button_x, button_y ) );
+    runtime.render();
+    REQUIRE( ui2::trade::has_deferred_action() );
+    CHECK( ui2::has_pending_deferred_action() );
+    CHECK( ui2::trade::is_open() );
+
+    g_legacy_trade_window = runtime.window;
+    ui2::trade::set_legacy_trade_opener_for_test( &test_legacy_trade_opener );
+    REQUIRE( ui2::trade::take_deferred_action() );
+    CHECK( g_legacy_trade_calls == 1 );
+    CHECK( g_legacy_trade_hidden );
+    CHECK_FALSE( g_legacy_escape_owned );
+    CHECK( cata_imgui::is_open() );
+    CHECK( ui2::trade::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::trade );
+    CHECK_FALSE( ui2::trade::has_deferred_action() );
+
+    // The dismissing Escape release still in the queue is guarded, the guard
+    // frame passes, and the panel remains open.
+    const SDL_Event escape_up = ui2_test::make_key_event( runtime.window,
+                                SDL_EVENT_KEY_UP, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE );
+    CHECK( cata_imgui::process_event( escape_up ) );
+    runtime.render();
+    runtime.render();
+    runtime.render();
+    CHECK( ui2::trade::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::trade );
+
+    // Keyboard dispatch recovers: F1 opens the panel table and Esc closes only
+    // that table.
+    REQUIRE( make_key_press( runtime, SDLK_F1, SDL_SCANCODE_F1 ) );
+    runtime.render();
+    REQUIRE( ui2::trade::keys_help_open() );
+    REQUIRE( make_key_press( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    runtime.render();
+    runtime.render();
+    CHECK_FALSE( ui2::trade::keys_help_open() );
+    CHECK( ui2::trade::is_open() );
+
+    // Hover recovers at the real top-bar zone button.
+    const SDL_Event motion = ui2_test::make_mouse_motion( runtime.window,
+                             zone_x, zone_y );
+    CHECK( cata_imgui::process_event( motion ) );
+    runtime.render();
+    ImGuiWindow *shell_window = find_window_named( "ui2_shell" );
+    REQUIRE( shell_window != nullptr );
+    const ImGuiID zone_id = shell_window->GetID( "区域" );
+    REQUIRE( zone_id != 0 );
+    CHECK( ImGui::GetCurrentContext()->HoveredId == zone_id );
+    CHECK( cata_imgui::want_capture_mouse() );
+
+    // Top-bar click recovers and opens the zone panel.
+    CHECK( mouse_click( runtime, zone_x, zone_y ) );
+    runtime.render();
+    runtime.render();
+    CHECK( ui2::zone::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::zone );
+    CHECK_FALSE( ui2::trade::is_open() );
+
+    // Keyboard still reaches the shell/zone layer after the recovered click.
+    REQUIRE( make_key_press( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    runtime.render();
+    runtime.render();
+    CHECK_FALSE( ui2::zone::is_open() );
+    CHECK( cata_imgui::is_open() );
 }
 
 #endif // TILES
