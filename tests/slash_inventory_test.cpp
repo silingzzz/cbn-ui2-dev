@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -18,7 +19,9 @@
 #include "catch/catch.hpp"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
+#include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_all_bindings.h"
+#include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_slash.h"
 #include "detached_ptr.h"
@@ -1791,8 +1794,24 @@ TEST_CASE( "ui2 shell topbar fits 1366x768 and 1920x1080 without horizontal scro
     REQUIRE( imgui.valid() );
     ImGuiIO &io = ImGui::GetIO();
 
+    const std::array<ui2::shell::panel, 13> expected_tabs = {
+        ui2::shell::panel::aim,
+        ui2::shell::panel::gear,
+        ui2::shell::panel::activate,
+        ui2::shell::panel::slash,
+        ui2::shell::panel::craft,
+        ui2::shell::panel::construction,
+        ui2::shell::panel::messages,
+        ui2::shell::panel::zone,
+        ui2::shell::panel::world,
+        ui2::shell::panel::missions,
+        ui2::shell::panel::trade,
+        ui2::shell::panel::vehicle,
+        ui2::shell::panel::character,
+    };
+
     for( const ImVec2 display : { ImVec2( 1366.0f, 768.0f ), ImVec2( 1920.0f, 1080.0f ) } ) {
-        for( const float font_scale : { 1.0f, 1.25f } ) {
+        for( const float font_scale : { 1.0f, 1.15f, 1.25f } ) {
             INFO( "display " << display.x << "x" << display.y << " scale=" << font_scale );
             io.DisplaySize = display;
             ImGui::GetStyle().FontScaleMain = font_scale;
@@ -1808,26 +1827,31 @@ TEST_CASE( "ui2 shell topbar fits 1366x768 and 1920x1080 without horizontal scro
             CHECK( bar.scroll_x == Approx( 0.0f ) );
             CHECK( bar.max_scroll_x == Approx( 0.0f ) );
             CHECK( bar.window_x >= 0.0f );
-            CHECK( bar.window_x + bar.window_width <= display.x + 0.5f );
+            CHECK( bar.window_x + bar.window_width <= display.x );
             CHECK( bar.window_y >= 0.0f );
-            CHECK( bar.window_y + bar.window_height <= display.y + 0.5f );
-            REQUIRE( bar.tab_buttons.size() == 11 );
+            CHECK( bar.window_y + bar.window_height <= display.y );
+            REQUIRE( bar.tab_buttons.size() == expected_tabs.size() );
             REQUIRE( bar.action_buttons.size() == 3 );
+            for( const ui2::shell::panel tab : expected_tabs ) {
+                CHECK( std::ranges::count( bar.tab_buttons, tab,
+                                           &ui2::shell::panel_button_rect::target ) == 1 );
+            }
 
-            std::vector<ui2::shell::panel_button_rect> all_buttons = bar.tab_buttons;
-            all_buttons.insert( all_buttons.end(), bar.action_buttons.begin(),
-                                bar.action_buttons.end() );
-            for( std::size_t i = 0; i < all_buttons.size(); ++i ) {
-                const auto &btn = all_buttons[i];
-                CHECK( btn.width > 0.0f );
-                CHECK( btn.height > 0.0f );
-                CHECK( btn.x >= bar.window_x - 0.5f );
-                CHECK( btn.x + btn.width <= display.x + 0.5f );
-                CHECK( btn.x + btn.width <= bar.window_x + bar.window_width + 0.5f );
-                CHECK( btn.y >= bar.window_y - 0.5f );
-                CHECK( btn.y + btn.height <= bar.window_y + bar.window_height + 0.5f );
-                for( std::size_t j = i + 1; j < all_buttons.size(); ++j ) {
-                    CHECK_FALSE( button_rects_overlap( btn, all_buttons[j] ) );
+            std::vector<ui2::shell::panel_button_rect> all_controls = bar.tab_buttons;
+            all_controls.push_back( bar.status_rect );
+            all_controls.insert( all_controls.end(), bar.action_buttons.begin(),
+                                 bar.action_buttons.end() );
+            for( std::size_t i = 0; i < all_controls.size(); ++i ) {
+                const auto &ctrl = all_controls[i];
+                CHECK( ctrl.width > 0.0f );
+                CHECK( ctrl.height > 0.0f );
+                CHECK( ctrl.x >= bar.window_x - 0.5f );
+                CHECK( ctrl.x + ctrl.width <= display.x );
+                CHECK( ctrl.x + ctrl.width <= bar.window_x + bar.window_width + 0.5f );
+                CHECK( ctrl.y >= bar.window_y - 0.5f );
+                CHECK( ctrl.y + ctrl.height <= bar.window_y + bar.window_height + 0.5f );
+                for( std::size_t j = i + 1; j < all_controls.size(); ++j ) {
+                    CHECK_FALSE( button_rects_overlap( ctrl, all_controls[j] ) );
                 }
             }
         }
@@ -1884,6 +1908,101 @@ TEST_CASE( "ui2 shell topbar click at 1366x768 opens slash panel and real SDL ke
     CHECK( ui2::slash::is_open() );
     REQUIRE( send_runtime_key( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
     CHECK_FALSE( ui2::slash::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::none );
+}
+
+TEST_CASE( "ui2 shell topbar fits 1366x768 with real font at 1.0/1.15/1.25 and opens activate/construction",
+           "[ui][overlay_kb][ui2_activate][ui2_construction]" )
+{
+    slash_ux_scope scope;
+    prepare_world( true );
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+
+    const std::array<ui2::shell::panel, 13> expected_tabs = {
+        ui2::shell::panel::aim,
+        ui2::shell::panel::gear,
+        ui2::shell::panel::activate,
+        ui2::shell::panel::slash,
+        ui2::shell::panel::craft,
+        ui2::shell::panel::construction,
+        ui2::shell::panel::messages,
+        ui2::shell::panel::zone,
+        ui2::shell::panel::world,
+        ui2::shell::panel::missions,
+        ui2::shell::panel::trade,
+        ui2::shell::panel::vehicle,
+        ui2::shell::panel::character,
+    };
+
+    for( const float font_scale : { 1.0f, 1.15f, 1.25f } ) {
+        INFO( "real runtime 1366x768 scale=" << font_scale );
+        ImGui::GetStyle().FontScaleMain = font_scale;
+        ui2::shell::set_shell_bar_visible( true );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+
+        const ui2::shell::topbar_layout_state &bar = ui2::shell::topbar_layout_for_test();
+        REQUIRE( bar.valid );
+        CHECK( bar.scroll_x == Approx( 0.0f ) );
+        CHECK( bar.max_scroll_x == Approx( 0.0f ) );
+        CHECK( bar.window_x >= 0.0f );
+        CHECK( bar.window_x + bar.window_width <= 1366.0f );
+        CHECK( bar.window_y >= 0.0f );
+        CHECK( bar.window_y + bar.window_height <= 768.0f );
+        REQUIRE( bar.tab_buttons.size() == expected_tabs.size() );
+        REQUIRE( bar.action_buttons.size() == 3 );
+        for( const ui2::shell::panel tab : expected_tabs ) {
+            CHECK( std::ranges::count( bar.tab_buttons, tab,
+                                       &ui2::shell::panel_button_rect::target ) == 1 );
+        }
+
+        std::vector<ui2::shell::panel_button_rect> all_controls = bar.tab_buttons;
+        all_controls.push_back( bar.status_rect );
+        all_controls.insert( all_controls.end(), bar.action_buttons.begin(),
+                             bar.action_buttons.end() );
+        for( std::size_t i = 0; i < all_controls.size(); ++i ) {
+            const auto &ctrl = all_controls[i];
+            CHECK( ctrl.width > 0.0f );
+            CHECK( ctrl.height > 0.0f );
+            CHECK( ctrl.x >= bar.window_x - 0.5f );
+            CHECK( ctrl.x + ctrl.width <= 1366.0f );
+            CHECK( ctrl.x + ctrl.width <= bar.window_x + bar.window_width + 0.5f );
+            CHECK( ctrl.y >= bar.window_y - 0.5f );
+            CHECK( ctrl.y + ctrl.height <= bar.window_y + bar.window_height + 0.5f );
+            for( std::size_t j = i + 1; j < all_controls.size(); ++j ) {
+                CHECK_FALSE( button_rects_overlap( ctrl, all_controls[j] ) );
+            }
+        }
+    }
+
+    ImGui::GetStyle().FontScaleMain = 1.0f;
+    runtime.render();
+    runtime.render();
+    const ui2::shell::topbar_layout_state &bar = ui2::shell::topbar_layout_for_test();
+
+    const auto activate_tab = std::ranges::find( bar.tab_buttons, ui2::shell::panel::activate,
+                              &ui2::shell::panel_button_rect::target );
+    REQUIRE( activate_tab != bar.tab_buttons.end() );
+    REQUIRE( send_runtime_click( runtime, activate_tab->x + activate_tab->width * 0.5f,
+                                 activate_tab->y + activate_tab->height * 0.5f ) );
+    CHECK( ui2::shell::active() == ui2::shell::panel::activate );
+    CHECK( ui2::activate::is_open() );
+    REQUIRE( send_runtime_key( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    CHECK_FALSE( ui2::activate::is_open() );
+
+    const auto construction_tab = std::ranges::find(
+                                      ui2::shell::topbar_layout_for_test().tab_buttons,
+                                      ui2::shell::panel::construction,
+                                      &ui2::shell::panel_button_rect::target );
+    REQUIRE( construction_tab != ui2::shell::topbar_layout_for_test().tab_buttons.end() );
+    REQUIRE( send_runtime_click( runtime, construction_tab->x + construction_tab->width * 0.5f,
+                                 construction_tab->y + construction_tab->height * 0.5f ) );
+    CHECK( ui2::shell::active() == ui2::shell::panel::construction );
+    CHECK( ui2::construction::is_open() );
+    REQUIRE( send_runtime_key( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    CHECK_FALSE( ui2::construction::is_open() );
     CHECK( ui2::shell::active() == ui2::shell::panel::none );
 }
 

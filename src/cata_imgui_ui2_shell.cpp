@@ -48,11 +48,13 @@ struct topbar_tab_spec {
     panel target = panel::none;
 };
 
-constexpr std::array<topbar_tab_spec, 11> k_topbar_tabs = { {
+constexpr std::array<topbar_tab_spec, 13> k_topbar_tabs = { {
     { "物品", panel::aim },
     { "装备", panel::gear },
+    { "使用", panel::activate },
     { "整理", panel::slash },
     { "制作", panel::craft },
+    { "施工", panel::construction },
     { "消息", panel::messages },
     { "区域", panel::zone },
     { "世界", panel::world },
@@ -529,7 +531,10 @@ void draw()
     g_topbar_layout = {};
     if( ImGui::Begin( "##ui2_shell", nullptr, flags ) ) {
         const ImGuiStyle &style = ImGui::GetStyle();
-        const float avail_width = std::max( 1.0f, max_window_width - style.WindowPadding.x * 2.0f );
+        const float avail_width = std::max(
+                                      1.0f,
+                                      max_window_width -
+                                      ( style.WindowPadding.x + style.WindowBorderSize ) * 2.0f );
         draw_status( avail_width );
         ImGui::Separator();
 
@@ -632,8 +637,9 @@ void draw()
         const auto place_item = [&]( float item_w ) {
             const float clamped_w = std::min( item_w, avail_width );
             if( line_x > 0.0f ) {
-                if( wrapped && line_x + spacing_x + clamped_w > avail_width ) {
+                if( line_x + spacing_x + clamped_w > avail_width ) {
                     line_x = 0.0f;
+                    g_topbar_layout.wrapped = true;
                 } else {
                     ImGui::SameLine( 0.0f, spacing_x );
                     line_x += spacing_x;
@@ -651,6 +657,7 @@ void draw()
         place_item( status_w );
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled( "%s", status_label.c_str() );
+        g_topbar_layout.status_rect = rect_from_last_item( panel::none );
 
         // The shell bar is reachable from every panel, so this one entry must
         // keep working while any panel is open. It opens the same overlay the

@@ -266320,7 +266320,7 @@ msgstr "你不能放下你的 %s。"
 
 #: src/character.cpp
 msgid "There is no space on the opposite side!"
-msgstr ""
+msgstr "对侧没有足够空间！"
 
 #: src/character.cpp
 msgid "Liquid from your inventory has leaked onto the ground."
@@ -311821,3 +311821,106 @@ msgstr "施工操作"
 #: src/cata_imgui_ui2_construction.cpp:2527
 msgid "关闭后选中施工配方、搜索与滚动位置保持不变。"
 msgstr "关闭后选中施工配方、搜索与滚动位置保持不变。"
+
+#: src/cata_imgui_ui2_world.cpp:349
+#: src/cata_imgui_ui2_world.cpp:354
+msgid "拉开窗帘"
+msgstr "拉开窗帘"
+
+#: src/cata_imgui_ui2_world.cpp:349
+#: src/cata_imgui_ui2_world.cpp:366
+msgid "拉上窗帘"
+msgstr "拉上窗帘"
+
+#: src/cata_imgui_ui2_world.cpp:394
+msgid "撬锁/解锁"
+msgstr "撬锁/解锁"
+
+#: src/cata_imgui_ui2_world.cpp:396
+msgid "上楼"
+msgstr "上楼"
+
+#: src/cata_imgui_ui2_world.cpp:398
+msgid "下楼"
+msgstr "下楼"
+
+#: src/cata_imgui_ui2_world.cpp:400
+msgid "屠宰"
+msgstr "屠宰"
+
+#: src/cata_imgui_ui2_world.cpp:402
+msgid "全部拾取"
+msgstr "全部拾取"
+
+#: src/cata_imgui_ui2_world.cpp:404
+msgid "对话 / 交易"
+msgstr "对话 / 交易"
+
+#: src/cata_imgui_ui2_world.cpp:406
+msgid "控制/驾驶车辆"
+msgstr "控制/驾驶车辆"
+
+#: src/cata_imgui_ui2_world.cpp:408
+msgid "瞄准 / 射击"
+msgstr "瞄准 / 射击"
+
+#: src/cata_imgui_ui2_world.cpp:497
+msgid "走不到：目标格不可通行（家具/墙体阻挡）"
+msgstr "走不到：目标格不可通行（家具/墙体阻挡）"
+
+#: src/cata_imgui_ui2_world.cpp:505
+msgid "这里没有上锁的门或锁"
+msgstr "这里没有上锁的门或锁"
+
+#: src/cata_imgui_ui2_world.cpp:510
+#: src/cata_imgui_ui2_world.cpp:518
+msgid "需站在楼梯或梯子上"
+msgstr "需站在楼梯或梯子上"
+
+#: src/cata_imgui_ui2_world.cpp:513
+msgid "这里没有向上的楼梯或梯子"
+msgstr "这里没有向上的楼梯或梯子"
+
+#: src/cata_imgui_ui2_world.cpp:521
+msgid "这里没有向下的楼梯或梯子"
+msgstr "这里没有向下的楼梯或梯子"
+
+#: src/cata_imgui_ui2_world.cpp:526
+msgid "需站在尸体所在格"
+msgstr "需站在尸体所在格"
+
+#: src/cata_imgui_ui2_world.cpp:529
+msgid "这里没有可屠宰的尸体或缺少屠宰工具"
+msgstr "这里没有可屠宰的尸体或缺少屠宰工具"
+
+#: src/cata_imgui_ui2_world.cpp:538
+msgid "物品被封存在内部，无法拾取"
+msgstr "物品被封存在内部，无法拾取"
+
+#: src/cata_imgui_ui2_world.cpp:541
+msgid "这里没有多件可拾取的物品"
+msgstr "这里没有多件可拾取的物品"
+
+#: src/cata_imgui_ui2_world.cpp:551
+msgid "这里没有可对话的 NPC"
+msgstr "这里没有可对话的 NPC"
+
+#: src/cata_imgui_ui2_world.cpp:557
+msgid "太远，需靠近载具"
+msgstr "太远，需靠近载具"
+
+#: src/cata_imgui_ui2_world.cpp:561
+msgid "这里没有载具"
+msgstr "这里没有载具"
+
+#: src/cata_imgui_ui2_world.cpp:564
+msgid "够不到这辆载具的控制装置"
+msgstr "够不到这辆载具的控制装置"
+
+#: src/cata_imgui_ui2_world.cpp:570
+msgid "这里没有可瞄准的敌人"
+msgstr "这里没有可瞄准的敌人"
+
+#: src/cata_imgui_ui2_world.cpp:573
+msgid "需要手持远程武器"
+msgstr "需要手持远程武器"
