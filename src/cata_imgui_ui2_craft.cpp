@@ -160,6 +160,7 @@ bool g_queue_resume_pending = false;
 bool g_panel_display_initialized = false;
 float g_panel_display_w = 0.0f;
 float g_panel_display_h = 0.0f;
+float g_panel_workspace_top = 0.0f;
 // ImGui popup IDs recorded when each popup is opened. The event-layer Escape
 // guard checks the real ImGui popup state through these IDs as well as the
 // logical flags, so a desynced flag can never let one Escape unwind two layers.
@@ -599,6 +600,7 @@ void reset_session()
     g_panel_display_initialized = false;
     g_panel_display_w = 0.0f;
     g_panel_display_h = 0.0f;
+    g_panel_workspace_top = 0.0f;
     g_confirm_popup_id = 0;
     g_help_popup_id = 0;
     g_queue_add_rect = {};
@@ -1527,20 +1529,30 @@ void draw()
 
     const ImVec2 display_size = ImGui::GetIO().DisplaySize;
     const panel_size panel = preferred_panel_size( display_size.x, display_size.y );
-    ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
+    const float workspace_top = ui2::shell::workspace_top();
+    const ui2::layout::panel_placement placement = ui2::layout::place_panel( {
+        .display = display_size,
+        .preferred_pos = ImVec2( 60.0f, 110.0f ),
+        .preferred_size = ImVec2( panel.width, panel.height ),
+        .top = workspace_top,
+    } );
     const bool display_changed = !g_panel_display_initialized ||
                                  g_panel_display_w != display_size.x ||
-                                 g_panel_display_h != display_size.y;
+                                 g_panel_display_h != display_size.y ||
+                                 g_panel_workspace_top != workspace_top;
+    const ImGuiCond layout_cond = display_changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    ImGui::SetNextWindowPos( placement.pos, layout_cond );
     if( display_changed ) {
-        // First use and every viewport change (e.g. SetWindowPos shrinking the
-        // window to 1366x768) apply the clamped preferred size. Keeping
-        // FirstUseEver here left the 1180x820 panel larger than the new screen
-        // after a resize, pushing the lower controls outside and out of sync
-        // with the draw space the pointer is converted into.
-        ImGui::SetNextWindowSize( ImVec2( panel.width, panel.height ), ImGuiCond_Always );
+        // First use and every viewport/top-bar change (e.g. SetWindowPos
+        // shrinking the window to 1366x768) apply the clamped preferred size
+        // below the shell bar. Keeping FirstUseEver here left the 1180x820
+        // panel larger than the new screen after a resize, pushing controls
+        // outside and out of sync with the draw space.
+        ImGui::SetNextWindowSize( placement.size, ImGuiCond_Always );
         g_panel_display_initialized = true;
         g_panel_display_w = display_size.x;
         g_panel_display_h = display_size.y;
+        g_panel_workspace_top = workspace_top;
     }
     if( !ImGui::Begin( "制作", &g_open, ImGuiWindowFlags_NoNavInputs ) ) {
         if( confirm_layer_open() ) {

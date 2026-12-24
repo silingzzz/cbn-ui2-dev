@@ -1309,18 +1309,18 @@ auto preferred_panel_rect( float display_w, float display_h, float font_scale ) 
 {
     const float margin = ui2::layout::panel_margin;
     const float scale = std::max( 1.0f, font_scale );
-    const float max_h = std::max( 180.0f, display_h - 140.0f );
-    const ImVec2 size = ui2::layout::fit_panel(
-                            ImVec2( display_w, display_h ),
-                            ImVec2( 460.0f * scale, std::min( 580.0f * scale, max_h ) ),
-                            margin );
     // Place the companion panel over the map's upper-right quadrant, clear of
-    // both the character sidebar and the shell bar, clamped inside the display.
+    // the character sidebar and the shell top bar, clamped inside the display.
+    const float top = std::max( 116.0f, ui2::shell::workspace_top() );
+    const ImVec2 size = layout::fit_panel_below( {
+        .display = ImVec2( display_w, display_h ),
+        .requested = ImVec2( 460.0f * scale, 580.0f * scale ),
+        .top = top,
+        .margin = margin,
+    } );
     const float x = std::clamp( display_w - 1100.0f, margin,
                                 std::max( margin, display_w - size.x - margin ) );
-    const float y = std::clamp( 116.0f, margin,
-                                std::max( margin, display_h - size.y - margin ) );
-    return layout_rect{ .x = x, .y = y, .width = size.x, .height = size.y };
+    return layout_rect{ .x = x, .y = top, .width = size.x, .height = size.y };
 }
 
 auto last_layout() -> panel_layout

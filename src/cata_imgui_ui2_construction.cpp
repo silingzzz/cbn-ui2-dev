@@ -97,6 +97,7 @@ auto g_keybar_shown = std::string();
 auto g_panel_display_initialized = false;
 auto g_panel_display_w = 0.0f;
 auto g_panel_display_h = 0.0f;
+auto g_panel_workspace_top = 0.0f;
 
 // Right-click row context menu.
 auto g_context_menu_requested = false;
@@ -1002,6 +1003,7 @@ auto reset_session() -> void
     g_panel_display_initialized = false;
     g_panel_display_w = 0.0f;
     g_panel_display_h = 0.0f;
+    g_panel_workspace_top = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
     g_detail_build_button_rect = {};
@@ -1908,18 +1910,28 @@ auto draw() -> void
 
     const auto display_size = ImGui::GetIO().DisplaySize;
     const auto panel = preferred_panel_size( display_size.x, display_size.y );
-    const auto centered_pos = ImVec2(
-                                  std::max( layout::panel_margin, ( display_size.x - panel.width ) * 0.5f ),
-                                  std::max( layout::panel_margin, ( display_size.y - panel.height ) * 0.5f ) );
+    const float workspace_top = ui2::shell::workspace_top();
+    const ImVec2 fitted = layout::fit_panel_below( {
+        .display = display_size,
+        .requested = ImVec2( panel.width, panel.height ),
+        .top = workspace_top,
+    } );
+    const auto centered_pos = layout::centered_panel_pos( {
+        .display = display_size,
+        .size = fitted,
+        .top = workspace_top,
+    } );
     const auto display_changed = !g_panel_display_initialized ||
                                  g_panel_display_w != display_size.x ||
-                                 g_panel_display_h != display_size.y;
+                                 g_panel_display_h != display_size.y ||
+                                 g_panel_workspace_top != workspace_top;
     if( display_changed ) {
         ImGui::SetNextWindowPos( centered_pos, ImGuiCond_Always );
-        ImGui::SetNextWindowSize( ImVec2( panel.width, panel.height ), ImGuiCond_Always );
+        ImGui::SetNextWindowSize( fitted, ImGuiCond_Always );
         g_panel_display_initialized = true;
         g_panel_display_w = display_size.x;
         g_panel_display_h = display_size.y;
+        g_panel_workspace_top = workspace_top;
     }
 
     const auto window_title = std::string( _( "施工建造" ) ) + "###ui2_construction";

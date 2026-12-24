@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -22,6 +23,7 @@
 #include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_construction.h"
+#include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_slash.h"
 #include "detached_ptr.h"
@@ -2372,6 +2374,130 @@ TEST_CASE( "slash layout fits 1366x768 and 1920x1080 without clipping or row tex
         CHECK_FALSE( ui2::slash::keys_help_open() );
         CHECK( find_slash_active_window( "键位表" ) == nullptr );
         CHECK( ui2::slash::is_open() );
+    }
+}
+
+TEST_CASE( "ui2 shell panels at 1366x768 start below the top bar and overlap no top-bar control",
+           "[ui][ui2_shell][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    prepare_world();
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+    ui2::shell::set_shell_bar_visible( true );
+    runtime.render();
+    runtime.render();
+
+    const ui2::shell::topbar_layout_state &bar = ui2::shell::topbar_layout_for_test();
+    REQUIRE( bar.valid );
+    const float topbar_bottom = ui2::shell::topbar_bottom();
+    REQUIRE( topbar_bottom >= bar.window_y + bar.window_height - 0.5f );
+    CHECK( ui2::shell::workspace_top() >= topbar_bottom + 4.0f - 0.5f );
+
+    struct panel_case {
+        ui2::shell::panel panel = ui2::shell::panel::none;
+        const char *window_needle = "";
+    };
+    const std::array<panel_case, 13> cases = { {
+        { ui2::shell::panel::aim, "新版 AIM" },
+        { ui2::shell::panel::gear, "装备与容器" },
+        { ui2::shell::panel::activate, "激活 / 使用物品" },
+        { ui2::shell::panel::slash, "高级整理" },
+        { ui2::shell::panel::craft, "制作" },
+        { ui2::shell::panel::construction, "施工建造" },
+        { ui2::shell::panel::messages, "消息记录" },
+        { ui2::shell::panel::zone, "区域与营地" },
+        { ui2::shell::panel::world, "##world_inspect" },
+        { ui2::shell::panel::missions, "任务追踪" },
+        { ui2::shell::panel::trade, "交易 (实时交互)" },
+        { ui2::shell::panel::vehicle, "载具总览" },
+        { ui2::shell::panel::character, "人物总览" },
+    } };
+
+    const auto check_panel_window = [&]( const char *needle ) {
+        ImGuiWindow *panel = find_slash_active_window( needle );
+        INFO( "panel window " << needle );
+        REQUIRE( panel != nullptr );
+        const ui2::shell::panel_button_rect panel_rect{
+            .x = panel->Pos.x,
+            .y = panel->Pos.y,
+            .width = panel->Size.x,
+            .height = panel->Size.y,
+        };
+        CHECK( panel->Pos.x >= 0.0f );
+        CHECK( panel->Pos.y >= topbar_bottom + 4.0f - 0.5f );
+        CHECK( panel->Pos.x + panel->Size.x <= 1366.5f );
+        CHECK( panel->Pos.y + panel->Size.y <= 768.5f );
+        std::vector<ui2::shell::panel_button_rect> controls = bar.tab_buttons;
+        controls.push_back( bar.status_rect );
+        controls.insert( controls.end(), bar.action_buttons.begin(), bar.action_buttons.end() );
+        for( const ui2::shell::panel_button_rect &ctrl : controls ) {
+            CHECK_FALSE( button_rects_overlap( panel_rect, ctrl ) );
+        }
+    };
+
+    for( const panel_case &entry : cases ) {
+        ui2::shell::open( entry.panel );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+        check_panel_window( entry.window_needle );
+    }
+
+    ui2::shell::close_all();
+    ui2::settings::set_open( true );
+    runtime.render();
+    runtime.render();
+    runtime.render();
+    check_panel_window( "##ui2_settings" );
+    ui2::settings::close();
+}
+
+TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x1080",
+           "[ui][ui2_shell][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    prepare_world( true );
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    ui2::shell::set_shell_bar_visible( true );
+    runtime.render();
+    runtime.render();
+
+    const ui2::shell::topbar_layout_state &initial = ui2::shell::topbar_layout_for_test();
+    REQUIRE( initial.valid );
+    REQUIRE( initial.tab_buttons.size() == 13 );
+    const std::vector<ui2::shell::panel_button_rect> reference = initial.tab_buttons;
+
+    const std::array<ui2::shell::panel, 13> panels = {
+        ui2::shell::panel::aim,
+        ui2::shell::panel::gear,
+        ui2::shell::panel::activate,
+        ui2::shell::panel::slash,
+        ui2::shell::panel::craft,
+        ui2::shell::panel::construction,
+        ui2::shell::panel::messages,
+        ui2::shell::panel::zone,
+        ui2::shell::panel::world,
+        ui2::shell::panel::missions,
+        ui2::shell::panel::trade,
+        ui2::shell::panel::vehicle,
+        ui2::shell::panel::character,
+    };
+    for( const ui2::shell::panel active_panel : panels ) {
+        ui2::shell::open( active_panel );
+        runtime.render();
+        runtime.render();
+        const ui2::shell::topbar_layout_state &layout = ui2::shell::topbar_layout_for_test();
+        REQUIRE( layout.valid );
+        REQUIRE( layout.tab_buttons.size() == reference.size() );
+        for( std::size_t i = 0; i < reference.size(); ++i ) {
+            INFO( "tab " << i << " active panel " << static_cast<int>( active_panel ) );
+            CHECK( std::abs( layout.tab_buttons[i].x - reference[i].x ) < 0.5f );
+            CHECK( std::abs( layout.tab_buttons[i].y - reference[i].y ) < 0.5f );
+            CHECK( std::abs( layout.tab_buttons[i].width - reference[i].width ) < 0.5f );
+            CHECK( std::abs( layout.tab_buttons[i].height - reference[i].height ) < 0.5f );
+        }
     }
 }
 #endif

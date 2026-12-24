@@ -1367,4 +1367,77 @@ TEST_CASE( "ui2 world catalog pickup all and fire execute through handle_action"
     }
 }
 
+TEST_CASE( "ui2 world right-click on single-action tile opens the shared menu without examining",
+           "[ui][ui2_world][overlay_kb]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    const tripoint_bub_ms wall = origin + tripoint_rel_ms::east();
+    here.ter_set( wall, ter_id( "t_wall" ) );
+    here.furn_set( wall, f_null );
+    here.i_clear( wall );
+    REQUIRE( get_avatar().sees( wall ) );
+
+    const std::vector<w::tile_action_item> catalog = w::tile_actions_for( wall );
+    REQUIRE( catalog.size() == 5 );
+    REQUIRE( std::ranges::count_if( catalog, []( const w::tile_action_item &item ) {
+        return item.enabled;
+    } ) == 1 );
+    REQUIRE( catalog.front().kind == w::action_kind::examine );
+    REQUIRE( catalog.front().enabled );
+
+    for( const bool with_world_panel : { false, true } ) {
+        INFO( "world panel open " << with_world_panel );
+        w::set_open( false );
+        w::reset_session();
+        if( !cata_imgui::is_open() ) {
+            cata_imgui::toggle();
+        }
+        world_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        const override_option keybar( "UI2_KEYBAR", "true" );
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            w::draw();
+            ImGui::EndFrame();
+        };
+        w::set_open( with_world_panel );
+
+        io.MousePos = ImVec2( 400.0f, 300.0f );
+        w::on_right_click( wall );
+        frame();
+        frame();
+
+        REQUIRE( w::context_menu_open() );
+        CHECK_FALSE( w::has_request() );
+        CHECK( w::selected_tile() == wall );
+        const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+        REQUIRE( menu.valid );
+        CHECK( menu.open );
+        CHECK( menu.cancel_visible );
+        REQUIRE( menu.items.size() == catalog.size() );
+        CHECK( menu.items.front().kind == w::action_kind::examine );
+
+        // A letter shortcut must stay swallowed by the menu instead of firing
+        // the single enabled examine action behind it.
+        CHECK( w::handle_key( 'e', false ) );
+        frame();
+        frame();
+        CHECK_FALSE( w::has_request() );
+        CHECK( w::context_menu_open() );
+
+        CHECK( w::handle_key( SDLK_ESCAPE, false ) );
+        frame();
+        frame();
+        CHECK_FALSE( w::context_menu_open() );
+        CHECK( w::selected_tile() == wall );
+        CHECK_FALSE( w::has_request() );
+        cata_imgui::toggle();
+    }
+}
+
 #endif // TILES

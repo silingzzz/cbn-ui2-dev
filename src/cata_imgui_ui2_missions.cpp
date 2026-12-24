@@ -1025,11 +1025,18 @@ void draw()
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const panel_size size = preferred_panel_size( display.x, display.y,
                             ImGui::GetStyle().FontScaleMain );
-    ImGui::SetNextWindowPos(
-        ImVec2( std::max( 0.0f, ( display.x - size.width ) * 0.5f ),
-                std::max( 0.0f, ( display.y - size.height ) * 0.5f ) ),
-        ImGuiCond_Always );
-    ImGui::SetNextWindowSize( ImVec2( size.width, size.height ), ImGuiCond_Always );
+    const float workspace_top = ui2::shell::workspace_top();
+    const ImVec2 fitted = ui2::layout::fit_panel_below( {
+        .display = display,
+        .requested = ImVec2( size.width, size.height ),
+        .top = workspace_top,
+    } );
+    ImGui::SetNextWindowPos( ui2::layout::centered_panel_pos( {
+        .display = display,
+        .size = fitted,
+        .top = workspace_top,
+    } ), ImGuiCond_Always );
+    ImGui::SetNextWindowSize( fitted, ImGuiCond_Always );
     if( !ImGui::Begin( "任务追踪 (只读)###ui2_missions_window", &g_open,
                        ImGuiWindowFlags_NoNavInputs ) ) {
         if( help_layer_open() ) {

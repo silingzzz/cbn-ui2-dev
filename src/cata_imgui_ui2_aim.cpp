@@ -379,6 +379,10 @@ bool g_row_menu_open = false;
 std::string g_row_menu_row_key;
 ImVec2 g_row_menu_pos( 0.0f, 0.0f );
 ui2::aim::aim_context_menu_state g_row_menu_state;
+bool g_panel_layout_initialized = false;
+float g_panel_layout_display_w = 0.0f;
+float g_panel_layout_display_h = 0.0f;
+float g_panel_layout_workspace_top = 0.0f;
 
 void clear_row_context_menu()
 {
@@ -1996,6 +2000,10 @@ auto poll_activity_hold() -> bool
 void reset_session()
 {
     g_open = false;
+    g_panel_layout_initialized = false;
+    g_panel_layout_display_w = 0.0f;
+    g_panel_layout_display_h = 0.0f;
+    g_panel_layout_workspace_top = 0.0f;
     clear_search();
     g_pending = {};
     clear_selection();
@@ -3211,8 +3219,27 @@ void draw()
     // count line below reports.
     const auto &targets = aim_move_targets();
 
-    ImGui::SetNextWindowPos( ImVec2( 60.0f, 110.0f ), ImGuiCond_FirstUseEver );
-    ImGui::SetNextWindowSize( ImVec2( 900.0f, 560.0f ), ImGuiCond_FirstUseEver );
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float workspace_top = ui2::shell::workspace_top();
+    const ui2::layout::panel_placement placement = ui2::layout::place_panel( {
+        .display = display,
+        .preferred_pos = ImVec2( 60.0f, 110.0f ),
+        .preferred_size = ImVec2( 900.0f, 560.0f ),
+        .top = workspace_top,
+    } );
+    const bool layout_changed = !g_panel_layout_initialized ||
+                                g_panel_layout_display_w != display.x ||
+                                g_panel_layout_display_h != display.y ||
+                                g_panel_layout_workspace_top != workspace_top;
+    const ImGuiCond position_cond = layout_changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    ImGui::SetNextWindowPos( placement.pos, position_cond );
+    ImGui::SetNextWindowSize( placement.size, position_cond );
+    if( layout_changed ) {
+        g_panel_layout_initialized = true;
+        g_panel_layout_display_w = display.x;
+        g_panel_layout_display_h = display.y;
+        g_panel_layout_workspace_top = workspace_top;
+    }
     if( g_focus_pending ) {
         // Take keyboard focus when the panel appears so Up/Down/PageUp/PageDown
         // work without first clicking the list. The shell bar is drawn first and
@@ -5182,10 +5209,15 @@ void draw()
     // puts it at 1395 px on a 1366 wide screen, so the anchor follows the draw
     // space: 965 keeps the 1920x1080 position, a narrower screen pulls it back
     // until its right edge is the same 12 px in from the screen edge.
-    const float ground_x = std::min( 965.0f, ImGui::GetIO().DisplaySize.x - 430.0f -
-                                    layout::panel_margin );
-    ImGui::SetNextWindowPos( ImVec2( ground_x, 60.0f ), ImGuiCond_FirstUseEver );
-    ImGui::SetNextWindowSize( ImVec2( 430.0f, 560.0f ), ImGuiCond_FirstUseEver );
+    const float ground_x = std::min( 965.0f, display.x - 430.0f - layout::panel_margin );
+    const ui2::layout::panel_placement ground_placement = ui2::layout::place_panel( {
+        .display = display,
+        .preferred_pos = ImVec2( ground_x, 60.0f ),
+        .preferred_size = ImVec2( 430.0f, 560.0f ),
+        .top = workspace_top,
+    } );
+    ImGui::SetNextWindowPos( ground_placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( ground_placement.size, ImGuiCond_Always );
     bool ground_open = true;
     if( ImGui::Begin( "地面物品##aim_ground", &ground_open,
                       ImGuiWindowFlags_NoSavedSettings ) ) {

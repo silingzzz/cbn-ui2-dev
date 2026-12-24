@@ -168,6 +168,10 @@ ImVec2 g_context_menu_pos( 0.0f, 0.0f );
 int g_context_menu_cursor = -1;
 ui2::gear::gear_context_menu_state g_context_menu_state;
 std::vector<ui2::gear::gear_row_rect> g_row_rects;
+bool g_panel_layout_initialized = false;
+float g_panel_layout_display_w = 0.0f;
+float g_panel_layout_display_h = 0.0f;
+float g_panel_layout_workspace_top = 0.0f;
 
 auto context_menu_active() -> bool
 {
@@ -1452,6 +1456,10 @@ void reset_session()
     g_list_scroll_y = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
+    g_panel_layout_initialized = false;
+    g_panel_layout_display_w = 0.0f;
+    g_panel_layout_display_h = 0.0f;
+    g_panel_layout_workspace_top = 0.0f;
     clear_context_menu();
 }
 
@@ -1478,8 +1486,27 @@ void draw()
         g_confirm_drop = nullptr;
     }
 
-    ImGui::SetNextWindowPos( ImVec2( 980.0f, 110.0f ), ImGuiCond_FirstUseEver );
-    ImGui::SetNextWindowSize( ImVec2( 520.0f, 600.0f ), ImGuiCond_FirstUseEver );
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float workspace_top = ui2::shell::workspace_top();
+    const ui2::layout::panel_placement placement = ui2::layout::place_panel( {
+        .display = display,
+        .preferred_pos = ImVec2( 980.0f, 110.0f ),
+        .preferred_size = ImVec2( 520.0f, 600.0f ),
+        .top = workspace_top,
+    } );
+    const bool layout_changed = !g_panel_layout_initialized ||
+                                g_panel_layout_display_w != display.x ||
+                                g_panel_layout_display_h != display.y ||
+                                g_panel_layout_workspace_top != workspace_top;
+    const ImGuiCond position_cond = layout_changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    ImGui::SetNextWindowPos( placement.pos, position_cond );
+    ImGui::SetNextWindowSize( placement.size, position_cond );
+    if( layout_changed ) {
+        g_panel_layout_initialized = true;
+        g_panel_layout_display_w = display.x;
+        g_panel_layout_display_h = display.y;
+        g_panel_layout_workspace_top = workspace_top;
+    }
     if( !ImGui::Begin( "装备与容器", &g_open ) ) {
         // A collapsed or title-bar-closed window never draws the table or the
         // bar; drop this frame's state so a later open starts clean.

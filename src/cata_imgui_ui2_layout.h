@@ -35,6 +35,72 @@ inline auto fit_panel( ImVec2 display, ImVec2 requested,
     return ImVec2( std::min( requested.x, max_x ), std::min( requested.y, max_y ) );
 }
 
+/// Bounds for a business panel that must stay below the shell top bar.
+struct fit_below_options {
+    ImVec2 display;
+    ImVec2 requested;
+    float top = panel_margin;
+    float margin = panel_margin;
+};
+
+/// Same clamp as fit_panel(), but reserves `top` for the shell top bar so the
+/// panel neither overlaps its tabs nor runs past the bottom edge.
+inline auto fit_panel_below( const fit_below_options &opts ) -> ImVec2
+{
+    const float min_top = std::max( opts.top, opts.margin );
+    const float max_x = std::max( 1.0f, opts.display.x - opts.margin * 2.0f );
+    const float max_y = std::max( 1.0f, opts.display.y - min_top - opts.margin );
+    return ImVec2( std::min( opts.requested.x, max_x ), std::min( opts.requested.y, max_y ) );
+}
+
+/// Fixed-size or preferred-size placement clamped inside the workspace below
+/// the shell top bar.
+struct place_panel_options {
+    ImVec2 display;
+    ImVec2 preferred_pos;
+    ImVec2 preferred_size;
+    float top = panel_margin;
+    float margin = panel_margin;
+};
+
+struct panel_placement {
+    ImVec2 pos;
+    ImVec2 size;
+};
+
+inline auto place_panel( const place_panel_options &opts ) -> panel_placement
+{
+    const float min_top = std::max( opts.top, opts.margin );
+    const float wanted_y = std::max( opts.preferred_pos.y, min_top );
+    const float max_w = std::max( 1.0f, opts.display.x - opts.margin * 2.0f );
+    const float max_h = std::max( 1.0f, opts.display.y - wanted_y - opts.margin );
+    const ImVec2 size( std::min( opts.preferred_size.x, max_w ),
+                       std::min( opts.preferred_size.y, max_h ) );
+    const float max_x = std::max( opts.margin, opts.display.x - size.x - opts.margin );
+    const float max_y = std::max( min_top, opts.display.y - size.y - opts.margin );
+    return {
+        .pos = ImVec2( std::clamp( opts.preferred_pos.x, opts.margin, max_x ),
+                       std::clamp( wanted_y, min_top, max_y ) ),
+        .size = size,
+    };
+}
+
+/// Center a panel inside the workspace area left below `top`.
+struct centered_panel_options {
+    ImVec2 display;
+    ImVec2 size;
+    float top = panel_margin;
+    float margin = panel_margin;
+};
+
+inline auto centered_panel_pos( const centered_panel_options &opts ) -> ImVec2
+{
+    const float min_top = std::max( opts.top, opts.margin );
+    const float avail_h = std::max( 0.0f, opts.display.y - min_top - opts.margin );
+    return ImVec2( std::max( opts.margin, ( opts.display.x - opts.size.x ) * 0.5f ),
+                   min_top + std::max( 0.0f, ( avail_h - opts.size.y ) * 0.5f ) );
+}
+
 /// Settings overlay size. The design size 520x340 is a preference only: the
 /// font scale grows it so 125% text keeps its three groups, `needed_height`
 /// (the height the last frame's content asked for) grows it further so a CJK

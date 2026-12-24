@@ -2036,13 +2036,19 @@ auto draw() -> void
 
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const auto font_scale = std::max( 1.0f, ImGui::GetStyle().FontScaleMain );
-    const ImVec2 panel_size = layout::fit_panel(
-                                  display,
-                                  ImVec2( std::min( display.x * 0.88f, 980.0f * font_scale ),
-                                          std::min( display.y * 0.84f, 640.0f * font_scale ) ) );
+    const float workspace_top = ui2::shell::workspace_top();
+    const ImVec2 panel_size = layout::fit_panel_below( {
+        .display = display,
+        .requested = ImVec2( std::min( display.x * 0.88f, 980.0f * font_scale ),
+                             std::min( display.y * 0.84f, 640.0f * font_scale ) ),
+        .top = workspace_top,
+    } );
 
-    ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
+    ImGui::SetNextWindowPos( layout::centered_panel_pos( {
+        .display = display,
+        .size = panel_size,
+        .top = workspace_top,
+    } ), ImGuiCond_Always );
     ImGui::SetNextWindowSize( panel_size, ImGuiCond_Always );
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse |
