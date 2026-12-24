@@ -311214,6 +311214,234 @@ msgstr "激活当前焦点按钮（搬运 / 旧版界面）"
 msgid "关闭右键菜单/键位表，或退出过滤/关闭面板"
 msgstr "关闭右键菜单/键位表，或退出过滤/关闭面板"
 
+#: src/cata_imgui_ui2_activate.cpp:193
+msgid "穿戴"
+msgstr "穿戴"
+
+#: src/cata_imgui_ui2_activate.cpp:195
+msgid "背包"
+msgstr "背包"
+
+#: src/cata_imgui_ui2_activate.cpp:197
+msgid "地面"
+msgstr "地面"
+
+#: src/cata_imgui_ui2_activate.cpp:199
+msgid "载具"
+msgstr "载具"
+
+#: src/cata_imgui_ui2_activate.cpp:201
+msgid "内置"
+msgstr "内置"
+
+#: src/cata_imgui_ui2_activate.cpp:507
+msgid "该物品当前不可使用"
+msgstr "该物品当前不可使用"
+
+#: src/cata_imgui_ui2_activate.cpp:520
+#, c-format
+msgid "准备使用：%s"
+msgstr "准备使用：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:544
+msgid "已在右侧定位物品详情"
+msgstr "已在右侧定位物品详情"
+
+#: src/cata_imgui_ui2_activate.cpp:673
+msgid "全部"
+msgstr "全部"
+
+#: src/cata_imgui_ui2_activate.cpp:675
+msgid "工具与电子"
+msgstr "工具与电子"
+
+#: src/cata_imgui_ui2_activate.cpp:677
+msgid "消耗品"
+msgstr "消耗品"
+
+#: src/cata_imgui_ui2_activate.cpp:679
+msgid "穿戴与武器"
+msgstr "穿戴与武器"
+
+#: src/cata_imgui_ui2_activate.cpp:708
+msgid "查看详情"
+msgstr "查看详情"
+
+#: src/cata_imgui_ui2_activate.cpp:747
+msgid "键位表 · Esc 关闭，不离开激活物品面板"
+msgstr "键位表 · Esc 关闭，不离开激活物品面板"
+
+#: src/cata_imgui_ui2_activate.cpp:750
+msgid "选择与激活"
+msgstr "选择与激活"
+
+#: src/cata_imgui_ui2_activate.cpp:751
+msgid "过滤与面板"
+msgstr "过滤与面板"
+
+#: src/cata_imgui_ui2_activate.cpp:776
+msgid "关闭后选中行、分类与过滤状态保持不变。"
+msgstr "关闭后选中行、分类与过滤状态保持不变。"
+
+#: src/cata_imgui_ui2_activate.cpp:995
+#, c-format
+msgid "地面 · %s"
+msgstr "地面 · %s"
+
+#: src/cata_imgui_ui2_activate.cpp:1034
+#, c-format
+msgid "载具 · %s"
+msgstr "载具 · %s"
+
+#: src/cata_imgui_ui2_activate.cpp:1229
+msgid "该物品已不可用，取消激活。"
+msgstr "该物品已不可用，取消激活。"
+
+#: src/cata_imgui_ui2_activate.cpp:1238
+msgid "该物品当前已不可用，取消激活。"
+msgstr "该物品当前已不可用，取消激活。"
+
+#: src/cata_imgui_ui2_activate.cpp:1255
+msgid "该物品已移走或失效，取消激活。"
+msgstr "该物品已移走或失效，取消激活。"
+
+#: src/cata_imgui_ui2_activate.cpp:1350
+msgid "未选择物品"
+msgstr "未选择物品"
+
+#: src/cata_imgui_ui2_activate.cpp:1359
+msgid "使用/激活"
+msgstr "使用/激活"
+
+#: src/cata_imgui_ui2_activate.cpp:1421
+msgid "上移选中物品"
+msgstr "上移选中物品"
+
+#: src/cata_imgui_ui2_activate.cpp:1429
+msgid "下移选中物品"
+msgstr "下移选中物品"
+
+#: src/cata_imgui_ui2_activate.cpp:1437
+msgid "向上翻页"
+msgstr "向上翻页"
+
+#: src/cata_imgui_ui2_activate.cpp:1445
+msgid "向下翻页"
+msgstr "向下翻页"
+
+#: src/cata_imgui_ui2_activate.cpp:1469
+msgid "上一分类页签"
+msgstr "上一分类页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1470
+msgid "左页签"
+msgstr "左页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1477
+msgid "下一分类页签"
+msgstr "下一分类页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1478
+msgid "右页签"
+msgstr "右页签"
+
+#: src/cata_imgui_ui2_activate.cpp:1484
+msgid "字母"
+msgstr "字母"
+
+#: src/cata_imgui_ui2_activate.cpp:1485
+msgid "按物品热键（invlet）直接激活"
+msgstr "按物品热键（invlet）直接激活"
+
+#: src/cata_imgui_ui2_activate.cpp:1486
+msgid "热键直选"
+msgstr "热键直选"
+
+#: src/cata_imgui_ui2_activate.cpp:1493
+msgid "使用/激活当前物品或触发聚焦控件"
+msgstr "使用/激活当前物品或触发聚焦控件"
+
+#: src/cata_imgui_ui2_activate.cpp:1501
+msgid "在页签、过滤框、列表、操作按钮间切换焦点"
+msgstr "在页签、过滤框、列表、操作按钮间切换焦点"
+
+#: src/cata_imgui_ui2_activate.cpp:1509
+msgid "打开或关闭本面板键位表"
+msgstr "打开或关闭本面板键位表"
+
+#: src/cata_imgui_ui2_activate.cpp:1517
+msgid "依次关闭右键菜单、键位表、退出过滤或关闭面板"
+msgstr "依次关闭右键菜单、键位表、退出过滤或关闭面板"
+
+#: src/cata_imgui_ui2_activate.cpp:1525
+msgid "隐藏 UI2 覆盖层并返回地图"
+msgstr "隐藏 UI2 覆盖层并返回地图"
+
+#: src/cata_imgui_ui2_activate.cpp:2025
+msgid "激活 / 使用物品"
+msgstr "激活 / 使用物品"
+
+#: src/cata_imgui_ui2_activate.cpp:2039
+#, c-format
+msgid "当前显示 %d 项（可用 %d 项 / 总计 %d 项）"
+msgstr "当前显示 %d 项（可用 %d 项 / 总计 %d 项）"
+
+#: src/cata_imgui_ui2_activate.cpp:2044
+msgid "关闭 (Esc)"
+msgstr "关闭 (Esc)"
+
+#: src/cata_imgui_ui2_activate.cpp:2095
+msgid "搜索过滤："
+msgstr "搜索过滤："
+
+#: src/cata_imgui_ui2_activate.cpp:2101
+msgid "清空"
+msgstr "清空"
+
+#: src/cata_imgui_ui2_activate.cpp:2109
+msgid "按名称、动作、来源或分类筛选…"
+msgstr "按名称、动作、来源或分类筛选…"
+
+#: src/cata_imgui_ui2_activate.cpp:2158
+msgid "你没有任何可以使用的物品。"
+msgstr "你没有任何可以使用的物品。"
+
+#: src/cata_imgui_ui2_activate.cpp:2160
+msgid "当前分类或过滤条件下没有匹配的可使用物品。"
+msgstr "当前分类或过滤条件下没有匹配的可使用物品。"
+
+#: src/cata_imgui_ui2_activate.cpp:2186
+msgid "不可用"
+msgstr "不可用"
+
+#: src/cata_imgui_ui2_activate.cpp:2290
+#, c-format
+msgid "热键：%c · 来源：%s"
+msgstr "热键：%c · 来源：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2293
+#, c-format
+msgid "来源：%s"
+msgstr "来源：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2296
+#, c-format
+msgid "动作：%s"
+msgstr "动作：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2299
+#, c-format
+msgid "不可用：%s"
+msgstr "不可用：%s"
+
+#: src/cata_imgui_ui2_activate.cpp:2328
+msgid "无更多物品说明。"
+msgstr "无更多物品说明。"
+
+#: src/cata_imgui_ui2_activate.cpp:2331
+msgid "选择左侧物品查看详情与激活说明。"
+msgstr "选择左侧物品查看详情与激活说明。"
+
 #: src/cata_imgui_ui2_prompt.cpp
 msgid "是"
 msgstr "是"

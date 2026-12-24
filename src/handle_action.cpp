@@ -2,6 +2,7 @@
 
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_shell.h"
+#include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_character.h"
 #include "cata_imgui_ui2_gear.h"
@@ -1988,6 +1989,9 @@ bool game::handle_action()
         // popup or the immediate W/w path. Never fall through with the wake click.
         return false;
     }
+    if( ui2::activate::take_deferred_action() ) {
+        return false;
+    }
     if( ui2::missions::take_deferred_action() ) {
         return false;
     }
@@ -2966,6 +2970,11 @@ bool game::handle_action()
             case ACTION_USE:
                 // Shell-users are presumed to be able to mess with their inventories, etc
                 // while in the shell.  Eating, gear-changing, and item use are OK.
+#if defined( TILES )
+                if( ui2::activate::try_open_for_avatar( u ) ) {
+                    break;
+                }
+#endif
                 avatar_action::use_item( u );
                 break;
 
