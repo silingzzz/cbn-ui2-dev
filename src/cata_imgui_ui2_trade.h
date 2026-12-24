@@ -281,6 +281,15 @@ struct trade_row_rect {
 /// can click the real row geometry instead of hard-coded pixels.
 auto row_rects_for_test() -> const std::vector<trade_row_rect>&; // *NOPAD*
 
+/// Test hook: rectangle of the "打开完整交易界面…" button in the last frame.
+auto open_legacy_button_rect_for_test() -> context_menu_rect;
+
+/// Replace the legacy trade opener. Tests use this to verify the click ->
+/// deferred path -> legacy_popup_scope restore chain without entering the
+/// blocking native trade screen.
+using legacy_trade_opener = void ( * )();
+void set_legacy_trade_opener_for_test( legacy_trade_opener opener );
+
 /// One row-action entry as shown in the right-click menu. The id, label,
 /// availability and refusal reason are copied verbatim from the shared row
 /// action list; the rect is the drawn menu item's rectangle.

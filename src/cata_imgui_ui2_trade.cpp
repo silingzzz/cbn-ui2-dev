@@ -14,6 +14,7 @@
 #include <imgui.h>
 
 #include "avatar.h"
+#include "cata_imgui.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_style.h"
@@ -82,6 +83,8 @@ ImVec2 g_context_menu_last_size( 0.0f, 0.0f );
 int g_context_menu_cursor = -1;
 ui2::trade::trade_context_menu_state g_context_menu_state;
 std::vector<ui2::trade::trade_row_rect> g_row_rects;
+void ( *g_legacy_trade_opener )() = nullptr;
+ui2::trade::context_menu_rect g_open_legacy_button_rect;
 
 auto context_menu_active() -> bool
 {
@@ -507,6 +510,7 @@ void set_open( bool open )
         g_tab_switch_requested = false;
         g_inline_row_actions.clear();
         g_inline_row_action_query = {};
+        g_open_legacy_button_rect = {};
         clear_context_menu();
     }
 }
@@ -532,6 +536,8 @@ void reset_session()
     g_list_scroll_y = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
+    g_open_legacy_button_rect = {};
+    g_legacy_trade_opener = nullptr;
     clear_context_menu();
 }
 
@@ -821,6 +827,16 @@ auto context_menu_open() -> bool
     return context_menu_active();
 }
 
+auto open_legacy_button_rect_for_test() -> context_menu_rect
+{
+    return g_open_legacy_button_rect;
+}
+
+void set_legacy_trade_opener_for_test( legacy_trade_opener opener )
+{
+    g_legacy_trade_opener = opener;
+}
+
 namespace
 {
 
@@ -944,7 +960,16 @@ bool take_deferred_action()
     }
     npc *target = g_pending_legacy_trade;
     g_pending_legacy_trade = nullptr;
-    npc_trading::trade( *target, 0, "" );
+    // Same yield/restore contract as every other legacy handoff: the native
+    // trade screen owns input while it runs, and the panel is restored under
+    // one guard frame when it returns. npc_trading::trade() also enters its own
+    // scope, so this nests cleanly and keeps the handoff explicit here.
+    cata_imgui::legacy_popup_scope imgui_gate;
+    if( g_legacy_trade_opener != nullptr ) {
+        g_legacy_trade_opener();
+    } else {
+        npc_trading::trade( *target, 0, "" );
+    }
     g_state_valid = false;
     return true;
 }
@@ -1386,6 +1411,7 @@ void draw()
         g_help_requested = true;
     }
     g_row_rects.clear();
+    g_open_legacy_button_rect = {};
     const auto sdl_menu_key_this_frame = g_context_menu_sdl_key_seen;
     g_context_menu_sdl_key_seen = false;
 
@@ -1505,7 +1531,10 @@ void draw()
             g_status_msg = status_selection_reset();
         }
         ImGui::SameLine();
-        if( ImGui::Button( "打开完整交易界面…" ) && !context_menu_active() ) {
+        const bool open_legacy_clicked = ImGui::Button( "打开完整交易界面…" );
+        g_open_legacy_button_rect = rect_from_imvec(
+                                        ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+        if( open_legacy_clicked && !context_menu_active() ) {
             g_pending_legacy_trade = &target;
         }
 

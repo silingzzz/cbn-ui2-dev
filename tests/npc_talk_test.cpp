@@ -2768,4 +2768,181 @@ TEST_CASE( "trade right-click menu preserves left-click selection and quantity c
     CHECK( ui2::trade::selected_row() == 2 );
     CHECK_FALSE( ui2::trade::context_menu_open() );
 }
+
+TEST_CASE( "trade frame right click row across child panes renders context menu",
+           "[ui][trade]" )
+{
+    struct trade_pane_cleanup {
+        ~trade_pane_cleanup() {
+            ui2::trade::set_legacy_trade_opener_for_test( nullptr );
+            ui2::trade::set_open( false );
+            ui2::shell::close_all();
+            ui2::reset_session();
+            clear_all_state();
+        }
+    } cleanup;
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_all_state();
+    ui2::reset_session();
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    for( int row = 0; row < 3; ++row ) {
+        for( int copy = 0; copy < 2; ++copy ) {
+            auto fresh = item::spawn( "paper" );
+            fresh->set_var( "trade_pane_row", std::to_string( row ) );
+            fresh->set_owner( talker_npc );
+            talker_npc.i_add( std::move( fresh ) );
+        }
+    }
+    for( int copy = 0; copy < 2; ++copy ) {
+        auto ours = item::spawn( "rag" );
+        ours->set_var( "trade_pane_ours", "pair" );
+        ours->set_owner( you );
+        you.i_add( std::move( ours ) );
+    }
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    const auto find_window = []( const char *needle ) {
+        if( ImGui::GetCurrentContext() == nullptr ) {
+            return false;
+        }
+        for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+            if( window != nullptr &&
+                std::string( window->Name ).find( needle ) != std::string::npos ) {
+                return true;
+            }
+        }
+        return false;
+    };
+    frame();
+    frame();
+    REQUIRE( find_window( "trade_npc_list" ) );
+    REQUIRE( find_window( "trade_detail" ) );
+    REQUIRE( ui2::trade::row_rects_for_test().size() >= 2 );
+    REQUIRE( ui2::trade::selected_row() == 0 );
+
+    auto &io = ImGui::GetIO();
+    const auto click_right = [&]( float x, float y ) {
+        io.AddMousePosEvent( x, y );
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, true );
+        frame();
+        io.AddMouseButtonEvent( ImGuiMouseButton_Right, false );
+        frame();
+        frame();
+    };
+    const ui2::trade::trade_row_rect row = ui2::trade::row_rects_for_test()[1];
+    REQUIRE( row.visible_row == 1 );
+    click_right( ( row.text_rect.x0 + row.text_rect.x1 ) * 0.5f,
+                 ( row.text_rect.y0 + row.text_rect.y1 ) * 0.5f );
+    REQUIRE( ui2::trade::selected_row() == row.visible_row );
+    REQUIRE( ui2::trade::context_menu_open() );
+    const ui2::trade::trade_context_menu_state &menu =
+        ui2::trade::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    REQUIRE( menu.valid );
+    REQUIRE( menu.items.size() == 3 );
+    CHECK( menu.window.x1 > menu.window.x0 );
+    CHECK( menu.window.y1 > menu.window.y0 );
+    CHECK( menu.cancel_visible );
+    CHECK( menu.cancel_rect.x1 > menu.cancel_rect.x0 );
+    CHECK( menu.cancel_rect.y1 > menu.cancel_rect.y0 );
+    for( const ui2::trade::context_menu_item_state &item : menu.items ) {
+        CHECK_FALSE( item.label.empty() );
+        CHECK( item.rect.x1 > item.rect.x0 );
+        CHECK( item.rect.y1 > item.rect.y0 );
+    }
+
+    // Escape closes the first menu cleanly, then switch to the avatar tab,
+    // redraw both panes and repeat the right-click.
+    REQUIRE( ui2::trade::handle_key( SDLK_ESCAPE, false, false ) );
+    frame();
+    frame();
+    REQUIRE_FALSE( ui2::trade::context_menu_open() );
+    ui2::trade::set_tab( ui2::trade::list_tab::yours );
+    frame();
+    frame();
+    REQUIRE_FALSE( ui2::trade::row_rects_for_test().empty() );
+    const ui2::trade::trade_row_rect yours = ui2::trade::row_rects_for_test().front();
+    click_right( ( yours.text_rect.x0 + yours.text_rect.x1 ) * 0.5f,
+                 ( yours.text_rect.y0 + yours.text_rect.y1 ) * 0.5f );
+    REQUIRE( ui2::trade::context_menu_open() );
+    const ui2::trade::trade_context_menu_state &yours_menu =
+        ui2::trade::context_menu_state_for_test();
+    REQUIRE( yours_menu.open );
+    REQUIRE( yours_menu.items.size() == 3 );
+    CHECK( yours_menu.cancel_rect.x1 > yours_menu.cancel_rect.x0 );
+}
+
+TEST_CASE( "trade open legacy button click enters deferred legacy path",
+           "[ui][trade]" )
+{
+    struct trade_legacy_button_cleanup {
+        ~trade_legacy_button_cleanup() {
+            ui2::trade::set_legacy_trade_opener_for_test( nullptr );
+            ui2::trade::set_open( false );
+            ui2::shell::close_all();
+            ui2::reset_session();
+            clear_all_state();
+        }
+    } cleanup;
+    trade_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+    clear_all_state();
+    ui2::reset_session();
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    dialogue d;
+    npc &talker_npc = prep_test( d );
+    avatar &you = get_avatar();
+    talker_npc.setpos( you.bub_pos() + tripoint_east );
+    talker_npc.op_of_u.owed = 100000;
+    auto fresh = item::spawn( "paper" );
+    fresh->set_owner( talker_npc );
+    talker_npc.i_add( std::move( fresh ) );
+
+    ui2::shell::open( ui2::shell::panel::trade );
+    REQUIRE( ui2::trade::is_open() );
+    const auto frame = []() {
+        ImGui::NewFrame();
+        ui2::trade::draw();
+        ImGui::EndFrame();
+    };
+    frame();
+    frame();
+    const ui2::trade::context_menu_rect button =
+        ui2::trade::open_legacy_button_rect_for_test();
+    REQUIRE( button.x1 > button.x0 );
+    REQUIRE( button.y1 > button.y0 );
+    auto &io = ImGui::GetIO();
+    io.AddMousePosEvent( ( button.x0 + button.x1 ) * 0.5f,
+                         ( button.y0 + button.y1 ) * 0.5f );
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, true );
+    frame();
+    io.AddMouseButtonEvent( ImGuiMouseButton_Left, false );
+    frame();
+    frame();
+    REQUIRE( ui2::trade::has_deferred_action() );
+    CHECK( ui2::trade::is_open() );
+    CHECK_FALSE( ui2::trade::context_menu_open() );
+
+    static int opened = 0;
+    opened = 0;
+    ui2::trade::set_legacy_trade_opener_for_test( []() {
+        ++opened;
+    } );
+    REQUIRE( ui2::trade::take_deferred_action() );
+    CHECK( opened == 1 );
+    CHECK_FALSE( ui2::trade::has_deferred_action() );
+    CHECK( ui2::trade::is_open() );
+}
 #endif
