@@ -4,7 +4,10 @@
 #include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <filesystem>
+#include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -7767,6 +7770,97 @@ TEST_CASE( "ui2 explicit choice survives a restart", "[ui][settings]" )
     CHECK( cata_imgui::prototype_explicitly_set() );
     // And the decision after that restart still ignores CBN_IMGUI.
     CHECK_FALSE( cata_imgui::prototype_enabled( true, false,
+                 cata_imgui::prototype_explicitly_set() ) );
+}
+
+namespace
+{
+
+/// Temporary disk state for tests that exercise the real options save path:
+/// restores config/options.json byte-for-byte (or removes it if it did not
+/// exist) so the throwaway test user dir is left as it was found.
+struct options_file_guard {
+    std::string path = PATH_INFO::options();
+    bool existed = false;
+    std::string content;
+
+    options_file_guard() {
+        std::ifstream in( path, std::ios::binary );
+        existed = in.good();
+        if( existed ) {
+            std::ostringstream buffer;
+            buffer << in.rdbuf();
+            content = buffer.str();
+        }
+    }
+    ~options_file_guard() {
+        if( existed ) {
+            std::ofstream out( path, std::ios::binary | std::ios::trunc );
+            out << content;
+        } else {
+            std::error_code ignored;
+            std::filesystem::remove( path, ignored );
+        }
+    }
+    options_file_guard( const options_file_guard & ) = delete;
+    auto operator=( const options_file_guard & ) -> options_file_guard & = delete;
+};
+
+auto options_file_has_value( const std::string &option_name, const std::string &value ) -> bool
+{
+    std::ifstream in( PATH_INFO::options(), std::ios::binary );
+    std::string line;
+    while( std::getline( in, line ) ) {
+        if( line.find( "\"name\": \"" + option_name + "\"" ) != std::string::npos ) {
+            return line.find( "\"value\": \"" + value + "\"" ) != std::string::npos;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE( "native graphics IMGUI_PROTOTYPE toggle persists and stays explicit",
+           "[options][ui][settings]" )
+{
+    const prototype_marker_guard clean_marker;
+    const options_file_guard clean_options;
+    override_option ui2( "IMGUI_PROTOTYPE", "false" );
+
+    REQUIRE_FALSE( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    REQUIRE_FALSE( cata_imgui::prototype_explicitly_set() );
+
+    // Same activation path the native Options -> Graphics page uses for
+    // Enter/click (CONFIRM), LEFT and RIGHT.
+    CHECK( get_options().apply_option_action( "IMGUI_PROTOTYPE", "CONFIRM" ) );
+    CHECK( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    CHECK( get_options().apply_option_action( "IMGUI_PROTOTYPE", "LEFT" ) );
+    CHECK_FALSE( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    CHECK( get_options().apply_option_action( "IMGUI_PROTOTYPE", "RIGHT" ) );
+    CHECK( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    CHECK( get_options().apply_option_action( "IMGUI_PROTOTYPE", "CONFIRM" ) );
+    CHECK_FALSE( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    CHECK( get_options().apply_option_action( "IMGUI_PROTOTYPE", "CONFIRM" ) );
+    REQUIRE( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+
+    // Same save + marker write as confirming "Save changes?" on the page.
+    REQUIRE( get_options().commit_option_changes( /*ui2_toggle_changed=*/true ) );
+    CHECK( options_file_has_value( "IMGUI_PROTOTYPE", "true" ) );
+
+    // A restart reads the explicit marker and the stored true value; the
+    // marker records the choice without pinning the option to its old value.
+    cata_imgui::reset_prototype_explicit_for_test();
+    CHECK( cata_imgui::prototype_explicitly_set() );
+    CHECK( cata_imgui::prototype_enabled( false, get_option<bool>( "IMGUI_PROTOTYPE" ),
+                                          cata_imgui::prototype_explicitly_set() ) );
+
+    // Changing it back through the same native path must persist false, not
+    // leave the explicit marker stuck at the previous true choice.
+    REQUIRE( get_options().apply_option_action( "IMGUI_PROTOTYPE", "CONFIRM" ) );
+    REQUIRE_FALSE( get_option<bool>( "IMGUI_PROTOTYPE" ) );
+    REQUIRE( get_options().commit_option_changes( /*ui2_toggle_changed=*/true ) );
+    CHECK( options_file_has_value( "IMGUI_PROTOTYPE", "false" ) );
+    CHECK_FALSE( cata_imgui::prototype_enabled( false, get_option<bool>( "IMGUI_PROTOTYPE" ),
                  cata_imgui::prototype_explicitly_set() ) );
 }
 

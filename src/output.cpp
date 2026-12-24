@@ -721,7 +721,7 @@ int border_helper::border_connection::as_curses_line() const
     }
 }
 
-bool query_yn( const std::string &text )
+bool query_yn( const std::string &text, bool default_yes )
 {
     // TODO: Queries are often opened in test_mode, shouldn't it be an error?
     const bool force_uc = get_option<bool>( "FORCE_CAPITAL_YN" );
@@ -735,7 +735,7 @@ bool query_yn( const std::string &text )
                      pgettext( "query_yn", "%s" ), text )
            .option( "YES", allow_key )
            .option( "NO", allow_key )
-           .cursor( 1 )
+           .cursor( default_yes ? 0 : 1 )
            .default_color( c_light_red )
            .query()
            .action == "YES";

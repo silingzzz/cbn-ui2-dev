@@ -68,6 +68,16 @@ struct row_info {
     int level = 0;
 };
 
+/// Screen-space rectangle of one inline row switch from the last drawn frame.
+struct switch_rect {
+    int display_row = -1;
+    std::string key;
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
 /// Groups keep the key bar's order fixed (navigation, list/focus, panel). A
 /// context change only adds or removes entries inside a group, so the line
 /// never re-shuffles under the player's eyes.
@@ -244,6 +254,10 @@ auto focus_ring_visible() -> bool;
 
 /// Current focus ring slot.
 auto focused_slot() -> focus_slot;
+
+/// Inline row-switch rectangles captured from the last drawn frame, in draw
+/// order. Exposed so real-event tests can click the same pixels the panel drew.
+auto switch_rects_for_test() -> const std::vector<switch_rect> &; // *NOPAD*
 
 /// The F1 table's last row: a table-only entry that opens the shared legacy
 /// global keybindings screen. key_handles() is false for it so the bar and the

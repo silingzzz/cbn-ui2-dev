@@ -5,10 +5,12 @@
 #include <imgui_internal.h>
 
 #include "avatar.h"
+#include "bionics.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_character.h"
+#include "cata_imgui_ui2_vehicle.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
@@ -27,6 +29,7 @@
 #include "item.h"
 #include "item_stack.h"
 #include "locations.h"
+#include "map/map.h"
 #include "mission.h"
 #include "options_helpers.h"
 #include "recipe.h"
@@ -34,6 +37,10 @@
 #include "state_helpers.h"
 #include "type_id.h"
 #include "ui2_runtime_fixture.h"
+#include "vehicle/veh_type.h"
+#include "vehicle/vehicle.h"
+#include "vehicle/vehicle_part.h"
+#include "vehicle/vpart_range.h"
 
 #include <algorithm>
 #include <array>
@@ -924,6 +931,204 @@ TEST_CASE( "ui2 row-menu panels own right clicks instead of leaking to the world
         const float y = panel->Pos.y + 12.0f;
         CHECK( real_right_click( runtime, x, y ) );
     }
+}
+
+TEST_CASE( "ui2 vehicle real mouse clicks toggle both searchlight and dome light",
+           "[ui][ui2_vehicle][overlay_kb]" )
+{
+    real_event_scope scope;
+    struct vehicle_ui_guard {
+        ~vehicle_ui_guard() {
+            ui2::veh::clear_deferred_action_for_test();
+            ui2::veh::set_open( false );
+            ui2::veh::reset_session();
+        }
+    } clean_vehicle;
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+
+    avatar &you = get_avatar();
+    you.setpos( tripoint_bub_ms( 60, 60, 0 ) );
+    map &here = get_map();
+    vehicle *boat = here.add_vehicle( vproto_id( "CG_patrol_boat" ),
+                                      you.bub_pos() + point( 2, 0 ), 0_degrees, 0, 0 );
+    REQUIRE( boat != nullptr );
+    REQUIRE( ui2::veh::has_feature( *boat, "CIRCLE_LIGHT" ) );
+    REQUIRE( ui2::veh::has_feature( *boat, "DOME_LIGHT" ) );
+    for( const vpart_reference &vpr : boat->get_all_parts() ) {
+        vehicle_part &pt = boat->part( vpr.part_index() );
+        if( vpr.info().has_flag( "CIRCLE_LIGHT" ) || vpr.info().has_flag( "DOME_LIGHT" ) ) {
+            pt.enabled = false;
+        }
+    }
+    boat->refresh();
+
+    ui2::shell::open( ui2::shell::panel::vehicle );
+    REQUIRE( ui2::veh::is_open() );
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+    REQUIRE( ui2::veh::available_features().size() >= 2 );
+
+    const auto find_rect = []( const std::string &flag )
+    -> std::optional<ui2::veh::feature_button_rect> {
+        for( const auto &rect : ui2::veh::feature_button_rects_for_test() ) {
+            if( rect.flag == flag ) {
+                return rect;
+            }
+        }
+        return std::nullopt;
+    };
+    const auto click_rect = [&]( const ui2::veh::feature_button_rect &rect ) -> bool {
+        return mouse_click( runtime,
+                            rect.rect.x + rect.rect.width * 0.5f,
+                            rect.rect.y + rect.rect.height * 0.5f );
+    };
+
+    const std::optional<ui2::veh::feature_button_rect> circle = find_rect( "CIRCLE_LIGHT" );
+    REQUIRE( circle.has_value() );
+    REQUIRE( click_rect( *circle ) );
+    runtime.render();
+    runtime.render();
+    REQUIRE( ui2::veh::has_deferred_action() );
+    CHECK( ui2::veh::pending_deferred_kind() == ui2::veh::deferred_kind::toggle_feature );
+    REQUIRE( ui2::veh::take_deferred_action() );
+    CHECK( ui2::veh::is_feature_enabled( *boat, "CIRCLE_LIGHT" ) );
+    CHECK_FALSE( ui2::veh::is_feature_enabled( *boat, "DOME_LIGHT" ) );
+
+    // Click the adjacent dome-light switch on the same row. Both switches are
+    // present in the summary pane, so this also guards their ImGui IDs from
+    // colliding with the searchlight button.
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+    const std::optional<ui2::veh::feature_button_rect> dome = find_rect( "DOME_LIGHT" );
+    REQUIRE( dome.has_value() );
+    REQUIRE( click_rect( *dome ) );
+    runtime.render();
+    runtime.render();
+    REQUIRE( ui2::veh::has_deferred_action() );
+    CHECK( ui2::veh::pending_deferred_kind() == ui2::veh::deferred_kind::toggle_feature );
+    REQUIRE( ui2::veh::take_deferred_action() );
+    CHECK( ui2::veh::is_feature_enabled( *boat, "DOME_LIGHT" ) );
+    CHECK( ui2::veh::is_feature_enabled( *boat, "CIRCLE_LIGHT" ) );
+    bool dome_feature_on = false;
+    for( const ui2::veh::feature_entry &feat : ui2::veh::available_features() ) {
+        if( feat.flag == "DOME_LIGHT" ) {
+            dome_feature_on = feat.enabled;
+        }
+    }
+    CHECK( dome_feature_on );
+
+    // A second click toggles only the dome light back off.
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+    const std::optional<ui2::veh::feature_button_rect> dome_again = find_rect( "DOME_LIGHT" );
+    REQUIRE( dome_again.has_value() );
+    REQUIRE( click_rect( *dome_again ) );
+    runtime.render();
+    runtime.render();
+    REQUIRE( ui2::veh::has_deferred_action() );
+    REQUIRE( ui2::veh::take_deferred_action() );
+    CHECK_FALSE( ui2::veh::is_feature_enabled( *boat, "DOME_LIGHT" ) );
+    CHECK( ui2::veh::is_feature_enabled( *boat, "CIRCLE_LIGHT" ) );
+}
+
+TEST_CASE( "ui2 character real events reach inline switches and mouse clicks queue toggles",
+           "[ui][ui2_character][overlay_kb]" )
+{
+    real_event_scope scope;
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    const override_option keybar( "UI2_KEYBAR", "true" );
+
+    avatar &you = get_avatar();
+    you.my_bionics->clear();
+    you.set_power_level( 0_kJ );
+    you.set_max_power_level( 0_kJ );
+    const std::vector<bionic_id> installed = {
+        bionic_id( "bio_power_storage" ),
+        bionic_id( "bio_flashlight" ),
+        bionic_id( "bio_tools" ),
+        bionic_id( "bio_night_vision" ),
+    };
+    for( const bionic_id &id : installed ) {
+        REQUIRE( id.is_valid() );
+        you.add_bionic( id );
+    }
+    you.set_power_level( you.get_max_power_level() );
+
+    chr::set_tab( chr::tab_kind::bionics );
+    ui2::shell::open_standalone( ui2::shell::panel::character );
+    REQUIRE( chr::is_open() );
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+
+    // The real panel's first bionic row is the passive power storage; opening
+    // on a switchable row is what lets one Tab land on the inline switch.
+    REQUIRE( chr::selected_row().has_value() );
+    CHECK( chr::selected_row()->switchable );
+    CHECK( chr::selected_row_key() == "bio_flashlight" );
+
+    REQUIRE( make_key_press( runtime, SDLK_TAB, SDL_SCANCODE_TAB ) );
+    runtime.render();
+    REQUIRE( chr::focused_slot() == chr::focus_slot::row_switch );
+
+    const std::string key_before = chr::selected_row_key();
+    const bionic_id selected_bio( key_before );
+    const bool enabled_before = chr::bionic_enabled( selected_bio );
+    REQUIRE( make_key_press( runtime, SDLK_SPACE, SDL_SCANCODE_SPACE ) );
+    runtime.render();
+    REQUIRE( chr::focused_slot() == chr::focus_slot::row_switch );
+    CHECK( chr::selected_row_key() == key_before );
+    REQUIRE( chr::has_deferred_action() );
+    REQUIRE( chr::take_deferred_action() );
+    CHECK( chr::bionic_enabled( selected_bio ) == !enabled_before );
+    CHECK( chr::selected_row_key() == key_before );
+
+    // Now click an inline switch with real mouse events. The panel must own
+    // the press/release instead of dropping them behind a modal/window layer.
+    for( int i = 0; i < 3; ++i ) {
+        runtime.render();
+    }
+    REQUIRE_FALSE( chr::switch_rects_for_test().empty() );
+    chr::switch_rect target{};
+    const auto selected_before_click = chr::selected_row_key();
+    for( const auto &rect : chr::switch_rects_for_test() ) {
+        if( rect.key != selected_before_click ) {
+            target = rect;
+            break;
+        }
+    }
+    if( target.display_row < 0 ) {
+        target = chr::switch_rects_for_test().front();
+    }
+    REQUIRE( target.display_row >= 0 );
+    const bionic_id click_bio( target.key );
+    const bool click_before = chr::bionic_enabled( click_bio );
+    std::vector<bool> states_before;
+    states_before.reserve( installed.size() );
+    for( const bionic_id &id : installed ) {
+        states_before.push_back( chr::bionic_enabled( id ) );
+    }
+    REQUIRE( mouse_click( runtime, target.x + target.width * 0.5f,
+                          target.y + target.height * 0.5f ) );
+    runtime.render();
+    runtime.render();
+    CHECK( chr::focused_slot() == chr::focus_slot::row_switch );
+    CHECK( chr::selected_row_key() == target.key );
+    REQUIRE( chr::has_deferred_action() );
+    REQUIRE( chr::take_deferred_action() );
+    CHECK( chr::bionic_enabled( click_bio ) == !click_before );
+    for( size_t i = 0; i < installed.size(); ++i ) {
+        INFO( "bionic " << installed[i].str() );
+        const bool expected = installed[i] == click_bio ? !click_before : states_before[i];
+        CHECK( chr::bionic_enabled( installed[i] ) == expected );
+    }
+    CHECK( chr::selected_row_key() == target.key );
 }
 
 #endif // TILES

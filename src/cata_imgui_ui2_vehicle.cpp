@@ -56,7 +56,7 @@ constexpr std::array<feature_spec, 7> k_feature_specs = { {
     { "顶灯", "DOME_LIGHT" },
     { "冰箱", "FRIDGE" },
     { "冷冻柜", "FREEZER" },
-    { "充电站", "RECHARGER" },
+    { "充电站", "RECHARGE" },
     { "音响", "STEREO" },
 } };
 
@@ -84,6 +84,7 @@ bool g_applied_damaged_only = false;
 vehicle *g_applied_vehicle = nullptr;
 
 std::vector<ui2::veh::feature_entry> g_features;
+std::vector<ui2::veh::feature_button_rect> g_feature_button_rects;
 int g_focused_feature = 0;
 
 ui2::veh::focus_slot g_focus = ui2::veh::focus_slot::vehicle_list;
@@ -574,6 +575,7 @@ auto draw_key_table( const ImVec2 &display ) -> void
 
 auto draw_feature_buttons( vehicle &v ) -> void
 {
+    g_feature_button_rects.clear();
     if( g_features.empty() ) {
         return;
     }
@@ -596,7 +598,8 @@ auto draw_feature_buttons( vehicle &v ) -> void
             ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.20f, 0.52f, 0.30f, 1.0f ) );
             ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.26f, 0.62f, 0.38f, 1.0f ) );
         }
-        const std::string btn_label = visible_text + "###btn_" + feat.flag;
+        ImGui::PushID( feat.flag.c_str() );
+        const std::string btn_label = visible_text;
         if( ImGui::Button( btn_label.c_str() ) ) {
             g_focus = ui2::veh::focus_slot::features;
             g_focused_feature = static_cast<int>( i );
@@ -606,6 +609,16 @@ auto draw_feature_buttons( vehicle &v ) -> void
             g_focus = ui2::veh::focus_slot::features;
             g_focused_feature = static_cast<int>( i );
         }
+        {
+            const ImVec2 min = ImGui::GetItemRectMin();
+            const ImVec2 max = ImGui::GetItemRectMax();
+            g_feature_button_rects.push_back( {
+                .flag = feat.flag,
+                .rect = ui2::veh::layout_rect{ .x = min.x, .y = min.y,
+                                               .width = std::max( 0.0f, max.x - min.x ),
+                                               .height = std::max( 0.0f, max.y - min.y ) },
+            } );
+        }
         if( feat.enabled ) {
             ImGui::PopStyleColor( 2 );
         }
@@ -613,6 +626,7 @@ auto draw_feature_buttons( vehicle &v ) -> void
             g_focused_feature == static_cast<int>( i ) ) {
             draw_focus_ring( true );
         }
+        ImGui::PopID();
     }
     ImGui::EndGroup();
     g_layout.features = rect_from_last_item();
@@ -685,6 +699,7 @@ auto reset_session() -> void
     g_applied_vehicle = nullptr;
 
     g_features.clear();
+    g_feature_button_rects.clear();
     g_focused_feature = 0;
 
     g_focus = focus_slot::vehicle_list;
@@ -835,6 +850,11 @@ auto preferred_panel_size( float display_w, float display_h, float font_scale ) 
 auto last_layout() -> panel_layout
 {
     return g_layout;
+}
+
+auto feature_button_rects_for_test() -> const std::vector<feature_button_rect> & // *NOPAD*
+{
+    return g_feature_button_rects;
 }
 
 auto vehicle_list_page_start() -> int
