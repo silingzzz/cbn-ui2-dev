@@ -4,9 +4,13 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include "action.h"
+#include "activity_actor_definitions.h"
 #include "avatar.h"
+#include "avatar_action.h"
 #include "calendar.h"
 #include "cata_imgui.h"
+#include "cata_utility.h"
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_list.h"
@@ -17,9 +21,11 @@
 #include "coordinates.h"
 #include "game.h"
 #include "gamemode.h"
+#include "input.h"
 #include "item.h"
 #include "map/map.h"
 #include "map_helpers.h"
+#include "memory_fast.h"
 #include "monster.h"
 #include "npc.h"
 #include "options_helpers.h"
@@ -1305,6 +1311,43 @@ TEST_CASE( "ui2 world catalog pickup all and fire execute through handle_action"
         game_action_input_probe::handle_action( *g );
         CHECK( cargo->vehicle().get_items( cargo->part_index() ).empty() );
         CHECK( w::last_result() == "已全部拾取" );
+    }
+
+    SECTION( "vehicle cargo only pickup enters pickup flow" ) {
+        here.i_clear( east );
+        vehicle *cart = here.add_vehicle( vproto_id( "shopping_cart" ), east, 0_degrees, 0, 0 );
+        REQUIRE( cart != nullptr );
+        const std::optional<vpart_reference> cargo =
+            here.veh_at( east ).part_with_feature( "CARGO", true );
+        REQUIRE( cargo.has_value() );
+        cargo->vehicle().get_items( cargo->part_index() ).clear();
+        REQUIRE_FALSE( cargo->vehicle().add_item( cargo->part(), item::spawn( "bottle_plastic" ) ) );
+        REQUIRE( pickup::pickup_items_at( east ).size() == 1 );
+        REQUIRE( here.i_at( east ).empty() );
+
+        REQUIRE( queue_menu_action( east, w::action_kind::pickup ) );
+        inp_mngr.queue_input_event( input_event( KEY_ESCAPE, input_event_t::keyboard ) );
+        game_action_input_probe::handle_action( *g );
+        CHECK( w::last_result() == "已进入拾取流程" );
+        CHECK_FALSE( static_cast<bool>( you.activity ) );
+        CHECK( cata_imgui::is_open() );
+    }
+
+    SECTION( "target_ui run enters with overlay hidden and restores it on abort" ) {
+        arm_character( you, "glock_19", {}, "9mm" );
+        REQUIRE( you.primary_weapon().is_gun() );
+        auto aim = aim_activity_actor::use_wielded();
+        aim->abort_if_no_targets = true;
+        you.assign_activity( std::make_unique<player_activity>( std::move( aim ) ), false );
+        REQUIRE( static_cast<bool>( you.activity ) );
+        REQUIRE( cata_imgui::is_open() );
+
+        you.activity->do_turn( you );
+
+        CHECK( cata_imgui::is_open() );
+        if( you.activity ) {
+            you.activity->set_to_null();
+        }
     }
 
     SECTION( "fire isolates the targeting flow and restores the overlay" ) {

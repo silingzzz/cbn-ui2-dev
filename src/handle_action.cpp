@@ -2048,7 +2048,7 @@ bool game::handle_action()
                     ui2::world::set_result( "看不到这个地块", true );
                 } else if( !near ) {
                     ui2::world::set_result( "太远，拾取需站在相邻格", true );
-                } else if( get_map().i_at( target ).empty() ) {
+                } else if( pickup::pickup_items_at( target ).empty() ) {
                     ui2::world::set_result( "这里没有可拾取的物品", true );
                 } else if( pickup::uses_imgui_panel() ) {
                     // The reskinned pickup panel draws over the world panel; no
