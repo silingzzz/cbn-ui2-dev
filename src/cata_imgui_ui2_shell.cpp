@@ -2,10 +2,14 @@
 
 #if defined( TILES )
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
+#include <array>
 #include <string>
+#include <vector>
 
 #include "avatar.h"
 #include "cata_imgui.h"
@@ -35,6 +39,44 @@ namespace
 
 bool g_shell_bar_visible = true;
 panel_button_observer g_panel_button_observer = nullptr;
+topbar_layout_state g_topbar_layout;
+
+struct topbar_tab_spec {
+    const char *label = "";
+    panel target = panel::none;
+};
+
+constexpr std::array<topbar_tab_spec, 11> k_topbar_tabs = { {
+    { "物品", panel::aim },
+    { "装备", panel::gear },
+    { "整理", panel::slash },
+    { "制作", panel::craft },
+    { "消息", panel::messages },
+    { "区域", panel::zone },
+    { "世界", panel::world },
+    { "任务", panel::missions },
+    { "交易", panel::trade },
+    { "载具", panel::vehicle },
+    { "人物", panel::character },
+} };
+
+auto measure_visible_text( const char *label ) -> float
+{
+    return ImGui::CalcTextSize( label, nullptr, true ).x;
+}
+
+auto rect_from_last_item( panel target ) -> panel_button_rect
+{
+    const auto min = ImGui::GetItemRectMin();
+    const auto max = ImGui::GetItemRectMax();
+    return {
+        .target = target,
+        .x = min.x,
+        .y = min.y,
+        .width = max.x - min.x,
+        .height = max.y - min.y,
+    };
+}
 
 auto panel_name( panel p ) -> const char *
 {
@@ -115,7 +157,7 @@ void set_open( panel p, bool open )
     }
 }
 
-void draw_status()
+void draw_status( float avail_width )
 {
     if( g == nullptr ) {
         ImGui::TextDisabled( "CBN UI 2.0  ·  正在载入世界…" );
@@ -129,37 +171,39 @@ void draw_status()
         ImGui::TextDisabled( "CBN UI 2.0  ·  正在载入世界…" );
         return;
     }
+    const float line_left = ImGui::GetCursorScreenPos().x;
+    const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
     ImGui::TextColored( ImVec4( 0.55f, 0.82f, 1.0f, 1.0f ), "CBN UI 2.0" );
     ImGui::SameLine();
     ImGui::Text( "│ %s", you.get_name().c_str() );
     ImGui::SameLine();
     ImGui::Text( "│ HP %d / %d", you.get_hp(), you.get_hp_max() );
     if( you.get_hp_max() > 0 ) {
-        ImGui::SameLine();
-        ImGui::ProgressBar( static_cast<float>( you.get_hp() ) /
-                            static_cast<float>( you.get_hp_max() ),
-                            ImVec2( 120.0f, 0.0f ) );
+        const float used = ImGui::GetItemRectMax().x - line_left;
+        const float remaining = avail_width - used - spacing_x;
+        const float ratio = static_cast<float>( you.get_hp() ) /
+                            static_cast<float>( you.get_hp_max() );
+        if( remaining >= 72.0f ) {
+            ImGui::SameLine();
+            ImGui::ProgressBar( ratio, ImVec2( std::min( 120.0f, remaining ), 0.0f ) );
+        } else {
+            ImGui::ProgressBar( ratio, ImVec2( std::min( 120.0f, avail_width ), 0.0f ) );
+        }
     }
 }
 
-void draw_panel_button( const char *label, panel target )
+void draw_panel_button( const char *label, panel target, float width, float height )
 {
     const bool on = active() == target;
     if( on ) {
         ImGui::PushStyleColor( ImGuiCol_Button, ImVec4( 0.18f, 0.38f, 0.58f, 1.0f ) );
         ImGui::PushStyleColor( ImGuiCol_ButtonHovered, ImVec4( 0.22f, 0.46f, 0.68f, 1.0f ) );
     }
-    const auto pressed = ImGui::Button( label, ImVec2( 64.0f, 28.0f ) );
+    const auto pressed = ImGui::Button( label, ImVec2( width, height ) );
+    const panel_button_rect rect = rect_from_last_item( target );
+    g_topbar_layout.tab_buttons.push_back( rect );
     if( g_panel_button_observer != nullptr ) {
-        const auto min = ImGui::GetItemRectMin();
-        const auto max = ImGui::GetItemRectMax();
-        g_panel_button_observer( {
-            .target = target,
-            .x = min.x,
-            .y = min.y,
-            .width = max.x - min.x,
-            .height = max.y - min.y,
-        } );
+        g_panel_button_observer( rect );
     }
     if( pressed ) {
         if( on ) {
@@ -243,8 +287,33 @@ auto shell_hotkey_action( const hotkey_event &event, bool popup_open,
     }
 }
 
+auto current_shift_state() -> bool
+{
+    if( ImGuiContext *ctx = ImGui::GetCurrentContext() ) {
+        bool shift = ctx->IO.KeyShift;
+        for( const ImGuiInputEvent &ev : ctx->InputEventsQueue ) {
+            if( ev.Type == ImGuiInputEventType_Key &&
+                ( ev.Key.Key == ImGuiMod_Shift || ev.Key.Key == ImGuiKey_LeftShift ||
+                  ev.Key.Key == ImGuiKey_RightShift ) ) {
+                shift = ev.Key.Down;
+            }
+        }
+        if( shift ) {
+            return true;
+        }
+    }
+    return ( SDL_GetModState() & SDL_KMOD_SHIFT ) != 0;
+}
+
 auto handle_hotkey( const hotkey_event &event ) -> bool
 {
+    if( ui2::slash::is_open() && !event.ctrl && !event.alt ) {
+        const bool shift = current_shift_state();
+        const bool num_lock = ( SDL_GetModState() & SDL_KMOD_NUM ) != 0;
+        if( ui2::slash::handle_key_event( event.sdl_key, shift, num_lock, event.repeat ) ) {
+            return true;
+        }
+    }
     const bool popup_open = ImGui::GetCurrentContext() != nullptr &&
                             ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
                                                 ImGuiPopupFlags_AnyPopupLevel );
@@ -287,6 +356,11 @@ auto handle_escape( bool text_input ) -> bool
     // and keeps the zone panel open; a second Escape closes the panel.
     if( ui2::zone::is_selecting() ) {
         ui2::zone::cancel_map_select();
+        return true;
+    }
+    // The slash panel unwinds its own inner layers (row menu -> F1 table ->
+    // filter focus) before the shell closes the panel.
+    if( ui2::slash::is_open() && ui2::slash::handle_escape( text_input ) ) {
         return true;
     }
     const bool has_context = ImGui::GetCurrentContext() != nullptr;
@@ -371,10 +445,16 @@ void set_panel_button_observer_for_test( panel_button_observer observer )
     g_panel_button_observer = observer;
 }
 
+auto topbar_layout_for_test() -> const topbar_layout_state & // *NOPAD*
+{
+    return g_topbar_layout;
+}
+
 void reset_session()
 {
     g_shell_bar_visible = true;
     g_panel_button_observer = nullptr;
+    g_topbar_layout = {};
 }
 
 void return_to_game()
@@ -403,73 +483,204 @@ void draw()
     // released before this 30 Hz frame runs.
 
     if( !g_shell_bar_visible ) {
+        g_topbar_layout = {};
         return;
     }
 
-    ImGui::SetNextWindowPos( ImVec2( 12.0f, 12.0f ),
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float margin = display.x >= 48.0f ? 12.0f : 4.0f;
+    const float max_window_width = std::max( 1.0f, display.x - margin * 2.0f );
+    const float max_window_height = std::max( 1.0f, display.y - margin * 2.0f );
+
+    ImGui::SetNextWindowPos( ImVec2( margin, margin ),
                              ImGuiCond_Always, ImVec2( 0.0f, 0.0f ) );
+    ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ),
+                                         ImVec2( max_window_width, max_window_height ) );
     ImGui::SetNextWindowBgAlpha( 0.92f );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoScrollbar |
+                                   ImGuiWindowFlags_NoScrollWithMouse |
                                    ImGuiWindowFlags_AlwaysAutoResize |
                                    ImGuiWindowFlags_NoSavedSettings;
 
+    g_topbar_layout = {};
     if( ImGui::Begin( "##ui2_shell", nullptr, flags ) ) {
-        draw_status();
+        const ImGuiStyle &style = ImGui::GetStyle();
+        const float avail_width = std::max( 1.0f, max_window_width - style.WindowPadding.x * 2.0f );
+        draw_status( avail_width );
         ImGui::Separator();
 
-        draw_panel_button( "物品", panel::aim );
-        ImGui::SameLine();
-        draw_panel_button( "装备", panel::gear );
-        ImGui::SameLine();
-        draw_panel_button( "整理", panel::slash );
-        ImGui::SameLine();
-        draw_panel_button( "制作", panel::craft );
-        ImGui::SameLine();
-        draw_panel_button( "消息", panel::messages );
-        ImGui::SameLine();
-        draw_panel_button( "区域", panel::zone );
-        ImGui::SameLine();
-        draw_panel_button( "世界", panel::world );
-        ImGui::SameLine();
-        draw_panel_button( "任务", panel::missions );
-        ImGui::SameLine();
-        draw_panel_button( "交易", panel::trade );
-        ImGui::SameLine();
-        draw_panel_button( "载具", panel::vehicle );
-        ImGui::SameLine();
-        draw_panel_button( "人物", panel::character );
-        ImGui::SameLine();
-        ImGui::TextDisabled( "│ 当前：%s", panel_name( active() ) );
+        const std::string status_label = std::string( "│ 当前：" ) + panel_name( active() );
+        const std::string settings_label = std::string( _( "设置" ) ) + "##shell_settings";
+        const auto *close_all_label = "全部关闭";
+        const auto *hide_label = "隐藏 (F10)";
+
+        const float status_w = measure_visible_text( status_label.c_str() );
+        const float std_pad_x = style.FramePadding.x;
+        const float std_spacing_x = style.ItemSpacing.x;
+        const float cmp_pad_x = std::min( style.FramePadding.x, 5.0f );
+        const float cmp_spacing_x = std::min( style.ItemSpacing.x, 4.0f );
+
+        struct width_options {
+            float pad_x = 0.0f;
+            float spacing_x = 0.0f;
+            float min_tab_w = 0.0f;
+            float settings_min = 0.0f;
+            float close_min = 0.0f;
+            float hide_min = 0.0f;
+            float extra_pad = 0.0f;
+        };
+        const auto compute_widths = [&]( const width_options &opts ) {
+            struct row_metrics {
+                std::array<float, k_topbar_tabs.size()> tabs{};
+                float settings_w = 0.0f;
+                float close_w = 0.0f;
+                float hide_w = 0.0f;
+                float total = 0.0f;
+            };
+            row_metrics metrics;
+            for( std::size_t i = 0; i < k_topbar_tabs.size(); ++i ) {
+                metrics.tabs[i] = std::max(
+                                      opts.min_tab_w,
+                                      measure_visible_text( k_topbar_tabs[i].label ) +
+                                      opts.pad_x * 2.0f + opts.extra_pad );
+            }
+            metrics.settings_w = std::max(
+                                     opts.settings_min,
+                                     measure_visible_text( settings_label.c_str() ) +
+                                     opts.pad_x * 2.0f + opts.extra_pad );
+            metrics.close_w = std::max(
+                                  opts.close_min,
+                                  measure_visible_text( close_all_label ) +
+                                  opts.pad_x * 2.0f + opts.extra_pad );
+            metrics.hide_w = std::max(
+                                 opts.hide_min,
+                                 measure_visible_text( hide_label ) +
+                                 opts.pad_x * 2.0f + opts.extra_pad );
+            float sum = 0.0f;
+            for( const float w : metrics.tabs ) {
+                if( sum > 0.0f ) {
+                    sum += opts.spacing_x;
+                }
+                sum += w;
+            }
+            sum += opts.spacing_x + status_w;
+            sum += opts.spacing_x + metrics.settings_w;
+            sum += opts.spacing_x + metrics.close_w;
+            sum += opts.spacing_x + metrics.hide_w;
+            metrics.total = sum;
+            return metrics;
+        };
+
+        const auto std_metrics = compute_widths( {
+            .pad_x = std_pad_x,
+            .spacing_x = std_spacing_x,
+            .min_tab_w = 64.0f,
+            .settings_min = 64.0f,
+            .close_min = 92.0f,
+            .hide_min = 100.0f,
+            .extra_pad = 0.0f,
+        } );
+        const bool use_standard = std_metrics.total <= avail_width;
+        const auto cmp_metrics = compute_widths( {
+            .pad_x = cmp_pad_x,
+            .spacing_x = cmp_spacing_x,
+            .min_tab_w = 48.0f,
+            .settings_min = 48.0f,
+            .close_min = 68.0f,
+            .hide_min = 76.0f,
+            .extra_pad = 4.0f,
+        } );
+        const bool compact = !use_standard;
+        const bool wrapped = compact && cmp_metrics.total > avail_width;
+        const auto &chosen = use_standard ? std_metrics : cmp_metrics;
+        const float spacing_x = compact ? cmp_spacing_x : std_spacing_x;
+        const float button_height = std::max( 28.0f, ImGui::GetFrameHeight() );
+
+        g_topbar_layout.compact = compact;
+        g_topbar_layout.wrapped = wrapped;
+
+        if( compact ) {
+            ImGui::PushStyleVar( ImGuiStyleVar_FramePadding,
+                                 ImVec2( cmp_pad_x, style.FramePadding.y ) );
+        }
+
+        float line_x = 0.0f;
+        const auto place_item = [&]( float item_w ) {
+            const float clamped_w = std::min( item_w, avail_width );
+            if( line_x > 0.0f ) {
+                if( wrapped && line_x + spacing_x + clamped_w > avail_width ) {
+                    line_x = 0.0f;
+                } else {
+                    ImGui::SameLine( 0.0f, spacing_x );
+                    line_x += spacing_x;
+                }
+            }
+            line_x += clamped_w;
+            return clamped_w;
+        };
+
+        for( std::size_t i = 0; i < k_topbar_tabs.size(); ++i ) {
+            const float w = place_item( chosen.tabs[i] );
+            draw_panel_button( k_topbar_tabs[i].label, k_topbar_tabs[i].target, w, button_height );
+        }
+
+        place_item( status_w );
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled( "%s", status_label.c_str() );
 
         // The shell bar is reachable from every panel, so this one entry must
         // keep working while any panel is open. It opens the same overlay the
         // item panel's F1 key table opens.
-        ImGui::SameLine();
-        const std::string settings_label = std::string( _( "设置" ) ) + "##shell_settings";
-        if( ImGui::Button( settings_label.c_str(), ImVec2( 64.0f, 28.0f ) ) ) {
-            ui2::settings::open( ui2::settings::entry::shell );
+        {
+            const float w = place_item( chosen.settings_w );
+            if( ImGui::Button( settings_label.c_str(), ImVec2( w, button_height ) ) ) {
+                ui2::settings::open( ui2::settings::entry::shell );
+            }
+            g_topbar_layout.action_buttons.push_back( rect_from_last_item( panel::none ) );
         }
 
-        ImGui::SameLine();
-        ImGui::BeginDisabled( !any_open() );
-        if( ImGui::Button( "全部关闭", ImVec2( 92.0f, 28.0f ) ) ) {
-            close_all();
-        }
-        ImGui::EndDisabled();
-
-        ImGui::SameLine();
-        if( ImGui::Button( "隐藏 (F10)", ImVec2( 100.0f, 28.0f ) ) ) {
-            cata_imgui::toggle();
+        {
+            const float w = place_item( chosen.close_w );
+            ImGui::BeginDisabled( !any_open() );
+            if( ImGui::Button( close_all_label, ImVec2( w, button_height ) ) ) {
+                close_all();
+            }
+            ImGui::EndDisabled();
+            g_topbar_layout.action_buttons.push_back( rect_from_last_item( panel::none ) );
         }
 
+        {
+            const float w = place_item( chosen.hide_w );
+            if( ImGui::Button( hide_label, ImVec2( w, button_height ) ) ) {
+                cata_imgui::toggle();
+            }
+            g_topbar_layout.action_buttons.push_back( rect_from_last_item( panel::none ) );
+        }
+
+        if( compact ) {
+            ImGui::PopStyleVar();
+        }
+
+        ImGui::PushTextWrapPos( ImGui::GetCursorPosX() + avail_width );
         if( any_open() ) {
             ImGui::TextDisabled( "Esc 返回游戏  ·  一次只开一个窗口  ·  旧 UI 仍可用作回退" );
         } else {
             ImGui::TextDisabled( "选一个系统开始  ·  Esc / F10 返回游戏" );
         }
+        ImGui::PopTextWrapPos();
+
+        const ImVec2 win_pos = ImGui::GetWindowPos();
+        const ImVec2 win_size = ImGui::GetWindowSize();
+        g_topbar_layout.valid = true;
+        g_topbar_layout.window_x = win_pos.x;
+        g_topbar_layout.window_y = win_pos.y;
+        g_topbar_layout.window_width = win_size.x;
+        g_topbar_layout.window_height = win_size.y;
+        g_topbar_layout.scroll_x = ImGui::GetScrollX();
+        g_topbar_layout.max_scroll_x = ImGui::GetScrollMaxX();
     }
     ImGui::End();
 }
