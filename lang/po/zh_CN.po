@@ -311441,3 +311441,19 @@ msgstr "无更多物品说明。"
 #: src/cata_imgui_ui2_activate.cpp:2331
 msgid "选择左侧物品查看详情与激活说明。"
 msgstr "选择左侧物品查看详情与激活说明。"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "是"
+msgstr "是"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "否"
+msgstr "否"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "过滤选项…"
+msgstr "过滤选项…"
+
+#: src/cata_imgui_ui2_prompt.cpp
+msgid "无匹配项"
+msgstr "无匹配项"
