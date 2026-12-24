@@ -6,6 +6,7 @@
 #include "action.h"
 #include "avatar.h"
 #include "cata_imgui.h"
+#include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_shell.h"
 #include "catch/catch.hpp"
@@ -874,6 +875,8 @@ TEST_CASE( "pickup F1 table keeps production native ImGui keyboard navigation",
     ui2_test::cata_imgui_runtime_fixture runtime;
     REQUIRE( runtime.valid() );
     REQUIRE( ( ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard ) != 0 );
+    ui2::all_bindings::abandon_request();
+    ui2::all_bindings::take_reopen_request();
     pp::reset_session();
 
     pickup_panel_draw_stack stack;
@@ -881,6 +884,8 @@ TEST_CASE( "pickup F1 table keeps production native ImGui keyboard navigation",
     stack.insert_with_return( item::spawn( "longshirt" ) );
     const auto rows = one_row_per_item( iterators_of( stack ) );
     const auto cleanup = on_out_of_scope( []() {
+        ui2::all_bindings::abandon_request();
+        ui2::all_bindings::take_reopen_request();
         pp::reset_session();
         ui2::shell::close_all();
         ui2::shell::reset_session();
