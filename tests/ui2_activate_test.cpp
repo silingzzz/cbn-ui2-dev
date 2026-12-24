@@ -309,7 +309,8 @@ TEST_CASE( "ui2 activate right-click context menu and inline use button trigger 
     CHECK( act::details_viewed_key_for_test() == dead_rect.key );
     CHECK( act::focused_slot() == act::focus_slot::detail );
 
-    // Now click the inline "使用" button on the charged flashlight row.
+    // Now click the inline "使用" button on the charged flashlight row (even with
+    // sibling rows remaining in the loop) and verify clean post-close state.
     const auto charged_it = std::ranges::find_if(
     act::row_rects_for_test(), [&]( const act::row_rect & r ) {
         return r.source_index >= 0 &&
@@ -321,9 +322,41 @@ TEST_CASE( "ui2 activate right-click context menu and inline use button trigger 
     click_rect_center( fx, use_btn, SDL_BUTTON_LEFT );
 
     CHECK_FALSE( act::is_open() );
+    CHECK( act::entries().empty() );
+    CHECK( act::visible_indices().empty() );
+    CHECK( act::row_rects_for_test().empty() );
+    CHECK_FALSE( act::context_menu_open() );
     REQUIRE( act::has_deferred_action() );
     CHECK( act::take_deferred_action() );
     CHECK( charged_light->typeId().str() == "flashlight_on" );
+
+    // Reopen with multiple usable items and trigger the first row's inline
+    // "使用" button so the row loop continues through later rows on the same frame.
+    item *second_light = add_backpack_item( you, "flashlight", 'g' );
+    REQUIRE( second_light != nullptr );
+    second_light->ammo_set( itype_id( "battery" ), 10 );
+
+    REQUIRE( act::try_open_for_avatar( you ) );
+    fx.render();
+    const auto &multi_rects = act::row_rects_for_test();
+    REQUIRE( multi_rects.size() >= 3 );
+    const auto first_usable = std::ranges::find_if( multi_rects, [&]( const act::row_rect & r ) {
+        return r.source_index >= 0 &&
+               static_cast<std::size_t>( r.source_index ) < act::entries().size() &&
+               act::entries()[static_cast<std::size_t>( r.source_index )].usable &&
+               r.display_row < static_cast<int>( multi_rects.size() ) - 1;
+    } );
+    REQUIRE( first_usable != multi_rects.end() );
+    const act::context_menu_rect first_use_btn = first_usable->use_button_rect;
+    click_rect_center( fx, first_use_btn, SDL_BUTTON_LEFT );
+
+    CHECK_FALSE( act::is_open() );
+    CHECK( act::entries().empty() );
+    CHECK( act::visible_indices().empty() );
+    CHECK( act::row_rects_for_test().empty() );
+    CHECK_FALSE( act::context_menu_open() );
+    REQUIRE( act::has_deferred_action() );
+    CHECK( act::take_deferred_action() );
 }
 
 TEST_CASE( "ui2 activate layered Escape, F1 key table, focus ring and text isolation",

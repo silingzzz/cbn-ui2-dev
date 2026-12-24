@@ -500,7 +500,7 @@ auto query_for_entry( const entry_info *entry ) -> row_action_query
     };
 }
 
-auto queue_activate_entry( const entry_info &entry ) -> bool
+auto queue_activate_entry( entry_info entry ) -> bool
 {
     if( !entry.usable ) {
         g_status = entry.denial.empty() ? std::string( _( "该物品当前不可使用" ) ) : entry.denial;
@@ -626,14 +626,41 @@ auto context_menu_move_cursor( const std::vector<row_action_item> &items, int de
     }
 }
 
+auto dispatch_row_action_in_frame( const row_action_query &query, row_action_id id,
+                                   std::optional<entry_info> &deferred_activate ) -> bool
+{
+    if( !query.has_selection || query.key.empty() ) {
+        return false;
+    }
+    const auto *entry = find_entry_by_key( query.key );
+    if( entry == nullptr ) {
+        return false;
+    }
+    switch( id ) {
+        case row_action_id::activate:
+            if( !deferred_activate.has_value() ) {
+                deferred_activate = *entry;
+            }
+            return entry->usable;
+        case row_action_id::details:
+            return trigger_details_for( entry->key );
+    }
+    return false;
+}
+
 auto context_menu_activate_cursor( const row_action_query &query,
-                                   const std::vector<row_action_item> &items ) -> void
+                                   const std::vector<row_action_item> &items,
+                                   std::optional<entry_info> *deferred_activate = nullptr ) -> void
 {
     const auto cancel_index = static_cast<int>( items.size() );
     if( g_context_menu_cursor >= 0 && g_context_menu_cursor < cancel_index ) {
         const auto &item = items[static_cast<std::size_t>( g_context_menu_cursor )];
         if( item.enabled ) {
-            activate_row_action( query, item.id );
+            if( deferred_activate != nullptr ) {
+                dispatch_row_action_in_frame( query, item.id, *deferred_activate );
+            } else {
+                activate_row_action( query, item.id );
+            }
             g_context_menu_close_requested = true;
         }
         return;
@@ -787,7 +814,8 @@ auto draw_key_table( const ImVec2 &display ) -> void
     }
 }
 
-auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
+auto draw_context_menu( bool sdl_menu_key_this_frame,
+                        std::optional<entry_info> &deferred_activate ) -> void
 {
     g_context_menu_state = {};
     g_context_menu_state.pointer = {
@@ -812,7 +840,8 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
                 context_menu_move_cursor( menu_items, 1 );
             } else if( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                        ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ) {
-                context_menu_activate_cursor( g_context_menu_query, menu_items );
+                context_menu_activate_cursor( g_context_menu_query, menu_items,
+                                              &deferred_activate );
             }
         }
         const auto *cancel_label = _( "取消" );
@@ -878,7 +907,8 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
                         item_min, item_max, ImGui::GetColorU32( style::accent ), 0.0f, 0, 1.5f );
                 }
                 if( chosen && !close_requested && item.enabled ) {
-                    activate_row_action( g_context_menu_query, item.id );
+                    dispatch_row_action_in_frame( g_context_menu_query, item.id,
+                                                  deferred_activate );
                     g_context_menu_close_requested = true;
                     close_requested = true;
                 }
@@ -1383,11 +1413,12 @@ auto activate_row_action( const row_action_query &query, row_action_id id ) -> b
     if( entry == nullptr ) {
         return false;
     }
+    const entry_info entry_copy = *entry;
     switch( id ) {
         case row_action_id::activate:
-            return queue_activate_entry( *entry );
+            return queue_activate_entry( entry_copy );
         case row_action_id::details:
-            return trigger_details_for( entry->key );
+            return trigger_details_for( entry_copy.key );
     }
     return false;
 }
@@ -1402,8 +1433,8 @@ auto apply_invlet( char invlet ) -> bool
         const auto idx = static_cast<std::size_t>( g_visible[display] );
         if( idx < g_entries.size() && g_entries[idx].invlet == invlet ) {
             select_display_row( static_cast<int>( display ) );
-            const entry_info &entry = g_entries[idx];
-            queue_activate_entry( entry );
+            const entry_info entry_copy = g_entries[idx];
+            queue_activate_entry( entry_copy );
             return true;
         }
     }
@@ -1919,7 +1950,8 @@ auto handle_key( int sdl_key, bool shift, bool /*num_lock*/ ) -> bool
                 case focus_slot::list:
                 case focus_slot::use_button:
                     if( const auto *sel = selected_entry_ptr(); sel != nullptr ) {
-                        return queue_activate_entry( *sel );
+                        const entry_info entry_copy = *sel;
+                        return queue_activate_entry( entry_copy );
                     }
                     return false;
                 case focus_slot::filter:
@@ -2014,6 +2046,8 @@ auto draw() -> void
                                    ImGuiWindowFlags_NoNavInputs;
 
     auto keep_open = true;
+    auto frame_cancel = false;
+    std::optional<entry_info> frame_activate_entry;
     const auto title = std::string( _( "激活 / 使用物品" ) ) + " (a)##ui2_activate";
     if( !ImGui::Begin( title.c_str(), &keep_open, flags ) ) {
         ImGui::End();
@@ -2041,7 +2075,7 @@ auto draw() -> void
         ImGui::SetCursorPosX( right_x );
     }
     if( ImGui::Button( close_text ) ) {
-        queue_cancel_panel();
+        frame_cancel = true;
     }
     ui2::interaction::hover_cursor( ui2::interaction::cursor::hand );
     draw_focus_ring( g_focus == focus_slot::close_button );
@@ -2220,7 +2254,9 @@ auto draw() -> void
                     }
                     if( ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked( ImGuiMouseButton_Left ) ) {
                         select_display_row( display );
-                        queue_activate_entry( entry );
+                        if( !frame_activate_entry.has_value() ) {
+                            frame_activate_entry = entry;
+                        }
                     }
                     if( ImGui::IsItemClicked( ImGuiMouseButton_Right ) ) {
                         select_display_row( display );
@@ -2251,7 +2287,9 @@ auto draw() -> void
                     }
                     if( use_clicked && entry.usable ) {
                         select_display_row( display );
-                        queue_activate_entry( entry );
+                        if( !frame_activate_entry.has_value() ) {
+                            frame_activate_entry = entry;
+                        }
                     }
                     ImGui::PopID();
 
@@ -2321,7 +2359,8 @@ auto draw() -> void
                     }
                     ImGui::EndDisabled();
                     if( pressed && act.enabled ) {
-                        activate_row_action( action_query, act.id );
+                        dispatch_row_action_in_frame( action_query, act.id,
+                                                      frame_activate_entry );
                     }
                 }
 
@@ -2356,12 +2395,16 @@ auto draw() -> void
         ImGui::TextWrapped( "%s", g_keybar_shown.c_str() );
     }
 
-    draw_context_menu( sdl_menu_key_this_frame );
+    draw_context_menu( sdl_menu_key_this_frame, frame_activate_entry );
     draw_key_table( display );
 
     ImGui::End();
 
-    if( !keep_open ) {
+    // Execute panel-closing actions only after the full frame (list loop,
+    // detail pane, context menu and keybar) finishes reading g_entries.
+    if( frame_activate_entry.has_value() ) {
+        queue_activate_entry( *frame_activate_entry );
+    } else if( frame_cancel || !keep_open ) {
         queue_cancel_panel();
     }
 }
