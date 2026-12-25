@@ -109,6 +109,8 @@ class craft_command
         skill_id get_skill_id();
 
         int get_batch_size() const { return batch_size; }
+        auto get_crafter() const -> Character* { return crafter; } // *NOPAD*
+        auto set_crafter( Character *c ) -> void { crafter = c; }
         const std::vector<comp_selection<item_comp>> &get_item_selections() const {
             return item_selections;
         }
@@ -125,7 +127,7 @@ class craft_command
         */
         bool longcraft = false;
         // This is mainly here for maintainability reasons.
-        Character *crafter;
+        Character *crafter = nullptr;
 
         recipe_filter_flags flags = recipe_filter_flags::none;
 

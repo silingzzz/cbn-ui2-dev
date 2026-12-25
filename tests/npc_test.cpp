@@ -4,8 +4,11 @@
 #include "../src/vehicle/vpart_position.h"
 #include "avatar.h"
 #include "calendar.h"
+#include "cata_utility.h"
 #include "catch/catch.hpp"
+#include "character_id.h"
 #include "coordinates.h"
+#include "craft_command.h"
 #include "faction.h"
 #include "game.h"
 #include "item.h"
@@ -20,6 +23,7 @@
 #include "numeric_interval.h"
 #include "pimpl.h"
 #include "player_helpers.h"
+#include "recipe.h"
 #include "state_helpers.h"
 #include "text_snippets.h"
 #include "type_id.h"
@@ -475,6 +479,14 @@ TEST_CASE("control_npc_updates_positions_and_reality_bubble", "[npc][control]") 
     clear_all_state();
 
     avatar& you = get_avatar();
+    const auto previous_id = you.getID();
+    const auto previous_name = you.name;
+    const auto cleanup = on_out_of_scope([previous_id, previous_name]() {
+        clear_all_state();
+        auto& avatar = get_avatar();
+        avatar.setID(previous_id, true);
+        avatar.name = previous_name;
+    });
     g->place_player(tripoint_bub_ms(60, 60, 0));
     npc& follower = spawn_npc(tripoint_bub_ms(10, 10, 0), "test_talker");
     follower.set_fac(faction_id("your_followers"));
@@ -493,6 +505,33 @@ TEST_CASE("control_npc_updates_positions_and_reality_bubble", "[npc][control]") 
     CHECK(get_map().get_abs_sub() == player_reality_bubble_origin().xy());
     CHECK(get_map().get_abs_sub() != old_map_origin);
     CHECK(get_map().inbounds(you.bub_pos()));
+}
+
+/// A follower crafts, then the player takes control of the follower.
+/// "Craft as last time" must start the craft as the player. The last craft of the old
+/// avatar body, now in the follower object, must name the follower object as the crafter.
+TEST_CASE("rebinds_the_last_craft_crafter_on_control_npc", "[npc][control][crafting]") {
+    clear_all_state();
+
+    auto& you = get_avatar();
+    const auto previous_id = you.getID();
+    const auto previous_name = you.name;
+    const auto cleanup = on_out_of_scope([previous_id, previous_name]() {
+        clear_all_state();
+        auto& avatar = get_avatar();
+        avatar.setID(previous_id, true);
+        avatar.name = previous_name;
+        *avatar.last_craft = craft_command();
+    });
+    auto& follower = spawn_npc(you.bub_pos() + point_east, "test_talker");
+    follower.set_fac(faction_id("your_followers"));
+    follower.set_attitude(NPCATT_FOLLOW);
+    *follower.last_craft = craft_command(&recipe_id("brew_rum").obj(), 1, false, &follower);
+
+    you.control_npc(follower);
+
+    CHECK(you.last_craft->get_crafter() == &you);
+    CHECK(follower.last_craft->get_crafter() == &follower);
 }
 
 TEST_CASE("npc_can_target_player") {
