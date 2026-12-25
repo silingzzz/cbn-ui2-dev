@@ -3639,13 +3639,22 @@ std::pair<tripoint_rel_ms, tripoint_rel_ms> game::mouse_edge_scrolling( input_co
     }
     const input_event event = ctxt.get_raw_input();
     if( event.type == input_event_t::mouse ) {
-        const point threshold( projected_window_width() / 100, projected_window_height() / 100 );
+        auto win_w = projected_window_width();
+        auto win_h = projected_window_height();
+#if defined(TILES)
+        const auto sdl_win = get_sdl_window_size();
+        if( sdl_win.x > 1 && sdl_win.y > 1 ) {
+            win_w = sdl_win.x * get_scaling_factor();
+            win_h = sdl_win.y * get_scaling_factor();
+        }
+#endif
+        const point threshold( win_w / 100, win_h / 100 );
         if( event.mouse_pos.x <= threshold.x ) {
             ret.first.x() -= speed;
             if( iso ) {
                 ret.first.y() -= speed;
             }
-        } else if( event.mouse_pos.x >= projected_window_width() - threshold.x ) {
+        } else if( event.mouse_pos.x >= win_w - threshold.x ) {
             ret.first.x() += speed;
             if( iso ) {
                 ret.first.y() += speed;
@@ -3656,7 +3665,7 @@ std::pair<tripoint_rel_ms, tripoint_rel_ms> game::mouse_edge_scrolling( input_co
             if( iso ) {
                 ret.first.x() += speed;
             }
-        } else if( event.mouse_pos.y >= projected_window_height() - threshold.y ) {
+        } else if( event.mouse_pos.y >= win_h - threshold.y ) {
             ret.first.y() += speed;
             if( iso ) {
                 ret.first.x() -= speed;

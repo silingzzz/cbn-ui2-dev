@@ -10,15 +10,31 @@
 #include <vector>
 
 #include "avatar.h"
+#include "cached_options.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_overmap.h"
+#include "cata_imgui_ui2_shell.h"
+#include "cata_utility.h"
 #include "catch/catch.hpp"
 #include "coordinates.h"
+#include "game.h"
+#include "gamemode.h"
+#include "input.h"
+#include "messages.h"
 #include "options_helpers.h"
 #include "overmap/overmapbuffer.h"
 #include "state_helpers.h"
 #include "ui2_runtime_fixture.h"
+
+struct game_action_input_probe {
+    static auto handle_action( game &g ) -> bool {
+        if( !g.gamemode ) {
+            g.gamemode = get_special_game( special_game_type::NONE );
+        }
+        return g.handle_action();
+    }
+};
 
 namespace
 {
@@ -28,11 +44,19 @@ namespace om = ui2::omap;
 struct overmap_ui2_test_scope {
     overmap_ui2_test_scope() {
         om::reset_for_test();
+        ui2::shell::reset_session();
+        ui2::all_bindings::abandon_request();
+        ui2::all_bindings::take_reopen_request();
+        Messages::clear_messages();
         clear_all_state();
     }
 
     ~overmap_ui2_test_scope() {
         om::reset_for_test();
+        ui2::shell::reset_session();
+        ui2::all_bindings::abandon_request();
+        ui2::all_bindings::take_reopen_request();
+        Messages::clear_messages();
         clear_all_state();
     }
 
@@ -502,6 +526,187 @@ TEST_CASE( "ui2 overmap falls back cleanly when IMGUI_PROTOTYPE is false",
     CHECK_FALSE( om::keys_help_open() );
     CHECK_FALSE( om::context_menu_open() );
     CHECK_FALSE( om::has_pending_request() );
+}
+
+TEST_CASE( "ui2 overmap double click triggers auto-travel at fixed screen pos with pixel tolerance",
+           "[ui][ui2_overmap]" )
+{
+    overmap_ui2_test_scope scope;
+    auto tracker = om::click_tracker{};
+    const auto start = tripoint_abs_omt( 10, 20, 0 );
+
+    // First click at fixed screen position (1000, 800) selects and recenters on the tile.
+    const auto first = tracker.record_click( {
+        .cursor = start,
+        .rel_offset = point( 5, 4 ),
+        .screen_pos = point( 1000, 800 ),
+        .timestamp_ms = 1000,
+    } );
+    CHECK( first.outcome == om::click_outcome::select_tile );
+    CHECK( first.target == tripoint_abs_omt( 15, 24, 0 ) );
+    CHECK( tracker.is_within_window( 1130 ) );
+    CHECK_FALSE( tracker.is_within_window( 1400 ) );
+
+    // Second click 130ms later at the same screen position (even with small pixel jitter
+    // crossing a tile cell boundary after recentering) triggers auto-travel to first.target.
+    const auto second = tracker.record_click( {
+        .cursor = first.target,
+        .rel_offset = point( 6, 4 ),
+        .screen_pos = point( 1004, 796 ),
+        .timestamp_ms = 1130,
+    } );
+    CHECK( second.outcome == om::click_outcome::double_click_travel );
+    CHECK( second.target == first.target );
+    CHECK_FALSE( tracker.is_within_window( 1130 ) );
+
+    // Fast second click far away on screen (> pixel tolerance) selects the new tile instead.
+    const auto click_a = tracker.record_click( {
+        .cursor = start,
+        .rel_offset = point( 5, 4 ),
+        .screen_pos = point( 1000, 800 ),
+        .timestamp_ms = 2000,
+    } );
+    CHECK( click_a.outcome == om::click_outcome::select_tile );
+    const auto click_far = tracker.record_click( {
+        .cursor = click_a.target,
+        .rel_offset = point( -4, -3 ),
+        .screen_pos = point( 400, 300 ),
+        .timestamp_ms = 2130,
+    } );
+    CHECK( click_far.outcome == om::click_outcome::select_tile );
+    CHECK( click_far.target == click_a.target + point( -4, -3 ) );
+
+    // Second click at same screen position after >350ms selects normally instead of travelling.
+    const auto click_slow = tracker.record_click( {
+        .cursor = click_far.target,
+        .rel_offset = point( 2, 1 ),
+        .screen_pos = point( 400, 300 ),
+        .timestamp_ms = 2500,
+    } );
+    CHECK( click_slow.outcome == om::click_outcome::select_tile );
+    CHECK( click_slow.target == click_far.target + point( 2, 1 ) );
+}
+
+TEST_CASE( "world state mouse wheel and unbound F1 do not emit unknown command messages",
+           "[ui][ui2_overmap][overlay_kb]" )
+{
+    overmap_ui2_test_scope scope;
+    override_option opt_anim( "ANIMATIONS", "false" );
+    override_option opt_no_unknown( "NO_UNKNOWN_COMMAND_MSG", "false" );
+    override_option opt_proto( "IMGUI_PROTOTYPE", "true" );
+    restore_on_out_of_scope<bool> restore_tiles( use_tiles );
+    use_tiles = false;
+
+    const auto has_unknown_msg = []() -> bool {
+        for( const auto &[time_str, msg] : Messages::recent_messages( 20 ) ) {
+            ( void )time_str;
+            if( msg.find( "Unknown command" ) != std::string::npos ||
+                msg.find( "未知指令" ) != std::string::npos ||
+                msg.find( "SCROLL_UP" ) != std::string::npos ||
+                msg.find( "SCROLL_DOWN" ) != std::string::npos ) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Wheel up/down in world state (DEFAULTMODE) must be consumed cleanly without
+    // printing Unknown command: "SCROLL_UP" (3) / "SCROLL_DOWN" (4).
+    Messages::clear_messages();
+    inp_mngr.queue_input_event( input_event( SCROLLWHEEL_UP, input_event_t::mouse ) );
+    game_action_input_probe::handle_action( *g );
+    inp_mngr.queue_input_event( input_event( SCROLLWHEEL_DOWN, input_event_t::mouse ) );
+    game_action_input_probe::handle_action( *g );
+    CHECK_FALSE( has_unknown_msg() );
+
+    // Fallback KEY_F(1) reaching DEFAULTMODE handle_action must not emit Unknown command.
+    Messages::clear_messages();
+    inp_mngr.queue_input_event( input_event( KEY_F( 1 ), input_event_t::keyboard ) );
+    game_action_input_probe::handle_action( *g );
+    CHECK_FALSE( has_unknown_msg() );
+}
+
+TEST_CASE( "world state after exiting overmap routes F1 to shell key table without leaking",
+           "[ui][ui2_overmap][overlay_kb]" )
+{
+    overmap_ui2_test_scope scope;
+    override_option opt_proto( "IMGUI_PROTOTYPE", "true" );
+    override_option opt_keybar( "UI2_KEYBAR", "true" );
+
+    ui2_test::cata_imgui_runtime_fixture runtime( 1280, 720 );
+    if( !runtime.valid() ) {
+        WARN( "Skipping SDL runtime test because software renderer is unavailable" );
+        return;
+    }
+
+    // Enter and exit overmap to mirror returning to world state with bare shell bar.
+    {
+        cata_imgui::legacy_popup_scope legacy_gate;
+        om::session_scope overmap_session( true );
+        REQUIRE( om::is_active() );
+        runtime.render();
+    }
+    REQUIRE_FALSE( om::is_active() );
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE_FALSE( ui2::shell::any_open() );
+    runtime.render();
+
+    const auto f1_down = ui2_test::make_key_event(
+                             runtime.window, SDL_EVENT_KEY_DOWN, SDLK_F1, SDL_SCANCODE_F1 );
+    const auto f1_up = ui2_test::make_key_event(
+                           runtime.window, SDL_EVENT_KEY_UP, SDLK_F1, SDL_SCANCODE_F1 );
+    const auto esc_down = ui2_test::make_key_event(
+                              runtime.window, SDL_EVENT_KEY_DOWN, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE );
+    const auto esc_up = ui2_test::make_key_event(
+                            runtime.window, SDL_EVENT_KEY_UP, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE );
+    const auto q_down = ui2_test::make_key_event(
+                            runtime.window, SDL_EVENT_KEY_DOWN, SDLK_Q, SDL_SCANCODE_Q );
+    const auto q_up = ui2_test::make_key_event(
+                          runtime.window, SDL_EVENT_KEY_UP, SDLK_Q, SDL_SCANCODE_Q );
+
+    // Press F1 on bare shell bar: consumed and opens shell F1 key table modal.
+    CHECK( cata_imgui::process_event( f1_down ) );
+    CHECK( cata_imgui::process_event( f1_up ) );
+    runtime.render();
+    CHECK( ui2::shell::keys_help_open() );
+    CHECK( cata_imgui::want_capture_keyboard() );
+
+    // Ordinary keys are captured while shell F1 key table is open.
+    CHECK( cata_imgui::process_event( q_down ) );
+    CHECK( cata_imgui::process_event( q_up ) );
+
+    // Esc closes shell F1 key table without hiding the shell bar.
+    CHECK( cata_imgui::process_event( esc_down ) );
+    CHECK( cata_imgui::process_event( esc_up ) );
+    runtime.render();
+    CHECK_FALSE( ui2::shell::keys_help_open() );
+    CHECK( cata_imgui::is_open() );
+
+    // Press F1 again to open, then F1 again to toggle closed.
+    CHECK( cata_imgui::process_event( f1_down ) );
+    CHECK( cata_imgui::process_event( f1_up ) );
+    runtime.render();
+    CHECK( ui2::shell::keys_help_open() );
+    CHECK( cata_imgui::process_event( f1_down ) );
+    CHECK( cata_imgui::process_event( f1_up ) );
+    runtime.render();
+    CHECK_FALSE( ui2::shell::keys_help_open() );
+
+    // Hidden UI2 state (F10 hidden): F1 still routes cleanly to shell key table and
+    // Esc restores hidden world state.
+    cata_imgui::toggle();
+    REQUIRE_FALSE( cata_imgui::is_open() );
+    CHECK( cata_imgui::process_event( f1_down ) );
+    CHECK( cata_imgui::process_event( f1_up ) );
+    runtime.render();
+    CHECK( ui2::shell::keys_help_open() );
+    CHECK( cata_imgui::is_open() );
+    CHECK_FALSE( ui2::shell::is_shell_bar_visible() );
+    CHECK( cata_imgui::process_event( esc_down ) );
+    CHECK( cata_imgui::process_event( esc_up ) );
+    runtime.render();
+    CHECK_FALSE( ui2::shell::keys_help_open() );
+    CHECK_FALSE( cata_imgui::is_open() );
 }
 
 #endif // TILES

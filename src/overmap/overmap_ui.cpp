@@ -2255,7 +2255,13 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
 #endif
         } else if (action == "MOUSE_MOVE" || action == "TIMEOUT") {
 #if defined(TILES)
-            const bool suppress_edge_scroll = ui2::omap::blocks_world_input();
+            const auto now_ms = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            const bool suppress_edge_scroll = ui2::omap::blocks_world_input()
+                                           || (ui2_overmap_scope.active()
+                                               && ui2::omap::is_click_window_active(now_ms));
 #else
             const bool suppress_edge_scroll = false;
 #endif
@@ -2264,6 +2270,9 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
                 if (edge_scroll != tripoint_rel_omt::zero()) {
                     if (action == "MOUSE_MOVE") { edge_scroll += edge_scroll; }
                     curs += edge_scroll;
+#if defined(TILES)
+                    ui2::omap::reset_click_tracker();
+#endif
                 }
             }
         } else if (action == "SELECT" && (mouse_pos = ictxt.get_coordinates(g->w_overmap))) {
@@ -2273,9 +2282,11 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch())
                         .count());
+                const auto raw_input = ictxt.get_raw_input();
                 const auto decision = ui2::omap::record_left_click({
                     .cursor = curs,
                     .rel_offset = mouse_pos->xy().raw(),
+                    .screen_pos = raw_input.mouse_pos,
                     .timestamp_ms = now_ms,
                 });
                 curs = decision.target;
@@ -2392,6 +2403,9 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
                 curs.z() = 0;
             }
             uistate.overmap_default_0 = !uistate.overmap_default_0;
+#if defined(TILES)
+            ui2::omap::reset_click_tracker();
+#endif
         } else if (action == "SET_CUSTOM_WAYPOINT") {
             avatar& player_character = get_avatar();
             if (player_character.custom_waypoint != nullptr) {

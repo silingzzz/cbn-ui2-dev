@@ -91,6 +91,15 @@ void open_standalone( panel target );
 auto is_shell_bar_visible() -> bool;
 void set_shell_bar_visible( bool visible );
 void reset_session();
+void on_overlay_hidden();
+
+/// Query or toggle the shell/world F1 key table modal when no business panel
+/// owns F1 (e.g., world map state or bare shell bar).
+auto keys_help_open() -> bool;
+auto set_help_open( bool open ) -> void;
+auto toggle_help() -> void;
+auto has_deferred_action() -> bool;
+auto take_deferred_action() -> bool;
 
 /// Close every business panel, leave ImGui and return to the map in one step.
 /// Used when a long-running activity starts and the player must see time pass.

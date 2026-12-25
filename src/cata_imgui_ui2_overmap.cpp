@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -502,25 +503,41 @@ auto click_tracker::record_click( const click_input &input ) -> click_decision
     const auto within_window = has_last &&
                                input.timestamp_ms >= last_timestamp_ms &&
                                ( input.timestamp_ms - last_timestamp_ms ) <= input.threshold_ms;
+    const auto same_screen_pos = last_screen_pos.has_value() && input.screen_pos.has_value() &&
+                                 std::abs( input.screen_pos->x - last_screen_pos->x ) <= input.pixel_tolerance &&
+                                 std::abs( input.screen_pos->y - last_screen_pos->y ) <= input.pixel_tolerance;
+    const auto same_centered_tile = input.cursor == last_target && input.rel_offset == point_zero;
+    const auto same_rel_offset = !input.screen_pos.has_value() &&
+                                 input.cursor == last_target &&
+                                 input.rel_offset == last_rel_offset;
     const auto repeated_tile = within_window && input.cursor == last_target &&
-                               ( input.rel_offset == last_rel_offset ||
-                                 input.rel_offset == point_zero );
+                               ( same_screen_pos || same_centered_tile || same_rel_offset );
     if( repeated_tile ) {
+        const auto target = last_target;
         reset();
         return {
             .outcome = click_outcome::double_click_travel,
-            .target = input.cursor,
+            .target = target,
         };
     }
     const auto next_target = input.cursor + input.rel_offset;
     has_last = true;
     last_target = next_target;
     last_rel_offset = input.rel_offset;
+    last_screen_pos = input.screen_pos;
     last_timestamp_ms = input.timestamp_ms;
+    last_threshold_ms = input.threshold_ms;
     return {
         .outcome = click_outcome::select_tile,
         .target = next_target,
     };
+}
+
+auto click_tracker::is_within_window( std::uint64_t now_ms ) const -> bool
+{
+    return has_last &&
+           now_ms >= last_timestamp_ms &&
+           ( now_ms - last_timestamp_ms ) <= last_threshold_ms;
 }
 
 auto click_tracker::reset() -> void
@@ -528,7 +545,9 @@ auto click_tracker::reset() -> void
     has_last = false;
     last_target = tripoint_abs_omt{};
     last_rel_offset = point_zero;
+    last_screen_pos.reset();
     last_timestamp_ms = 0;
+    last_threshold_ms = 350;
 }
 
 auto resolve_wheel_action( const wheel_options &opts ) -> wheel_action
@@ -770,6 +789,11 @@ auto keys_help_open() -> bool
 auto record_left_click( const click_input &input ) -> click_decision
 {
     return g_click_tracker.record_click( input );
+}
+
+auto is_click_window_active( std::uint64_t now_ms ) -> bool
+{
+    return g_click_tracker.is_within_window( now_ms );
 }
 
 auto reset_click_tracker() -> void
