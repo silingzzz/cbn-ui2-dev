@@ -49,8 +49,10 @@ enum class click_outcome : std::uint8_t {
 struct click_input {
     tripoint_abs_omt cursor;
     point rel_offset;
+    std::optional<point> screen_pos;
     std::uint64_t timestamp_ms = 0;
-    std::uint64_t threshold_ms = 400;
+    std::uint64_t threshold_ms = 350;
+    int pixel_tolerance = 12;
 };
 
 struct click_decision {
@@ -60,16 +62,20 @@ struct click_decision {
 
 /// Deterministic left-click / double-click tracker. Because clicking an
 /// off-center overmap tile recenters the map on that tile, a fast double-click
-/// without moving the pointer delivers the same screen-relative offset twice;
-/// tracking both target and relative offset detects both off-center and
-/// centered double-clicks without overshooting the cursor.
+/// without moving the pointer delivers the same screen position twice (even
+/// with tiny pointer jitter across tile cell boundaries); tracking target,
+/// screen position with pixel tolerance, and relative offset detects both
+/// off-center and centered double-clicks without overshooting the cursor.
 struct click_tracker {
     bool has_last = false;
     tripoint_abs_omt last_target;
     point last_rel_offset;
+    std::optional<point> last_screen_pos;
     std::uint64_t last_timestamp_ms = 0;
+    std::uint64_t last_threshold_ms = 350;
 
     auto record_click( const click_input &input ) -> click_decision;
+    auto is_within_window( std::uint64_t now_ms ) const -> bool;
     auto reset() -> void;
 };
 
@@ -284,6 +290,7 @@ auto keys_help_open() -> bool;
 
 /// Record a left-click on the overmap through the session click tracker.
 auto record_left_click( const click_input &input ) -> click_decision;
+auto is_click_window_active( std::uint64_t now_ms ) -> bool;
 auto reset_click_tracker() -> void;
 
 /// Sync overmap cursor/zoom metadata for rendering and wheel resolution.

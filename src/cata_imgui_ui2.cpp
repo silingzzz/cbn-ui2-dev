@@ -53,7 +53,8 @@ void reset_session()
 
 auto has_pending_deferred_action() -> bool
 {
-    return ui2::aim::has_deferred_action() ||
+    return ui2::shell::has_deferred_action() ||
+           ui2::aim::has_deferred_action() ||
            ui2::consume::has_deferred_action() ||
            ui2::read::has_deferred_action() ||
            ui2::zone::has_deferred_action() ||

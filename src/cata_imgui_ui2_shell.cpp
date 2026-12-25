@@ -17,7 +17,9 @@
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_construction.h"
+#include "cata_imgui_ui2_consume.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
 #include "cata_imgui_ui2_messages.h"
@@ -46,6 +48,124 @@ bool g_shell_bar_visible = true;
 panel_button_observer g_panel_button_observer = nullptr;
 topbar_layout_state g_topbar_layout;
 constexpr float k_topbar_workspace_gap = 4.0f;
+
+constexpr const char *k_help_popup_suffix = "##shell_keys";
+bool g_help_open = false;
+bool g_help_open_requested = false;
+bool g_help_close_requested = false;
+bool g_help_restore_hidden = false;
+bool g_all_bindings_requested = false;
+ImGuiID g_help_popup_id = 0;
+
+auto help_popup_open_by_id() -> bool
+{
+    return g_help_popup_id != 0 && ImGui::GetCurrentContext() != nullptr &&
+           ImGui::IsPopupOpen( g_help_popup_id, ImGuiPopupFlags_AnyPopupLevel );
+}
+
+auto help_layer_open() -> bool
+{
+    return !g_help_close_requested &&
+           ( g_help_open || g_help_open_requested || help_popup_open_by_id() );
+}
+
+auto close_live_help_popup() -> void
+{
+    if( ImGui::GetCurrentContext() != nullptr && help_popup_open_by_id() ) {
+        ImGui::ClosePopupToLevel( 0, true );
+    }
+}
+
+auto clear_help_state() -> void
+{
+    g_help_open = false;
+    g_help_open_requested = false;
+    g_help_close_requested = false;
+    g_help_restore_hidden = false;
+    g_all_bindings_requested = false;
+    g_help_popup_id = 0;
+}
+
+auto draw_help_table( const ImVec2 &display ) -> void
+{
+    const auto help_title = std::string( _( "世界与界面键位表" ) ) + k_help_popup_suffix;
+    if( g_help_open && g_help_open_requested ) {
+        g_help_popup_id = ImGui::GetID( help_title.c_str() );
+        ImGui::OpenPopup( help_title.c_str() );
+        g_help_open_requested = false;
+    }
+    if( help_layer_open() || g_help_close_requested ) {
+        const auto placement = ui2::layout::centered_panel_placement( {
+            .display = display,
+            .size = ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
+        } );
+        ImGui::SetNextWindowPos( placement.pos, ImGuiCond_Always );
+        ImGui::SetNextWindowSize( placement.size, ImGuiCond_Always );
+        if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
+                                    ImGuiWindowFlags_NoSavedSettings |
+                                    ImGuiWindowFlags_NoMove |
+                                    ImGuiWindowFlags_NoResize ) ) {
+            ImGui::TextDisabled( "%s", _( "键位表 · F1 / Esc 关闭，返回当前界面" ) );
+            if( ImGui::BeginChild( "##shell_keytable_body",
+                                   ImVec2( 0.0f, -ui2::layout::key_table_footer_height( 1, 1 ) ),
+                                   false ) ) {
+                ImGui::Spacing();
+                ImGui::SeparatorText( _( "界面切换" ) );
+                ImGui::Text( "i —— %s", _( "打开 / 关闭物品面板" ) );
+                ImGui::Text( "a —— %s", _( "打开使用物品面板" ) );
+                ImGui::Text( "/ —— %s", _( "打开高级物品整理" ) );
+                ImGui::Text( "& —— %s", _( "打开制作面板" ) );
+                ImGui::Text( "* —— %s", _( "打开施工面板" ) );
+                ImGui::Text( "@ —— %s", _( "打开人物状态面板" ) );
+                ImGui::Text( "P —— %s", _( "打开消息历史面板" ) );
+                ImGui::Text( "M —— %s", _( "打开任务面板" ) );
+                ImGui::Text( "F10 —— %s", _( "显示 / 隐藏 UI2 顶栏" ) );
+
+                ImGui::Spacing();
+                ImGui::SeparatorText( _( "世界与地图" ) );
+                ImGui::Text( "m —— %s", _( "打开大地图" ) );
+                ImGui::Text( "%s —— %s", _( "左键" ), _( "点击地块执行默认动作" ) );
+                ImGui::Text( "%s —— %s", _( "右键" ), _( "打开地块动作菜单" ) );
+                ImGui::Text( "F1 —— %s", _( "打开 / 关闭键位表" ) );
+                ImGui::Text( "Esc —— %s", _( "关闭键位表或返回地图" ) );
+            }
+            ImGui::EndChild();
+
+            ImGui::Separator();
+            const auto footer_button = std::string( ui2::all_bindings::action_text() ) +
+                                       "##shell_all_bindings";
+            if( ImGui::Button( footer_button.c_str() ) ) {
+                g_all_bindings_requested = true;
+                ui2::all_bindings::request_open();
+                g_help_open = false;
+                g_help_open_requested = false;
+                g_help_close_requested = true;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled( "%s", ui2::all_bindings::hint_text() );
+
+            if( g_help_close_requested ) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
+    g_help_close_requested = false;
+    if( g_help_popup_id != 0 && !help_popup_open_by_id() ) {
+        g_help_open = false;
+        g_help_open_requested = false;
+        g_help_popup_id = 0;
+        if( g_help_restore_hidden && !g_all_bindings_requested ) {
+            g_help_restore_hidden = false;
+            g_shell_bar_visible = true;
+            if( cata_imgui::is_open() ) {
+                cata_imgui::toggle();
+            }
+        } else {
+            cata_imgui::sync_text_input_to_owner();
+        }
+    }
+}
 
 struct topbar_tab_spec {
     const char *label = "";
@@ -357,9 +477,22 @@ auto handle_hotkey( const hotkey_event &event ) -> bool
             return true;
         }
     }
-    const bool popup_open = ImGui::GetCurrentContext() != nullptr &&
-                            ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
-                                                ImGuiPopupFlags_AnyPopupLevel );
+    if( event.sdl_key == SDLK_F1 && !event.repeat && !event.ctrl && !event.alt && !event.shift ) {
+        if( help_layer_open() ) {
+            set_help_open( false );
+            return true;
+        }
+        if( !event.text_input && !any_open() && !ui2::settings::is_open() &&
+            !ui2::consume::is_open() && !ui2::read::is_open() &&
+            !ui2::world::context_menu_open() ) {
+            set_help_open( true );
+            return true;
+        }
+    }
+    const bool popup_open = help_layer_open() ||
+                            ( ImGui::GetCurrentContext() != nullptr &&
+                              ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                  ImGuiPopupFlags_AnyPopupLevel ) );
     switch( shell_hotkey_action( event, popup_open, ui2::aim::is_open() ) ) {
         case hotkey_action::open_aim:
             // Same panel as the game's ACTION_INVENTORY binding. While the
@@ -449,6 +582,17 @@ auto handle_hidden_hotkey( const hotkey_event &event ) -> bool
             return event.shift && wake( panel::missions );
         case 'M':
             return wake( panel::missions );
+        case SDLK_F1:
+            if( event.shift ) {
+                return false;
+            }
+            if( !cata_imgui::is_open() ) {
+                cata_imgui::toggle();
+            }
+            g_shell_bar_visible = false;
+            g_help_restore_hidden = true;
+            set_help_open( true );
+            return true;
         default:
             return false;
     }
@@ -481,6 +625,10 @@ auto handle_escape( bool text_input ) -> bool
         return true;
     }
     if( ui2::activate::is_open() && ui2::activate::handle_escape( text_input ) ) {
+        return true;
+    }
+    if( help_layer_open() ) {
+        set_help_open( false );
         return true;
     }
     const bool has_context = ImGui::GetCurrentContext() != nullptr;
@@ -516,6 +664,8 @@ auto handle_escape( bool text_input ) -> bool
 
 void close_all()
 {
+    close_live_help_popup();
+    clear_help_state();
     for( panel p : { panel::aim, panel::gear, panel::slash, panel::craft, panel::messages,
                      panel::zone, panel::world, panel::missions, panel::trade, panel::vehicle,
                      panel::character, panel::pickup, panel::construction, panel::activate } ) {
@@ -587,9 +737,64 @@ auto workspace_top() -> float
 
 void reset_session()
 {
+    close_live_help_popup();
+    clear_help_state();
     g_shell_bar_visible = true;
     g_panel_button_observer = nullptr;
     g_topbar_layout = {};
+}
+
+void on_overlay_hidden()
+{
+    close_live_help_popup();
+    clear_help_state();
+}
+
+auto keys_help_open() -> bool
+{
+    return help_layer_open();
+}
+
+auto set_help_open( bool open ) -> void
+{
+    if( open ) {
+        g_help_open = true;
+        g_help_open_requested = true;
+        g_help_close_requested = false;
+        cata_imgui::sync_text_input_to_owner();
+        return;
+    }
+    g_help_open = false;
+    g_help_open_requested = false;
+    g_help_close_requested = help_popup_open_by_id();
+    if( g_help_restore_hidden && !g_all_bindings_requested ) {
+        g_help_restore_hidden = false;
+        g_shell_bar_visible = true;
+        if( cata_imgui::is_open() ) {
+            cata_imgui::toggle();
+        }
+    } else {
+        cata_imgui::sync_text_input_to_owner();
+    }
+}
+
+auto toggle_help() -> void
+{
+    set_help_open( !help_layer_open() );
+}
+
+auto has_deferred_action() -> bool
+{
+    return g_all_bindings_requested && ui2::all_bindings::is_pending();
+}
+
+auto take_deferred_action() -> bool
+{
+    if( !g_all_bindings_requested || !ui2::all_bindings::is_pending() ) {
+        return false;
+    }
+    ui2::all_bindings::take();
+    return true;
 }
 
 void return_to_game()
@@ -603,9 +808,17 @@ void return_to_game()
 
 void draw()
 {
+    if( g_all_bindings_requested && ui2::all_bindings::take_reopen_request() ) {
+        g_all_bindings_requested = false;
+        g_help_open = true;
+        g_help_open_requested = true;
+        g_help_close_requested = false;
+        cata_imgui::sync_text_input_to_owner();
+    }
+
     // If a standalone panel was closed via its window close button (X), leave
     // the overlay immediately so the player is not stranded on an empty frame.
-    if( !g_shell_bar_visible && !any_open() ) {
+    if( !g_shell_bar_visible && !any_open() && !help_layer_open() && !g_help_close_requested ) {
         g_shell_bar_visible = true;
         if( cata_imgui::is_open() ) {
             cata_imgui::toggle();
@@ -617,12 +830,13 @@ void draw()
     // a press is ordered with the shell hotkeys and survives a tap that is
     // released before this 30 Hz frame runs.
 
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
     if( !g_shell_bar_visible ) {
         g_topbar_layout = {};
+        draw_help_table( display );
         return;
     }
 
-    const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float margin = display.x >= 48.0f ? 12.0f : 4.0f;
     const float max_window_width = std::max( 1.0f, display.x - margin * 2.0f );
     const float max_window_height = std::max( 1.0f, display.y - margin * 2.0f );
@@ -835,6 +1049,8 @@ void draw()
         g_topbar_layout.max_scroll_x = ImGui::GetScrollMaxX();
     }
     ImGui::End();
+
+    draw_help_table( display );
 }
 
 } // namespace shell

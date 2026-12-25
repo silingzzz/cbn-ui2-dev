@@ -2033,6 +2033,9 @@ bool game::handle_action()
     if( ui2::veh::take_deferred_action() ) {
         return false;
     }
+    if( ui2::shell::take_deferred_action() ) {
+        return false;
+    }
     if( ui2::slash::take_deferred_action() ) {
         // The fallback opens the legacy advanced-inventory screen.
         return false;
@@ -2457,6 +2460,18 @@ bool game::handle_action()
         const input_event &&evt = ctxt.get_raw_input();
         if( !evt.sequence.empty() ) {
             const int ch = evt.get_first_input();
+#if defined( TILES )
+            if( evt.type == input_event_t::mouse &&
+                ( ch == SCROLLWHEEL_UP || ch == SCROLLWHEEL_DOWN ) ) {
+                return false;
+            }
+            if( evt.type == input_event_t::keyboard && ch == KEY_F( 1 ) ) {
+                if( !test_mode && !cata_imgui::initialized() ) {
+                    ctxt.display_menu( true );
+                }
+                return false;
+            }
+#endif
             const std::string &&name = inp_mngr.get_keyname( ch, evt.type, true );
             if( !get_option<bool>( "NO_UNKNOWN_COMMAND_MSG" ) ) {
                 add_msg( m_info, _( "Unknown command: \"%s\" (%ld)" ), name, ch );

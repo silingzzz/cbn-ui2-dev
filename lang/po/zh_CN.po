@@ -312736,3 +312736,71 @@ msgstr "崎岖地形"
 #: src/cata_imgui_ui2_construction.cpp
 msgid "swimmable water"
 msgstr "可游泳水域"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "世界与界面键位表"
+msgstr "世界与界面键位表"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "键位表 · F1 / Esc 关闭，返回当前界面"
+msgstr "键位表 · F1 / Esc 关闭，返回当前界面"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "界面切换"
+msgstr "界面切换"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开 / 关闭物品面板"
+msgstr "打开 / 关闭物品面板"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开使用物品面板"
+msgstr "打开使用物品面板"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开高级物品整理"
+msgstr "打开高级物品整理"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开制作面板"
+msgstr "打开制作面板"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开施工面板"
+msgstr "打开施工面板"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开人物状态面板"
+msgstr "打开人物状态面板"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开消息历史面板"
+msgstr "打开消息历史面板"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开任务面板"
+msgstr "打开任务面板"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "显示 / 隐藏 UI2 顶栏"
+msgstr "显示 / 隐藏 UI2 顶栏"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "世界与地图"
+msgstr "世界与地图"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开大地图"
+msgstr "打开大地图"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "点击地块执行默认动作"
+msgstr "点击地块执行默认动作"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "打开地块动作菜单"
+msgstr "打开地块动作菜单"
+
+#: src/cata_imgui_ui2_shell.cpp
+msgid "关闭键位表或返回地图"
+msgstr "关闭键位表或返回地图"

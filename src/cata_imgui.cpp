@@ -766,9 +766,10 @@ void toggle()
         ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
-        // Clear world popups before recomputing text-input ownership, otherwise
-        // an open right-click menu makes want_text_input() return false here.
+        // Clear world/shell popups before recomputing text-input ownership, otherwise
+        // an open right-click menu or help modal makes want_text_input() return false here.
         ui2::world::on_overlay_hidden();
+        ui2::shell::on_overlay_hidden();
         // The map is visible again and its game loop needs SDL text input for
         // ordinary letters; the overlay had switched it off on the way in.
         sync_text_input( want_text_input() );
@@ -1097,7 +1098,12 @@ auto process_event( const SDL_Event &event ) -> bool
         if( ui2::shell::handle_hidden_hotkey( hidden_event ) ) {
             const size_t slot = key_slot( event.key.scancode );
             key_owner_table[slot] = KEY_OWNER_IMGUI;
-            g_swallow_text_scancode = static_cast<int>( event.key.scancode );
+            if( key_needs_repeat_guard( static_cast<int>( event.key.key ) ) ) {
+                arm_repeat_guard_for_scancode( event.key.scancode );
+            }
+            if( event.key.key != SDLK_F1 ) {
+                g_swallow_text_scancode = static_cast<int>( event.key.scancode );
+            }
             if( trace_on() ) {
                 ++g_trace.key_ui;
             }
@@ -1399,6 +1405,7 @@ auto process_event( const SDL_Event &event ) -> bool
                 .repeat = event.key.repeat,
                 .ctrl = ( event.key.mod & SDL_KMOD_CTRL ) != 0,
                 .alt = ( event.key.mod & SDL_KMOD_ALT ) != 0,
+                .shift = ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
             } ) ) {
                 return consume_key( "shell_hotkey" );
             }
@@ -1951,6 +1958,7 @@ auto want_capture_keyboard() -> bool
     // setting the player is changing. While the zone panel is selecting a map
     // rectangle its still-open logical panel must not keep the keyboard.
     return ( g_open && ( ( ui2::shell::any_open() && !ui2::zone::is_selecting() ) ||
+                         ui2::shell::keys_help_open() ||
                          ui2::consume::is_open() || ui2::read::is_open() ||
                          ui2::settings::is_open() || ui2::world::context_menu_open() ||
                          ui2::prompt::is_modal_active() ) ) ||
@@ -1971,9 +1979,9 @@ auto want_text_input() -> bool
     if( ui2::omap::blocks_world_input() ) {
         return false;
     }
-    // The world tile context menu is keyboard-modal too, so letters must not
-    // reach the map behind it.
-    if( g_open && ui2::world::context_menu_open() ) {
+    // The world tile context menu and shell F1 key table are keyboard-modal too,
+    // so letters must not reach the map behind them.
+    if( g_open && ( ui2::world::context_menu_open() || ui2::shell::keys_help_open() ) ) {
         return false;
     }
     return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
