@@ -4,7 +4,9 @@
 #include "../src/vehicle/vpart_position.h"
 #include "avatar.h"
 #include "calendar.h"
+#include "cata_utility.h"
 #include "catch/catch.hpp"
+#include "character_id.h"
 #include "coordinates.h"
 #include "craft_command.h"
 #include "faction.h"
@@ -477,6 +479,14 @@ TEST_CASE("control_npc_updates_positions_and_reality_bubble", "[npc][control]") 
     clear_all_state();
 
     avatar& you = get_avatar();
+    const auto previous_id = you.getID();
+    const auto previous_name = you.name;
+    const auto cleanup = on_out_of_scope([previous_id, previous_name]() {
+        clear_all_state();
+        auto& avatar = get_avatar();
+        avatar.setID(previous_id, true);
+        avatar.name = previous_name;
+    });
     g->place_player(tripoint_bub_ms(60, 60, 0));
     npc& follower = spawn_npc(tripoint_bub_ms(10, 10, 0), "test_talker");
     follower.set_fac(faction_id("your_followers"));
@@ -504,6 +514,15 @@ TEST_CASE("rebinds_the_last_craft_crafter_on_control_npc", "[npc][control][craft
     clear_all_state();
 
     auto& you = get_avatar();
+    const auto previous_id = you.getID();
+    const auto previous_name = you.name;
+    const auto cleanup = on_out_of_scope([previous_id, previous_name]() {
+        clear_all_state();
+        auto& avatar = get_avatar();
+        avatar.setID(previous_id, true);
+        avatar.name = previous_name;
+        *avatar.last_craft = craft_command();
+    });
     auto& follower = spawn_npc(you.bub_pos() + point_east, "test_talker");
     follower.set_fac(faction_id("your_followers"));
     follower.set_attitude(NPCATT_FOLLOW);

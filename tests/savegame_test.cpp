@@ -1,6 +1,7 @@
 #include "avatar.h"
 #include "cata_utility.h"
 #include "catch/catch.hpp"
+#include "character_id.h"
 #include "craft_command.h"
 #include "debug.h"
 #include "filesystem.h"
@@ -46,9 +47,23 @@ TEST_CASE("failed save load blocks saving over the broken save", "[save][load]")
 /// loaded avatar must have no last craft, recipe, batch size or consumed item.
 TEST_CASE("clears the last craft when a save loads", "[save][load][crafting]") {
     clear_all_state();
-    const auto cleanup = on_out_of_scope([]() { clear_all_state(); });
-
     auto& you = get_avatar();
+    const auto previous_id = you.getID();
+    const auto previous_name = you.name;
+    const auto previous_save_id = you.get_save_id();
+    const auto cleanup = on_out_of_scope([previous_id, previous_name, previous_save_id]() {
+        clear_all_state();
+        auto& avatar = get_avatar();
+        avatar.setID(previous_id, true);
+        avatar.name = previous_name;
+        avatar.set_save_id(previous_save_id);
+        *avatar.last_craft = craft_command();
+        avatar.lastrecipe = recipe_id::NULL_ID();
+        avatar.last_batch = 0;
+        avatar.lastconsumed = itype_id::NULL_ID();
+        g->clear_failed_load_save_block();
+    });
+
     const auto& rum = recipe_id("brew_rum").obj();
     *you.last_craft = craft_command(&rum, 1, false, &you);
     you.lastrecipe = rum.ident();
@@ -63,6 +78,7 @@ TEST_CASE("clears the last craft when a save loads", "[save][load][crafting]") {
     CHECK(you.last_batch == 0);
     CHECK(you.lastconsumed == itype_id("null"));
 }
+
 TEST_CASE("manual combat mode is serialized in save data", "[save]") {
     clear_all_state();
     const auto cleanup = on_out_of_scope([]() { clear_all_state(); });
