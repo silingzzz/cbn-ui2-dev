@@ -16,6 +16,7 @@
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_shell.h"
+#include "cata_utility.h"
 #include "catch/catch.hpp"
 #include "construction.h"
 #include "construction_group.h"
@@ -25,6 +26,7 @@
 #include "map/map.h"
 #include "map/mapdata.h"
 #include "map_helpers.h"
+#include "mod_manager.h"
 #include "options.h"
 #include "options_helpers.h"
 #include "player_helpers.h"
@@ -614,6 +616,37 @@ TEST_CASE( "ui2 construction row and detail titles use localized construction_gr
         const auto detail = con_ui::detail_snapshot_for( group );
         CHECK( detail.name == expected );
     }
+}
+
+TEST_CASE( "ui2 construction detail snapshot strips color tags from source names",
+           "[ui][ui2_construction]" )
+{
+    construction_test_scope scope;
+
+    // The Pride Flags mod name is wrapped in per-letter <color_*> markup; make
+    // test_data carry the same kind of tags and point a recipe's post furniture
+    // at it so the real detail snapshot path sees a tagged source name.
+    auto &mod_info = const_cast<MOD_INFORMATION &>( mod_id( "test_data" ).obj() );
+    const std::string saved_name = mod_info.name_raw();
+    const std::string saved_description = mod_info.description();
+    const std::string saved_path = mod_info.path;
+    auto restore_mod = on_out_of_scope( [&]() {
+        mod_info.set_translatable_info( translatable_mod_info(
+                                            saved_name, saved_description, saved_path ) );
+    } );
+    mod_info.set_translatable_info( translatable_mod_info(
+                                        "<color_red>B</color><color_pink>N</color> <color_yellow>Pride</color>",
+                                        saved_description, saved_path ) );
+
+    auto &crate_furn = const_cast<furn_t &>( furn_str_id( "f_crate_o" ).obj() );
+    const auto saved_src = crate_furn.src;
+    auto restore_src = on_out_of_scope( [&]() { crate_furn.src = saved_src; } );
+    crate_furn.src = { { furn_str_id( "f_crate_o" ), mod_id( "test_data" ) } };
+
+    const con_ui::detail_snapshot snapshot = con_ui::detail_snapshot_for( group_build_crate );
+    CHECK( snapshot.origin == "'BN Pride'" );
+    CHECK( snapshot.origin.find( "<color_" ) == std::string::npos );
+    CHECK( snapshot.origin.find( "</color>" ) == std::string::npos );
 }
 
 TEST_CASE( "ui2 construction quality names use localized quality name in zh_CN",

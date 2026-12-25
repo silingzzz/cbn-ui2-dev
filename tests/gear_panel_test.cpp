@@ -1,6 +1,7 @@
 #if defined( TILES )
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <ranges>
@@ -76,6 +77,20 @@ auto draw_gear_frame() -> void
 {
     ImGui::NewFrame();
     gear::draw();
+    ImGui::EndFrame();
+}
+
+auto draw_gear_frame_observing_tooltip( bool &tooltip_drawn ) -> void
+{
+    ImGui::NewFrame();
+    gear::draw();
+    tooltip_drawn = false;
+    for( ImGuiWindow *window : ImGui::GetCurrentContext()->Windows ) {
+        if( ( window->Flags & ImGuiWindowFlags_Tooltip ) != 0 && window->Active ) {
+            tooltip_drawn = true;
+            break;
+        }
+    }
     ImGui::EndFrame();
 }
 
@@ -271,6 +286,91 @@ TEST_CASE( "gear change_side action is disabled with reason for non-sided and un
     CHECK_FALSE( gear::has_deferred_action() );
     CHECK( backpack_holster.get_side() == side::BOTH );
     CHECK( you.moves == moves_before );
+}
+
+TEST_CASE( "gear disabled change_side inline button and menu entry show chinese hover tooltip",
+           "[ui][gear]" )
+{
+    gear_panel_test_scope scope;
+    gear_imgui_test_context imgui;
+    REQUIRE( imgui.valid() );
+
+    auto &you = get_avatar();
+    auto jeans_ptr = item::spawn( "jeans" );
+    REQUIRE_FALSE( jeans_ptr->is_sided() );
+    REQUIRE_FALSE( you.wear_item( std::move( jeans_ptr ), false ) );
+    auto &backpack_holster = you.i_add( item::spawn( "holster" ) );
+    REQUIRE( backpack_holster.is_sided() );
+
+    gear::set_open( true );
+    draw_gear_frame();
+    draw_gear_frame();
+    REQUIRE( gear::selected_index() == 0 );
+
+    auto &io = ImGui::GetIO();
+    auto tooltip_drawn = false;
+
+    // Inline「换侧」on the worn, non-sided jeans is disabled and its hover
+    // tooltip must be the exact Chinese reason from the shared action list.
+    const auto inline_rect = gear::inline_change_side_button_rect_for_test();
+    REQUIRE( inline_rect.x1 > inline_rect.x0 );
+    REQUIRE( inline_rect.y1 > inline_rect.y0 );
+    io.AddMousePosEvent( ( inline_rect.x0 + inline_rect.x1 ) * 0.5f,
+                         ( inline_rect.y0 + inline_rect.y1 ) * 0.5f );
+    draw_gear_frame_observing_tooltip( tooltip_drawn );
+    draw_gear_frame_observing_tooltip( tooltip_drawn );
+    CHECK( tooltip_drawn );
+    CHECK( gear::last_disabled_tooltip_for_test() == _( "该物品不分左右侧" ) );
+
+    // Moving the pointer away clears the tooltip on the next frame.
+    io.AddMousePosEvent( 5.0f, 5.0f );
+    draw_gear_frame_observing_tooltip( tooltip_drawn );
+    CHECK_FALSE( tooltip_drawn );
+    CHECK( gear::last_disabled_tooltip_for_test().empty() );
+
+    // The disabled change_side row in the right-click menu shows the same reason.
+    const auto row_rect = gear_row_rect_at( 0 );
+    click_gear_mouse( io, ImGuiMouseButton_Right,
+                      ( row_rect.x0 + row_rect.x1 ) * 0.5f,
+                      ( row_rect.y0 + row_rect.y1 ) * 0.5f );
+    REQUIRE( gear::context_menu_open() );
+    const auto menu = gear::context_menu_state_for_test();
+    REQUIRE( menu.open );
+    const auto *menu_action = find_menu_action( menu, gear::row_action_id::change_side );
+    REQUIRE( menu_action != nullptr );
+    CHECK_FALSE( menu_action->enabled );
+    CHECK( menu_action->reason == _( "该物品不分左右侧" ) );
+    io.AddMousePosEvent( ( menu_action->rect.x0 + menu_action->rect.x1 ) * 0.5f,
+                         ( menu_action->rect.y0 + menu_action->rect.y1 ) * 0.5f );
+    draw_gear_frame_observing_tooltip( tooltip_drawn );
+    draw_gear_frame_observing_tooltip( tooltip_drawn );
+    CHECK( tooltip_drawn );
+    CHECK( gear::last_disabled_tooltip_for_test() == _( "该物品不分左右侧" ) );
+
+    // Close the menu via its cancel entry, then select the unworn sided holster
+    // in the backpack: its inline button must report the unworn reason.
+    REQUIRE( menu.cancel_visible );
+    click_gear_mouse( io, ImGuiMouseButton_Left,
+                      ( menu.cancel_rect.x0 + menu.cancel_rect.x1 ) * 0.5f,
+                      ( menu.cancel_rect.y0 + menu.cancel_rect.y1 ) * 0.5f );
+    CHECK_FALSE( gear::context_menu_open() );
+
+    const auto backpack_row = gear_row_rect_at( 1 );
+    click_gear_mouse( io, ImGuiMouseButton_Left,
+                      ( backpack_row.x0 + backpack_row.x1 ) * 0.5f,
+                      ( backpack_row.y0 + backpack_row.y1 ) * 0.5f );
+    REQUIRE( gear::selected_index() == 1 );
+    draw_gear_frame();
+
+    const auto unworn_rect = gear::inline_change_side_button_rect_for_test();
+    REQUIRE( unworn_rect.x1 > unworn_rect.x0 );
+    REQUIRE( unworn_rect.y1 > unworn_rect.y0 );
+    io.AddMousePosEvent( ( unworn_rect.x0 + unworn_rect.x1 ) * 0.5f,
+                         ( unworn_rect.y0 + unworn_rect.y1 ) * 0.5f );
+    draw_gear_frame_observing_tooltip( tooltip_drawn );
+    draw_gear_frame_observing_tooltip( tooltip_drawn );
+    CHECK( tooltip_drawn );
+    CHECK( gear::last_disabled_tooltip_for_test() == _( "未穿戴" ) );
 }
 
 #endif // TILES
