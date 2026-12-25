@@ -312048,3 +312048,323 @@ msgstr "微型离心机（电网）"
 #: data/json/furniture_and_terrain/furniture-appliances.json
 msgid "grid genome workstation"
 msgstr "基因组工作台（电网）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "不适用"
+msgstr "不适用"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "新鲜"
+msgstr "新鲜"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "相当新鲜"
+msgstr "相当新鲜"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "接近中期"
+msgstr "接近中期"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "已过中期"
+msgstr "已过中期"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "渐老"
+msgstr "渐老"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "陈旧"
+msgstr "陈旧"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "腐烂"
+msgstr "腐烂"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "不能饮用洒出的液体"
+msgstr "不能饮用洒出的液体"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "你的生理结构与该药品不兼容"
+msgstr "你的生理结构与该药品不兼容"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "当前无法食用/服用"
+msgstr "当前无法食用/服用"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "没有空间储存更多 %s"
+msgstr "没有空间储存更多 %s"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "药品"
+msgstr "药品"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "饮料"
+msgstr "饮料"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "食物"
+msgstr "食物"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "未知"
+msgstr "未知"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "永久（不腐坏）"
+msgstr "永久（不腐坏）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "已腐烂（高风险）"
+msgstr "已腐烂（高风险）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "寄生虫约 %d%%"
+msgstr "寄生虫约 %d%%"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "疾病污染 %d 项"
+msgstr "疾病污染 %d 项"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "无"
+msgstr "无"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "；"
+msgstr "；"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "热量：%d 千卡"
+msgstr "热量：%d 千卡"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "水分：%+d"
+msgstr "水分：%+d"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "保质期：%s"
+msgstr "保质期：%s"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "新鲜度：%s"
+msgstr "新鲜度：%s"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "兴奋度：%+d"
+msgstr "兴奋度：%+d"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "健康：%+d"
+msgstr "健康：%+d"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "中毒风险：%s"
+msgstr "中毒风险：%s"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "乐趣：%+d"
+msgstr "乐趣：%+d"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "%s 技能已满（%d/%d）"
+msgstr "%s 技能已满（%d/%d）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "已掌握武术：%s"
+msgstr "已掌握武术：%s"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "当前无法阅读"
+msgstr "当前无法阅读"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读进度：章节已读 %d / %d（剩余 %d）"
+msgstr "阅读进度：章节已读 %d / %d（剩余 %d）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读进度：技能当前 %d 级（可提升至 %d 级）"
+msgstr "阅读进度：技能当前 %d 级（可提升至 %d 级）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读进度：技能已满（%d / %d）"
+msgstr "阅读进度：技能已满（%d / %d）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读进度：武术已掌握"
+msgstr "阅读进度：武术已掌握"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读进度：武术尚未掌握"
+msgstr "阅读进度：武术尚未掌握"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读进度：尚有 %d 项配方未学会"
+msgstr "阅读进度：尚有 %d 项配方未学会"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读进度：无章节进度"
+msgstr "阅读进度：无章节进度"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "理解度：需 %s %d 级（当前 %d 级）"
+msgstr "理解度：需 %s %d 级（当前 %d 级）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "理解度：已满足技能要求"
+msgstr "理解度：已满足技能要求"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "理解度：武术图谱，可直接参悟"
+msgstr "理解度：武术图谱，可直接参悟"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "理解度：无需前置技能"
+msgstr "理解度：无需前置技能"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "；智力不足（需 %d，当前 %d），阅读耗时增加"
+msgstr "；智力不足（需 %d，当前 %d），阅读耗时增加"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "；智力足够"
+msgstr "；智力足够"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "约 %d 分钟/章"
+msgstr "约 %d 分钟/章"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "光照条件：充足（视亮度 %.1f）"
+msgstr "光照条件：充足（视亮度 %.1f）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "光照条件：不足（视亮度 %.1f）"
+msgstr "光照条件：不足（视亮度 %.1f）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "对应技能：%s（可提升至 %d 级，当前 %d 级，需 %d 级理解）"
+msgstr "对应技能：%s（可提升至 %d 级，当前 %d 级，需 %d 级理解）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "对应武术：%s（可学习）"
+msgstr "对应武术：%s（可学习）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "对应技能：无（参考/娱乐读物）"
+msgstr "对应技能：无（参考/娱乐读物）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "耗时：%s（每章约 %d 分钟）"
+msgstr "耗时：%s（每章约 %d 分钟）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "可学配方：%d 项（未学会 %d 项）"
+msgstr "可学配方：%d 项（未学会 %d 项）"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "食用 / 服用"
+msgstr "食用 / 服用"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "键位表 · Esc 关闭，不离开食用/服用面板"
+msgstr "键位表 · Esc 关闭，不离开食用/服用面板"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "食用/服用"
+msgstr "食用/服用"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "按名称、分类、来源或效果筛选…"
+msgstr "按名称、分类、来源或效果筛选…"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "你没有任何可以食用或服用的物品。"
+msgstr "你没有任何可以食用或服用的物品。"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "当前分类或过滤条件下没有匹配的物品。"
+msgstr "当前分类或过滤条件下没有匹配的物品。"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "选择左侧物品查看营养与风险说明。"
+msgstr "选择左侧物品查看营养与风险说明。"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "准备食用/服用：%s"
+msgstr "准备食用/服用：%s"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "按物品热键（invlet）直接食用/服用"
+msgstr "按物品热键（invlet）直接食用/服用"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "食用/服用当前物品或触发聚焦控件"
+msgstr "食用/服用当前物品或触发聚焦控件"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "技能书"
+msgstr "技能书"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "娱乐读物"
+msgstr "娱乐读物"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "配方与参考"
+msgstr "配方与参考"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读 / 学习"
+msgstr "阅读 / 学习"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "键位表 · Esc 关闭，不离开阅读面板"
+msgstr "键位表 · Esc 关闭，不离开阅读面板"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读"
+msgstr "阅读"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "按书名、技能、分类或来源筛选…"
+msgstr "按书名、技能、分类或来源筛选…"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "你没有任何可以阅读的物品。"
+msgstr "你没有任何可以阅读的物品。"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "当前分类或过滤条件下没有匹配的书籍。"
+msgstr "当前分类或过滤条件下没有匹配的书籍。"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "选择左侧书籍查看技能、进度与阅读条件。"
+msgstr "选择左侧书籍查看技能、进度与阅读条件。"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "准备阅读：%s"
+msgstr "准备阅读：%s"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "按物品热键（invlet）直接阅读"
+msgstr "按物品热键（invlet）直接阅读"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "阅读当前书籍或触发聚焦控件"
+msgstr "阅读当前书籍或触发聚焦控件"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "该物品已移走或失效，取消操作。"
+msgstr "该物品已移走或失效，取消操作。"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "该物品当前不可用"
+msgstr "该物品当前不可用"
+
+#: src/cata_imgui_ui2_consume.cpp
+msgid "选择与执行"
+msgstr "选择与执行"

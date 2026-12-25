@@ -3,6 +3,7 @@
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_activate.h"
+#include "cata_imgui_ui2_consume.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_character.h"
 #include "cata_imgui_ui2_gear.h"
@@ -1625,6 +1626,11 @@ static void takeoff()
 static void read()
 {
     avatar &u = g->u;
+#if defined( TILES )
+    if( ui2::read::try_open_for_avatar( u ) ) {
+        return;
+    }
+#endif
     // Can read items from inventory or within one tile (including in vehicles)
     item *loc = game_menus::inv::read( u );
 
@@ -1970,6 +1976,14 @@ bool game::handle_action()
         cata_imgui::end_legacy_popup();
         g_world_pickup_hold = false;
     }
+#if defined( TILES )
+    if( ui2::consume::take_deferred_action() ) {
+        return false;
+    }
+    if( ui2::read::take_deferred_action() ) {
+        return false;
+    }
+#endif
     if( ui2::zone::take_map_select_request() ) {
         ui2::zone::run_map_select_flow();
         return false;
@@ -2996,13 +3010,23 @@ bool game::handle_action()
 
             case ACTION_EAT:
                 if( !avatar_action::eat_here( u ) ) {
-                    avatar_action::eat( u );
+#if defined( TILES )
+                    if( !ui2::consume::try_open_for_avatar( u ) )
+#endif
+                    {
+                        avatar_action::eat( u );
+                    }
                 }
                 break;
 
             case ACTION_OPEN_CONSUME:
                 if( !avatar_action::eat_here( u ) ) {
-                    open_consume_item_menu();
+#if defined( TILES )
+                    if( !ui2::consume::try_open_for_avatar( u ) )
+#endif
+                    {
+                        open_consume_item_menu();
+                    }
                 }
                 break;
 

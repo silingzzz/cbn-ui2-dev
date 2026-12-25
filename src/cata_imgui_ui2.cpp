@@ -1,6 +1,7 @@
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_consume.h"
 #include "cata_imgui_ui2_construction.h"
 #include "cata_imgui_ui2_craft.h"
 #include "cata_imgui_ui2_gear.h"
@@ -32,6 +33,8 @@ void reset_session()
 {
     ui2::shell::reset_session();
     ui2::activate::reset_session();
+    ui2::consume::reset_session();
+    ui2::read::reset_session();
     ui2::aim::reset_session();
     ui2::gear::reset_session();
     ui2::slash::reset_session();
@@ -51,6 +54,8 @@ void reset_session()
 auto has_pending_deferred_action() -> bool
 {
     return ui2::aim::has_deferred_action() ||
+           ui2::consume::has_deferred_action() ||
+           ui2::read::has_deferred_action() ||
            ui2::zone::has_deferred_action() ||
            ui2::gear::has_deferred_action() ||
            ui2::slash::has_deferred_action() ||
@@ -101,6 +106,9 @@ void draw()
     ui2::pickup_panel::draw();
     // Phase B-2 activate/use item (`a`) panel.
     ui2::activate::draw();
+    // E consume and R read panels.
+    ui2::consume::draw();
+    ui2::read::draw();
     // Settings overlay last: it floats above whichever panel is open and is the
     // one window both the shell bar and the item panel's F1 table open.
     ui2::settings::draw();

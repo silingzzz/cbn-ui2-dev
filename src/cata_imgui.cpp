@@ -20,6 +20,7 @@
 
 #include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_aim.h"
+#include "cata_imgui_ui2_consume.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_character.h"
 #include "cata_imgui_ui2_construction.h"
@@ -508,9 +509,17 @@ auto native_keyboard_nav_allowed() -> bool
                                    ui2::missions::is_open() ||
                                    ui2::character::is_open() ||
                                    ui2::construction::is_open() ||
-                                   ui2::activate::is_open();
+                                   ui2::activate::is_open() ||
+                                   ui2::consume::is_open() ||
+                                   ui2::read::is_open();
     if( !self_managed_open ) {
         return true;
+    }
+    if( ui2::consume::is_open() && !ui2::consume::native_nav_allowed() ) {
+        return false;
+    }
+    if( ui2::read::is_open() && !ui2::read::native_nav_allowed() ) {
+        return false;
     }
     if( ui2::messages::is_open() && !ui2::messages::native_nav_allowed() ) {
         return false;
@@ -545,6 +554,11 @@ auto pointer_over_interactive_window() -> bool
 auto pointer_over_interactive_window( const ImVec2 &mouse ) -> bool
 {
     if( GImGui == nullptr ) {
+        return true;
+    }
+    if( ui2::consume::is_open() || ui2::read::is_open() ) {
+        // The E/R panels are modal while open: every click and wheel belongs
+        // to the panel, never to the world under it.
         return true;
     }
     ImGuiContext &g = *GImGui;
@@ -1132,6 +1146,8 @@ auto process_event( const SDL_Event &event ) -> bool
             // would leave dangling handles, so the next `g` recaptures them.
             ui2::pickup_panel::on_overlay_hidden();
             ui2::activate::on_overlay_hidden();
+            ui2::consume::on_overlay_hidden();
+            ui2::read::on_overlay_hidden();
             toggle();
         }
         key_owner_table[key_slot( event.key.scancode )] = KEY_OWNER_IMGUI;
@@ -1209,6 +1225,18 @@ auto process_event( const SDL_Event &event ) -> bool
             // The activate panel owns its right-click menu, F1 table, filter
             // focus and list navigation here; Escape unwinds inner layers
             // before leaving the panel.
+            if( g_open && ui2::consume::is_open() &&
+                ui2::consume::handle_key( static_cast<int>( event.key.key ),
+                                          ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                          ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "consume_key" );
+            }
+            if( g_open && ui2::read::is_open() &&
+                ui2::read::handle_key( static_cast<int>( event.key.key ),
+                                       ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                                       ( event.key.mod & SDL_KMOD_NUM ) != 0 ) ) {
+                return consume_key( "read_key" );
+            }
             if( g_open && ui2::activate::is_open() &&
                 ui2::activate::handle_key( static_cast<int>( event.key.key ),
                                            ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
@@ -1386,6 +1414,26 @@ auto process_event( const SDL_Event &event ) -> bool
                 }
                 return true;
             }
+            if( g_open && ui2::consume::is_open() ) {
+                if( io.WantTextInput || ui2::consume::filter_focused() ) {
+                    return true;
+                }
+                ui2::consume::handle_text( event.text.text );
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                return true;
+            }
+            if( g_open && ui2::read::is_open() ) {
+                if( io.WantTextInput || ui2::read::filter_focused() ) {
+                    return true;
+                }
+                ui2::read::handle_text( event.text.text );
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                return true;
+            }
             if( g_open && ui2::activate::is_open() ) {
                 if( io.WantTextInput || ui2::activate::filter_focused() ) {
                     return true;
@@ -1449,6 +1497,14 @@ auto process_event( const SDL_Event &event ) -> bool
             }
             if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::construction::is_open() &&
                 ui2::construction::handle_wheel( event.wheel.y ) ) {
+                return true;
+            }
+            if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::consume::is_open() &&
+                ui2::consume::handle_wheel( event.wheel.y ) ) {
+                return true;
+            }
+            if( event.type == SDL_EVENT_MOUSE_WHEEL && ui2::read::is_open() &&
+                ui2::read::handle_wheel( event.wheel.y ) ) {
                 return true;
             }
             // Same per-window geometry as the button path: motion and wheel
@@ -1829,6 +1885,7 @@ auto want_capture_keyboard() -> bool
     // setting the player is changing. While the zone panel is selecting a map
     // rectangle its still-open logical panel must not keep the keyboard.
     return g_open && ( ( ui2::shell::any_open() && !ui2::zone::is_selecting() ) ||
+                       ui2::consume::is_open() || ui2::read::is_open() ||
                        ui2::settings::is_open() || ui2::world::context_menu_open() ||
                        ui2::prompt::is_modal_active() );
 }
@@ -1851,6 +1908,7 @@ auto want_text_input() -> bool
     }
     return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||
            ui2::activate::is_open() ||
+           ui2::consume::is_open() || ui2::read::is_open() ||
            ( ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput );
 }
 
