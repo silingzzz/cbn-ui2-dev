@@ -378,6 +378,63 @@ auto handle_hotkey( const hotkey_event &event ) -> bool
     }
 }
 
+auto handle_hidden_hotkey( const hotkey_event &event ) -> bool
+{
+    if( event.text_input || event.repeat || event.ctrl || event.alt ) {
+        return false;
+    }
+    const auto wake = []( panel target ) {
+        open_standalone( target );
+        return true;
+    };
+    const auto wake_character = [&]( ui2::character::tab_kind tab ) {
+        ui2::character::set_tab( tab );
+        return wake( panel::character );
+    };
+    switch( event.sdl_key ) {
+        case SDLK_SLASH:
+            return wake( panel::slash );
+        case SDLK_A:
+        case 'A':
+            if( event.shift ) {
+                return false;
+            }
+            if( g == nullptr ) {
+                return false;
+            }
+            return ui2::activate::try_open_for_avatar( get_avatar() );
+        case SDLK_I:
+        case 'I':
+            return wake( panel::aim );
+        case SDLK_P:
+            if( event.shift ) {
+                return wake( panel::messages );
+            }
+            return wake_character( ui2::character::tab_kind::bionics );
+        case 'P':
+            return wake( panel::messages );
+        case SDLK_LEFTBRACKET:
+            return wake_character( ui2::character::tab_kind::traits );
+        case SDLK_7:
+            return event.shift && wake( panel::craft );
+        case SDLK_AMPERSAND:
+            return wake( panel::craft );
+        case SDLK_2:
+            return event.shift && wake_character( ui2::character::tab_kind::stats );
+        case SDLK_AT:
+            return wake_character( ui2::character::tab_kind::stats );
+        case SDLK_8:
+        case SDLK_ASTERISK:
+            return wake( panel::construction );
+        case SDLK_M:
+            return event.shift && wake( panel::missions );
+        case 'M':
+            return wake( panel::missions );
+        default:
+            return false;
+    }
+}
+
 auto shell_escape_action( const escape_state &state ) -> escape_action
 {
     // A focused text field, a popup or an active widget owns the key first.

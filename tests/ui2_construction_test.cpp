@@ -21,12 +21,15 @@
 #include "construction_group.h"
 #include "game.h"
 #include "item.h"
+#include "language.h"
 #include "map/map.h"
 #include "map/mapdata.h"
 #include "map_helpers.h"
+#include "options.h"
 #include "options_helpers.h"
 #include "player_helpers.h"
 #include "state_helpers.h"
+#include "translations.h"
 #include "type_id.h"
 #include "ui2_runtime_fixture.h"
 #include "uistate.h"
@@ -221,6 +224,10 @@ TEST_CASE( "ui2 construction build status, disabled reasons, and detail breakdow
     CHECK_FALSE( stage_missing.time_text.empty() );
     CHECK( ranges::all_of( stage_missing.skills, &con_ui::skill_requirement_entry::satisfied ) );
     CHECK( ranges::all_of( stage_missing.qualities, &con_ui::quality_requirement_entry::satisfied ) );
+    REQUIRE_FALSE( stage_missing.qualities.empty() );
+    CHECK( stage_missing.qualities.front().name ==
+           con_ui::quality_display_name( quality_id( "HAMMER" ) ) );
+    CHECK( stage_missing.qualities.front().required_level == 2 );
     auto saw_partial_nail = false;
     for( const auto &grp : stage_missing.components ) {
         for( const auto &choice : grp.choices ) {
@@ -583,6 +590,45 @@ TEST_CASE( "ui2 construction row and detail titles use localized construction_gr
         const auto detail = con_ui::detail_snapshot_for( group );
         CHECK( detail.name == expected );
     }
+}
+
+TEST_CASE( "ui2 construction quality names use localized quality name in zh_CN",
+           "[ui][ui2_construction]" )
+{
+    construction_test_scope scope;
+    const quality_id hammer( "HAMMER" );
+    CHECK_FALSE( con_ui::quality_display_name( hammer ).empty() );
+    CHECK( con_ui::quality_display_name( hammer ) != hammer.str() );
+
+    if( !translations_exists_for_lang( "zh_CN" ) ) {
+        WARN( "Skipping localized quality assertion (zh_CN catalog not built)" );
+        return;
+    }
+    const std::string old_lang = get_option<std::string>( "USE_LANG" );
+    std::string localized;
+    con_ui::detail_snapshot snapshot;
+    {
+        const override_option lang_opt( "USE_LANG", "zh_CN" );
+        set_language();
+        localized = con_ui::quality_display_name( hammer );
+        CHECK( localized != "hammering" );
+        CHECK( localized == to_translation( "hammering" ).translated() );
+
+        add_item_to_avatar( "hammer", 1 );
+        add_item_to_avatar( "saw", 1 );
+        add_item_to_avatar( "wood_sheet", 2 );
+        add_item_to_avatar( "2x4", 4 );
+        add_item_to_avatar( "nail", 24 );
+        snapshot = con_ui::detail_snapshot_for( group_build_crate );
+    }
+    {
+        const override_option restore_lang( "USE_LANG", old_lang );
+        set_language();
+    }
+    REQUIRE_FALSE( snapshot.stages.empty() );
+    REQUIRE_FALSE( snapshot.stages.front().qualities.empty() );
+    CHECK( snapshot.stages.front().qualities.front().name == localized );
+    CHECK( snapshot.stages.front().qualities.front().required_level == 2 );
 }
 
 #endif // TILES

@@ -70,6 +70,10 @@ bool g_mouse_press_owned[8] = {};
 // Set when the overlay closes while an ImGui widget still owns the keyboard.
 // Cleared at the next frame, because ClearActiveID() must run inside a frame.
 bool g_clear_text_focus = false;
+// Scancode of a hidden-shell hotkey press already consumed at KEY_DOWN: its
+// paired SDL text event (physical keyboards emit both) is swallowed too so
+// `/` or `a` cannot leak into the panel that just opened. Cleared on KEY_UP.
+int g_swallow_text_scancode = -1;
 // Last pointer position already converted into the draw space (see
 // pointer_to_draw_space()). Kept so the frame can re-assert it: the SDL3 backend
 // appends a *raw window-space* position of its own when it believes no window is
@@ -819,7 +823,9 @@ void init( SDL_Window *window, SDL_Renderer *renderer )
     g_window = window;
     g_renderer = renderer;
     g_initialized = true;
-    g_open = enabled_by_env;
+    // init() only runs after prototype_enabled() accepted IMGUI_PROTOTYPE or
+    // CBN_IMGUI, so whichever switch enabled the overlay starts it visible.
+    g_open = true;
     sync_text_input( want_text_input() );
     DebugLog( DL::Info, DC::Main ) << "ImGui prototype: initialized";
 }
@@ -853,6 +859,7 @@ void shutdown()
     ImGui::DestroyContext();
     g_initialized = false;
     g_open = false;
+    g_swallow_text_scancode = -1;
     g_mouse_passthrough = false;
     g_has_draw_mouse = false;
     g_window_mouse = ImVec2( 0.0f, 0.0f );
@@ -903,6 +910,7 @@ auto process_event( const SDL_Event &event ) -> bool
         // Focus loss has no matching KEY_UP; drop both the held/repeat state
         // and the routed ownership so the next independent press is fresh.
         g_key_repeat_guard.clear();
+        g_swallow_text_scancode = -1;
         clear_key_owners_preserving_presses();
     }
 
@@ -1052,6 +1060,31 @@ auto process_event( const SDL_Event &event ) -> bool
             !ui2::prompt::is_modal_active() ) {
             ui2::aim::queue_mouse_button( event.type == SDL_EVENT_MOUSE_BUTTON_DOWN,
                                           event_mouse.x, event_mouse.y );
+        }
+    }
+    // Hidden shell (`F10`, open=0): printable panel hotkeys never reach game
+    // actions when SDL text input is stopped or the event came from a path
+    // that only delivers KEY_DOWN. Consume them here, wake the overlay and open
+    // the same panel the game binding would.
+    if( !g_open && !guarded_key_down && event.type == SDL_EVENT_KEY_DOWN &&
+        g_legacy_popup_depth == 0 && g != nullptr ) {
+        const ui2::shell::hotkey_event hidden_event{
+            .sdl_key = static_cast<int>( event.key.key ),
+            .text_input = false,
+            .repeat = event.key.repeat,
+            .ctrl = ( event.key.mod & SDL_KMOD_CTRL ) != 0,
+            .alt = ( event.key.mod & SDL_KMOD_ALT ) != 0,
+            .shift = ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+        };
+        if( ui2::shell::handle_hidden_hotkey( hidden_event ) ) {
+            const size_t slot = key_slot( event.key.scancode );
+            key_owner_table[slot] = KEY_OWNER_IMGUI;
+            g_swallow_text_scancode = static_cast<int>( event.key.scancode );
+            if( trace_on() ) {
+                ++g_trace.key_ui;
+            }
+            trace_key( event, "shell_hidden_hotkey" );
+            return true;
         }
     }
     ImGui_ImplSDL3_ProcessEvent( to_feed );
@@ -1300,6 +1333,9 @@ auto process_event( const SDL_Event &event ) -> bool
             const size_t slot = key_slot( event.key.scancode );
             const int8_t owner = key_owner_table[slot];
             key_owner_table[slot] = KEY_OWNER_NONE;
+            if( g_swallow_text_scancode == static_cast<int>( event.key.scancode ) ) {
+                g_swallow_text_scancode = -1;
+            }
             // A release whose press was lost (focus change, overlay toggled
             // while held) falls through to the game: that is the pre-overlay
             // behaviour and avoids both stuck keys and orphan releases.
@@ -1307,6 +1343,15 @@ auto process_event( const SDL_Event &event ) -> bool
         }
         case SDL_EVENT_TEXT_INPUT:
         case SDL_EVENT_TEXT_EDITING:
+            if( g_swallow_text_scancode >= 0 ) {
+                // The paired text event of a hidden-shell hotkey already
+                // consumed at KEY_DOWN must not type into the opened panel.
+                g_swallow_text_scancode = -1;
+                if( trace_on() ) {
+                    ++g_trace.key_ui;
+                }
+                return true;
+            }
             // Text entry is governed by WantTextInput, which is narrower than
             // WantCaptureKeyboard (a focused button wants keys, not characters).
             // Ordinary letters reach the game through this path, so trace it
@@ -1422,6 +1467,7 @@ void clear_widget_focus()
 
 void forget_key_ownership()
 {
+    g_swallow_text_scancode = -1;
     clear_key_owners_preserving_presses();
     // Focus loss can swallow the KEY_UP, so drop both the physical-held state
     // and the repeat guard instead of swallowing the next fresh press.

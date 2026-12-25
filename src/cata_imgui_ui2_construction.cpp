@@ -374,7 +374,7 @@ auto build_stage_detail( const ::construction &con, int stage_number,
         for( const auto &q : alt_group ) {
             const auto met = debug_build || q.has( inv, return_true<item> );
             const auto cur_lvl = inv.max_quality( q.type );
-            const auto q_name = ui2::plain_text( q.type.obj().name.translated() );
+            const auto q_name = ui2::plain_text( con_ui::quality_display_name( q.type ) );
             stage.qualities.push_back( {
                 .name = q_name,
                 .required_level = q.level,
@@ -564,7 +564,7 @@ auto group_matches_filter( const construction_group_str_id &group_id,
         return lcmatch( item::nname( tool.type, tool.count ), term ) || lcmatch( tool.type.str(), term );
     };
     const auto match_quality = []( const quality_requirement & q, const std::string & term ) -> bool {
-        return lcmatch( q.type->name.translated(), term ) || lcmatch( q.type.str(), term );
+        return lcmatch( con_ui::quality_display_name( q.type ), term ) || lcmatch( q.type.str(), term );
     };
     const auto match_skill = []( const skill_id & skill, const std::string & term ) -> bool {
         return lcmatch( skill.obj().name(), term ) || lcmatch( skill.str(), term );
@@ -939,6 +939,20 @@ auto should_use_ui2( bool option_enabled, bool runtime_initialized ) -> bool
 auto should_use_ui2() -> bool
 {
     return should_use_ui2( get_option<bool>( "IMGUI_PROTOTYPE" ), cata_imgui::initialized() );
+}
+
+auto quality_display_name( const quality_id &id ) -> std::string
+{
+    const translation &name = id.obj().name;
+    const std::string raw( name.debug_get_raw() );
+    const std::string translated = name.translated();
+    if( translated != raw ) {
+        return translated;
+    }
+    // Some locale catalogs translate tool quality names under the plain
+    // msgid while the JSON data adds the "tool quality name" context. Retry
+    // without context before falling back to the raw English name.
+    return to_translation( raw ).translated();
 }
 
 auto is_open() -> bool

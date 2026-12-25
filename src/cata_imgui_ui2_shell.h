@@ -111,6 +111,7 @@ struct hotkey_event {
     bool repeat = false;
     bool ctrl = false;
     bool alt = false;
+    bool shift = false;
 };
 
 /// What one shell hotkey should do, decided from the event facts alone.
@@ -132,6 +133,14 @@ auto shell_hotkey_action( const hotkey_event &event, bool popup_open,
 /// standalone game binding without letting text fields lose characters.
 /// Returns true when the key was consumed.
 auto handle_hotkey( const hotkey_event &event ) -> bool;
+
+/// Handle a direct-panel hotkey while the overlay is hidden (`F10`, `open=0`).
+/// The game action loop only receives printable characters through SDL text
+/// input, which is inactive while the world owns the keyboard; opening the
+/// panel directly from the key-down keeps `/` and `a` responsive and restores
+/// the overlay (`open=1`) instead of stranding the player on the map.
+/// Returns true when the key was consumed.
+auto handle_hidden_hotkey( const hotkey_event &event ) -> bool;
 
 /// One Escape-layer decision: the shell must close one layer per press, and it
 /// must never steal the key from a text field, a popup or a focused widget.
