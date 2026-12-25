@@ -8,6 +8,7 @@
 #include "bionics.h"
 #include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
+#include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_character.h"
@@ -21,6 +22,7 @@
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
+#include "cata_imgui_ui2_world.h"
 #include "cata_imgui_ui2_zone.h"
 #include "catch/catch.hpp"
 #include "cata_utility.h"
@@ -146,6 +148,8 @@ struct real_event_scope {
         ui2::settings::reset_session();
         ui2::craft::reset_session();
         ui2::slash::reset_session();
+        ui2::activate::reset_session();
+        ui2::world::reset_session();
         g_observed_buttons = {};
     }
 
@@ -166,6 +170,8 @@ struct real_event_scope {
         ui2::settings::reset_session();
         ui2::craft::reset_session();
         ui2::slash::reset_session();
+        ui2::activate::reset_session();
+        ui2::world::reset_session();
         if( cata_imgui::initialized() ) {
             ui2::shell::close_all();
         }
@@ -1344,6 +1350,112 @@ TEST_CASE( "ui2 trade real button queues legacy and legacy_popup_scope restores 
     runtime.render();
     CHECK_FALSE( ui2::zone::is_open() );
     CHECK( cata_imgui::is_open() );
+}
+
+TEST_CASE( "hidden overlay restores SDL text input and routes slash and activate hotkeys",
+           "[ui][overlay_kb][slash][ui2_activate]" )
+{
+    real_event_scope scope;
+    const override_option animations( "ANIMATIONS", "false" );
+    const override_option ui2_opt( "IMGUI_PROTOTYPE", "true" );
+    const override_option keybar_opt( "UI2_KEYBAR", "true" );
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+
+    // Start with the overlay visible and a world right-click menu open so text
+    // input is turned off, then hide the overlay with F10.
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    ui2::world::on_right_click( origin );
+    runtime.render();
+    REQUIRE( ui2::world::context_menu_open() );
+    CHECK_FALSE( cata_imgui::want_text_input() );
+    CHECK_FALSE( SDL_TextInputActive( runtime.window ) );
+
+    REQUIRE( make_key_press( runtime, SDLK_F10, SDL_SCANCODE_F10 ) );
+    REQUIRE_FALSE( cata_imgui::is_open() );
+    CHECK_FALSE( ui2::world::context_menu_open() );
+    CHECK( cata_imgui::want_text_input() );
+    CHECK( SDL_TextInputActive( runtime.window ) );
+
+    // Even if SDL text input is stopped externally (e.g. ImGui SDL3 backend's
+    // Platform_SetImeDataFn closing a focused InputText during Render/EndFrame),
+    // render() re-asserts text input for the map when open=0.
+    SDL_StopTextInput( runtime.window );
+    REQUIRE_FALSE( SDL_TextInputActive( runtime.window ) );
+    runtime.render();
+    CHECK( SDL_TextInputActive( runtime.window ) );
+
+    // Real '/' key path while open=0: KEY_DOWN passes through to the game, and
+    // TEXT_INPUT '/' drives ACTION_ADVANCEDINV to open the UI2 slash panel.
+    {
+        const SDL_Event slash_down = ui2_test::make_key_event( runtime.window,
+                                     SDL_EVENT_KEY_DOWN, SDLK_SLASH, SDL_SCANCODE_SLASH );
+        CHECK_FALSE( cata_imgui::process_event( slash_down ) );
+        SDL_Event slash_text{};
+        slash_text.type = SDL_EVENT_TEXT_INPUT;
+        slash_text.text.windowID = SDL_GetWindowID( runtime.window );
+        slash_text.text.text = "/";
+        CHECK_FALSE( cata_imgui::process_event( slash_text ) );
+        const SDL_Event slash_up = ui2_test::make_key_event( runtime.window,
+                                   SDL_EVENT_KEY_UP, SDLK_SLASH, SDL_SCANCODE_SLASH );
+        CHECK_FALSE( cata_imgui::process_event( slash_up ) );
+
+        input_event slash_ev( '/', input_event_t::keyboard );
+        slash_ev.text = "/";
+        inp_mngr.queue_input_event( slash_ev );
+        game_action_input_probe::handle_action( *g );
+        runtime.render();
+        CHECK( cata_imgui::is_open() );
+        CHECK( ui2::slash::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::slash );
+
+        ui2::shell::return_to_game();
+        runtime.render();
+        REQUIRE_FALSE( cata_imgui::is_open() );
+        CHECK( SDL_TextInputActive( runtime.window ) );
+    }
+
+    // Real 'a' key path while open=0: opens the UI2 activate panel both with an
+    // empty inventory and with an activatable item present.
+    for( const bool with_item : { false, true } ) {
+        INFO( "with_item=" << with_item );
+        if( with_item ) {
+            detached_ptr<item> light = item::spawn( "flashlight" );
+            light->ammo_set( itype_id( "battery" ), 10 );
+            get_avatar().i_add( std::move( light ), false );
+        }
+        const SDL_Event a_down = ui2_test::make_key_event( runtime.window,
+                                 SDL_EVENT_KEY_DOWN, SDLK_A, SDL_SCANCODE_A );
+        CHECK_FALSE( cata_imgui::process_event( a_down ) );
+        SDL_Event a_text{};
+        a_text.type = SDL_EVENT_TEXT_INPUT;
+        a_text.text.windowID = SDL_GetWindowID( runtime.window );
+        a_text.text.text = "a";
+        CHECK_FALSE( cata_imgui::process_event( a_text ) );
+        const SDL_Event a_up = ui2_test::make_key_event( runtime.window,
+                               SDL_EVENT_KEY_UP, SDLK_A, SDL_SCANCODE_A );
+        CHECK_FALSE( cata_imgui::process_event( a_up ) );
+
+        input_event a_ev( 'a', input_event_t::keyboard );
+        a_ev.text = "a";
+        inp_mngr.queue_input_event( a_ev );
+        game_action_input_probe::handle_action( *g );
+        runtime.render();
+        CHECK( cata_imgui::is_open() );
+        CHECK( ui2::activate::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::activate );
+        if( with_item ) {
+            CHECK_FALSE( ui2::activate::entries().empty() );
+        }
+
+        ui2::shell::return_to_game();
+        runtime.render();
+        REQUIRE_FALSE( cata_imgui::is_open() );
+        CHECK( SDL_TextInputActive( runtime.window ) );
+    }
 }
 
 #endif // TILES

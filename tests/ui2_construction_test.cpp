@@ -18,6 +18,7 @@
 #include "cata_imgui_ui2_shell.h"
 #include "catch/catch.hpp"
 #include "construction.h"
+#include "construction_group.h"
 #include "game.h"
 #include "item.h"
 #include "map/map.h"
@@ -557,6 +558,30 @@ TEST_CASE( "ui2 construction falls back to legacy menu when IMGUI_PROTOTYPE is f
             ui2::shell::return_to_game();
             CHECK_FALSE( con_ui::is_open() );
         }
+    }
+}
+
+TEST_CASE( "ui2 construction row and detail titles use localized construction_group::name",
+           "[ui][ui2_construction]" )
+{
+    construction_test_scope scope;
+    con_ui::set_open( true );
+    const auto groups = {
+        construction_group_str_id( "build_bathtub" ),
+        construction_group_str_id( "build_shower" ),
+        construction_group_str_id( "build_sink" ),
+        construction_group_str_id( "place_nanofab_portable" ),
+    };
+    for( const auto &group : groups ) {
+        REQUIRE( group.is_valid() );
+        const auto expected = group->name();
+        REQUIRE_FALSE( expected.empty() );
+        const auto row_idx = select_group_in_list( group );
+        const auto row = con_ui::row_snapshot_at( row_idx );
+        REQUIRE( row.has_value() );
+        CHECK( row->name == expected );
+        const auto detail = con_ui::detail_snapshot_for( group );
+        CHECK( detail.name == expected );
     }
 }
 
