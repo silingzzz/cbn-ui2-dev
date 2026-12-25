@@ -201,6 +201,20 @@ auto inline_change_side_button_rect_for_test() -> context_menu_rect;
 /// Disabled-reason tooltip text emitted by the last drawn frame, empty when none.
 auto last_disabled_tooltip_for_test() -> std::string;
 
+/// Right-pane layout geometry recorded from the last drawn frame for
+/// 1366x768 clipping and truncation regressions.
+struct detail_layout_metrics {
+    context_menu_rect window_rect;
+    context_menu_rect detail_rect;
+    context_menu_rect move_combo_rect;
+    context_menu_rect empty_hint_rect;
+    float detail_scroll_max_x = 0.0f;
+    float max_content_right = 0.0f;
+};
+
+/// Layout metrics for the gear detail pane from the last drawn frame.
+auto detail_layout_metrics_for_test() -> detail_layout_metrics;
+
 /// Groups keep the key bar's order fixed (navigation, row actions, panel). A
 /// context change only adds or removes entries inside a group, so the line never
 /// re-shuffles under the player's eyes.

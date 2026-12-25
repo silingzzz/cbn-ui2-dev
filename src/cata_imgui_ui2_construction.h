@@ -51,6 +51,10 @@ auto should_use_ui2() -> bool;
 /// "tool quality name" context, so translations still reach the panel.
 auto quality_display_name( const quality_id &id ) -> std::string;
 
+/// Localized, human-readable label for a construction `pre_flags` terrain tag
+/// (e.g. "BARRICADABLE_DOOR" -> _("barricadable door")).
+auto pre_flag_display_name( const std::string &flag ) -> std::string;
+
 /// Panel lifecycle.
 auto is_open() -> bool;
 auto toggle() -> void;
