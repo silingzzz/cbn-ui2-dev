@@ -7,6 +7,7 @@
 #include "calendar.h"
 #include "cata_imgui.h"
 #ifdef TILES
+#    include "cata_imgui_ui2_overmap.h"
 #    include "cata_tiles.h"
 #endif // TILES
 #include "../ime.h"
@@ -1991,10 +1992,56 @@ static auto get_overmap_path_to(const tripoint_abs_omt dest, bool driving)
     }
 }
 
+static auto start_autotravel_to(
+    const ui_adaptor& om_ui, const tripoint_abs_omt& dest, bool immediate_confirm) -> bool {
+    avatar& player_character = get_avatar();
+    const bool driving = player_character.in_vehicle && player_character.controlling_vehicle;
+    std::vector<tripoint_abs_omt> path = get_overmap_path_to(dest, driving);
+    bool same_path_selected = false;
+    if (path == player_character.omt_path) {
+        same_path_selected = true;
+    } else {
+        player_character.omt_path.swap(path);
+    }
+    if ((same_path_selected || immediate_confirm) && !player_character.omt_path.empty()) {
+        if (immediate_confirm) {
+            om_ui.invalidate_ui();
+            ui_manager::redraw();
+        }
+        std::string confirm_msg;
+        if (!driving && player_character.weight_carried() > player_character.weight_capacity()) {
+            confirm_msg = _(
+                "You are overburdened, are you sure you want to travel (it may be painful)?");
+        } else if (!driving && player_character.in_vehicle) {
+            confirm_msg = _(
+                "You are in a vehicle but not driving.  Are you sure you want to walk?");
+        } else if (driving) {
+            confirm_msg = _("Drive to this point?");
+        } else {
+            confirm_msg = _("Travel to this point?");
+        }
+#if defined(TILES)
+        ui2::omap::suspend_scope suspend_ui2;
+#endif
+        if (query_yn(confirm_msg)) {
+            if (driving) {
+                player_character.assign_activity(std::make_unique<player_activity>(
+                    std::make_unique<autodrive_activity_actor>()));
+            } else {
+                player_character.reset_move_mode();
+                player_character.assign_activity(ACT_TRAVELLING);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw_data_t())
     -> tripoint_abs_omt {
-#if defined( TILES )
+#if defined(TILES)
     cata_imgui::legacy_popup_scope imgui_gate;
+    ui2::omap::session_scope ui2_overmap_scope(use_tiles && use_tiles_overmap);
 #endif
     // the overmap context may be shared with the main view's; each view re-asserts zoom on takeover
     g->reapply_overmap_zoom();
@@ -2044,6 +2091,9 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
     ictxt.register_action("HELP_KEYBINDINGS");
     ictxt.register_action("MOUSE_MOVE");
     ictxt.register_action("SELECT");
+#if defined(TILES)
+    if (ui2_overmap_scope.active()) { ictxt.register_action("SEC_SELECT"); }
+#endif
     ictxt.register_action("CHOOSE_DESTINATION");
 
     // Actions whose keys we want to display.
@@ -2088,90 +2138,216 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
              data, grids_data);
     });
 
-    do {
+#if defined(TILES)
+    const auto drain_ui2_requests = [&]() -> bool {
+        auto req = ui2::omap::pending_request{};
+        while (ui2::omap::take_pending_request(req)) {
+            switch (req.action) {
+                case ui2::omap::context_action::auto_travel:
+                    curs = req.target;
+                    if (start_autotravel_to(ui, curs, true)) {
+                        action = "QUIT";
+                        return true;
+                    }
+                    break;
+                case ui2::omap::context_action::edit_note: {
+                    curs = req.target;
+                    ui2::omap::suspend_scope suspend_ui2;
+                    create_note(curs);
+                    break;
+                }
+                case ui2::omap::context_action::delete_note:
+                    curs = req.target;
+                    if (ACTIVE_OVERMAP_BUFFER.has_note(curs)) {
+                        ui2::omap::suspend_scope suspend_ui2;
+                        if (query_yn(_("Really delete note?"))) {
+                            ACTIVE_OVERMAP_BUFFER.delete_note(curs);
+                        }
+                    }
+                    break;
+                case ui2::omap::context_action::toggle_waypoint: {
+                    curs = req.target;
+                    avatar& player_character = get_avatar();
+                    if (player_character.custom_waypoint != nullptr
+                        && *player_character.custom_waypoint == curs) {
+                        player_character.custom_waypoint = nullptr;
+                    } else {
+                        player_character.custom_waypoint = std::make_unique<tripoint_abs_omt>(curs);
+                    }
+                    break;
+                }
+                case ui2::omap::context_action::toggle_explored:
+                    curs = req.target;
+                    if (ACTIVE_OVERMAP_BUFFER.seen(curs)) {
+                        ACTIVE_OVERMAP_BUFFER.toggle_explored(curs);
+                        uistate.overmap_highlighted_omts.erase(curs);
+                    }
+                    break;
+                case ui2::omap::context_action::center_player:
+                    curs = orig;
+                    break;
+                case ui2::omap::context_action::zoom_in:
+                    if (use_tiles && use_tiles_overmap) {
+                        g->zoom_in_overmap();
+                        ui.mark_resize();
+                    }
+                    break;
+                case ui2::omap::context_action::zoom_out:
+                    if (use_tiles && use_tiles_overmap) {
+                        g->zoom_out_overmap();
+                        ui.mark_resize();
+                    }
+                    break;
+                case ui2::omap::context_action::level_up:
+                    if (curs.z() < OVERMAP_HEIGHT) { curs.z() += 1; }
+                    break;
+                case ui2::omap::context_action::level_down:
+                    if (curs.z() > -OVERMAP_DEPTH) { curs.z() -= 1; }
+                    break;
+                case ui2::omap::context_action::open_all_bindings: {
+                    {
+                        ui2::omap::suspend_scope suspend_ui2;
+                        ictxt.display_menu();
+                    }
+                    ui2::omap::reopen_key_table_after_all_bindings();
+                    break;
+                }
+                case ui2::omap::context_action::none:
+                    break;
+            }
+            ui.invalidate_ui();
+        }
+        return false;
+    };
+#endif
 
+    do {
+#if defined(TILES)
+        if (ui2_overmap_scope.active()) {
+            ui2::omap::set_can_zoom(use_tiles && use_tiles_overmap);
+            if (drain_ui2_requests()) { break; }
+        }
+#endif
         ui_manager::redraw();
 #if (defined TILES || defined _WIN32 || defined WINDOWS)
         int scroll_timeout = get_option<int>("EDGE_SCROLL");
         // If EDGE_SCROLL is disabled, it will have a value of -1.
         // blinking won't work if handle_input() is passed a negative integer.
         if (scroll_timeout < 0) { scroll_timeout = get_option<int>("BLINK_SPEED"); }
+#if defined(TILES)
+        if (ui2_overmap_scope.active()
+            && (ui2::omap::blocks_world_input() || ui2::omap::has_pending_request())) {
+            scroll_timeout = scroll_timeout > 0 ? std::min(scroll_timeout, 33) : 33;
+        }
+#endif
         action = ictxt.handle_input(scroll_timeout);
 #else
         action = ictxt.handle_input(get_option<int>("BLINK_SPEED"));
 #endif
+#if defined(TILES)
+        if (ui2_overmap_scope.active() && drain_ui2_requests()) { break; }
+#endif
         if (const std::optional<tripoint_rel_ms> vec = ictxt.get_direction(action)) {
             int scroll_d = fast_scroll ? fast_scroll_offset : 1;
             curs += vec->xy().raw() * scroll_d;
+#if defined(TILES)
+            ui2::omap::reset_click_tracker();
+#endif
         } else if (action == "MOUSE_MOVE" || action == "TIMEOUT") {
-            auto edge_scroll = g->mouse_edge_scrolling_overmap(ictxt);
-            if (edge_scroll != tripoint_rel_omt::zero()) {
-                if (action == "MOUSE_MOVE") { edge_scroll += edge_scroll; }
-                curs += edge_scroll;
+#if defined(TILES)
+            const bool suppress_edge_scroll = ui2::omap::blocks_world_input();
+#else
+            const bool suppress_edge_scroll = false;
+#endif
+            if (!suppress_edge_scroll) {
+                auto edge_scroll = g->mouse_edge_scrolling_overmap(ictxt);
+                if (edge_scroll != tripoint_rel_omt::zero()) {
+                    if (action == "MOUSE_MOVE") { edge_scroll += edge_scroll; }
+                    curs += edge_scroll;
+                }
             }
         } else if (action == "SELECT" && (mouse_pos = ictxt.get_coordinates(g->w_overmap))) {
+#if defined(TILES)
+            if (ui2_overmap_scope.active()) {
+                const auto now_ms = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+                const auto decision = ui2::omap::record_left_click({
+                    .cursor = curs,
+                    .rel_offset = mouse_pos->xy().raw(),
+                    .timestamp_ms = now_ms,
+                });
+                curs = decision.target;
+                if (decision.outcome == ui2::omap::click_outcome::double_click_travel) {
+                    if (start_autotravel_to(ui, curs, true)) { action = "QUIT"; }
+                }
+            } else {
+                curs += mouse_pos->xy().raw();
+            }
+#else
             curs += mouse_pos->xy().raw();
+#endif
+#if defined(TILES)
+        } else if (action == "SEC_SELECT" && ui2_overmap_scope.active()
+                   && (mouse_pos = ictxt.get_coordinates(g->w_overmap))) {
+            curs += mouse_pos->xy().raw();
+            ui2::omap::open_context_menu({
+                .facts = ui2::omap::collect_tile_context_facts(curs, orig),
+                .use_live_mouse = true,
+            });
+#endif
         } else if (action == "CENTER") {
             curs = orig;
+#if defined(TILES)
+            ui2::omap::reset_click_tracker();
+#endif
         } else if (action == "LEVEL_DOWN" && curs.z() > -OVERMAP_DEPTH) {
             curs.z() -= 1;
+#if defined(TILES)
+            ui2::omap::reset_click_tracker();
+#endif
         } else if (action == "LEVEL_UP" && curs.z() < OVERMAP_HEIGHT) {
             curs.z() += 1;
+#if defined(TILES)
+            ui2::omap::reset_click_tracker();
+#endif
         } else if (action == "ZOOM_OUT") {
             g->zoom_out_overmap();
             ui.mark_resize();
+#if defined(TILES)
+            ui2::omap::reset_click_tracker();
+#endif
         } else if (action == "ZOOM_IN") {
             g->zoom_in_overmap();
             ui.mark_resize();
+#if defined(TILES)
+            ui2::omap::reset_click_tracker();
+#endif
         } else if (action == "CONFIRM") {
             ret = curs;
         } else if (action == "QUIT") {
             ret = overmap::invalid_tripoint;
         } else if (action == "CREATE_NOTE") {
+#if defined(TILES)
+            ui2::omap::suspend_scope suspend_ui2;
+#endif
             create_note(curs);
         } else if (action == "DELETE_NOTE") {
+#if defined(TILES)
+            ui2::omap::suspend_scope suspend_ui2;
+#endif
             if (ACTIVE_OVERMAP_BUFFER.has_note(curs) && query_yn(_("Really delete note?"))) {
                 ACTIVE_OVERMAP_BUFFER.delete_note(curs);
             }
         } else if (action == "LIST_NOTES") {
+#if defined(TILES)
+            ui2::omap::suspend_scope suspend_ui2;
+#endif
             const tripoint_abs_omt p = show_notes_manager(curs);
             if (p != tripoint_abs_omt(tripoint_min)) { curs = p; }
         } else if (action == "CHOOSE_DESTINATION") {
-            avatar& player_character = get_avatar();
-            const bool driving =
-                player_character.in_vehicle && player_character.controlling_vehicle;
-            std::vector<tripoint_abs_omt> path = get_overmap_path_to(curs, driving);
-            bool same_path_selected = false;
-            if (path == player_character.omt_path) {
-                same_path_selected = true;
-            } else {
-                player_character.omt_path.swap(path);
-            }
-            if (same_path_selected && !player_character.omt_path.empty()) {
-                std::string confirm_msg;
-                if (!driving
-                    && player_character.weight_carried() > player_character.weight_capacity()) {
-                    confirm_msg = _(
-                        "You are overburdened, are you sure you want to travel (it may be painful)?");
-                } else if (!driving && player_character.in_vehicle) {
-                    confirm_msg = _(
-                        "You are in a vehicle but not driving.  Are you sure you want to walk?");
-                } else if (driving) {
-                    confirm_msg = _("Drive to this point?");
-                } else {
-                    confirm_msg = _("Travel to this point?");
-                }
-                if (query_yn(confirm_msg)) {
-                    if (driving) {
-                        player_character.assign_activity(std::make_unique<player_activity>(
-                            std::make_unique<autodrive_activity_actor>()));
-                    } else {
-                        player_character.reset_move_mode();
-                        player_character.assign_activity(ACT_TRAVELLING);
-                    }
-                    action = "QUIT";
-                }
-            }
+            if (start_autotravel_to(ui, curs, false)) { action = "QUIT"; }
         } else if (action == "TOGGLE_BLINKING") {
             uistate.overmap_blinking = !uistate.overmap_blinking;
             // if we turn off overmap blinking, show overlays and explored status
@@ -2224,12 +2400,24 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
                 player_character.custom_waypoint = std::make_unique<tripoint_abs_omt>(curs);
             }
         } else if (action == "SEARCH") {
+#if defined(TILES)
+            ui2::omap::suspend_scope suspend_ui2;
+#endif
             if (!search(ui, curs, orig)) { continue; }
         } else if (action == "PLACE_TERRAIN" || action == "PLACE_SPECIAL") {
+#if defined(TILES)
+            ui2::omap::suspend_scope suspend_ui2;
+#endif
             place_ter_or_special(ui, curs, action);
         } else if (action == "SET_SPECIAL_ARGS") {
+#if defined(TILES)
+            ui2::omap::suspend_scope suspend_ui2;
+#endif
             set_special_args(curs);
         } else if (action == "MISSIONS") {
+#if defined(TILES)
+            ui2::omap::suspend_scope suspend_ui2;
+#endif
             g->list_missions();
         }
 
@@ -2245,6 +2433,53 @@ static auto display(const tripoint_abs_omt& orig, const draw_data_t& data = draw
 }
 
 } // namespace overmap_ui
+
+#if defined(TILES)
+namespace ui2 {
+namespace omap {
+
+auto collect_tile_context_facts(const tripoint_abs_omt& target, const tripoint_abs_omt& origin)
+    -> tile_context_facts {
+    const auto& player_character = get_avatar();
+    const auto driving = player_character.in_vehicle && player_character.controlling_vehicle;
+    auto vehicle_can_move = true;
+    auto start_omt_pos = player_character.abs_omt_pos();
+    if (driving) {
+        const auto vp = get_map().veh_at(player_character.bub_pos());
+        if (vp.has_value()) {
+            const auto& veh = vp->vehicle();
+            const auto can_fly = veh.is_aircraft() && veh.is_flying_in_air();
+            const auto can_float = veh.can_float();
+            const auto can_drive = veh.valid_wheel_config();
+            vehicle_can_move = can_fly || can_float || can_drive;
+            start_omt_pos = project_to<coords::omt>(veh.abs_sm_pos);
+        } else {
+            vehicle_can_move = false;
+        }
+    }
+    const auto seen = ACTIVE_OVERMAP_BUFFER.seen(target);
+    const auto at_player = target == player_character.abs_omt_pos() || target == start_omt_pos;
+    const auto has_travel_path = seen && !at_player && (!driving || vehicle_can_move)
+                              && !overmap_ui::get_overmap_path_to(target, driving).empty();
+    const auto has_waypoint = player_character.custom_waypoint != nullptr;
+    return {
+        .target = target,
+        .origin = origin,
+        .seen = seen,
+        .at_player = at_player,
+        .driving = driving,
+        .vehicle_can_move = vehicle_can_move,
+        .has_travel_path = has_travel_path,
+        .has_note = ACTIVE_OVERMAP_BUFFER.has_note(target),
+        .is_explored = ACTIVE_OVERMAP_BUFFER.is_explored(target),
+        .has_custom_waypoint = has_waypoint,
+        .waypoint_at_target = has_waypoint && *player_character.custom_waypoint == target,
+    };
+}
+
+} // namespace omap
+} // namespace ui2
+#endif
 
 void ui::omap::display() {
     overmap_ui::display(get_player_character().abs_omt_pos(), overmap_ui::draw_data_t());

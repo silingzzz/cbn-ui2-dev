@@ -312048,3 +312048,239 @@ msgstr "微型离心机（电网）"
 #: data/json/furniture_and_terrain/furniture-appliances.json
 msgid "grid genome workstation"
 msgstr "基因组工作台（电网）"
+
+#: src/cata_imgui_ui2_overmap.cpp:148
+msgid "关闭大地图"
+msgstr "关闭大地图"
+
+#: src/cata_imgui_ui2_overmap.cpp:151
+msgid "缩放/Shift切层"
+msgstr "缩放/Shift切层"
+
+#: src/cata_imgui_ui2_overmap.cpp:151
+msgid "切换Z层"
+msgstr "切换Z层"
+
+#: src/cata_imgui_ui2_overmap.cpp:227
+msgid "F1 键位表"
+msgstr "F1 键位表"
+
+#: src/cata_imgui_ui2_overmap.cpp:274
+msgid "大地图键位表"
+msgstr "大地图键位表"
+
+#: src/cata_imgui_ui2_overmap.cpp:300
+msgid "键位表 · F1 / Esc 关闭，保持大地图光标不变"
+msgstr "键位表 · F1 / Esc 关闭，保持大地图光标不变"
+
+#: src/cata_imgui_ui2_overmap.cpp:302
+msgid "鼠标交互"
+msgstr "鼠标交互"
+
+#: src/cata_imgui_ui2_overmap.cpp:303
+msgid "地图导航"
+msgstr "地图导航"
+
+#: src/cata_imgui_ui2_overmap.cpp:304
+msgid "笔记与标记"
+msgstr "笔记与标记"
+
+#: src/cata_imgui_ui2_overmap.cpp:306
+msgid "界面"
+msgstr "界面"
+
+#: src/cata_imgui_ui2_overmap.cpp:325
+msgid "关闭后大地图光标位置保持不变。"
+msgstr "关闭后大地图光标位置保持不变。"
+
+#: src/cata_imgui_ui2_overmap.cpp:377
+msgid "大地图动作"
+msgstr "大地图动作"
+
+#: src/cata_imgui_ui2_overmap.cpp:640
+msgid "当前已在目标位置"
+msgstr "当前已在目标位置"
+
+#: src/cata_imgui_ui2_overmap.cpp:642
+msgid "该区域尚未探索"
+msgstr "该区域尚未探索"
+
+#: src/cata_imgui_ui2_overmap.cpp:644
+msgid "当前载具无法移动"
+msgstr "当前载具无法移动"
+
+#: src/cata_imgui_ui2_overmap.cpp:646
+msgid "无法规划到此处的路线"
+msgstr "无法规划到此处的路线"
+
+#: src/cata_imgui_ui2_overmap.cpp:651
+msgid "自动寻路到此"
+msgstr "自动寻路到此"
+
+#: src/cata_imgui_ui2_overmap.cpp:661
+msgid "编辑笔记"
+msgstr "编辑笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:661
+msgid "添加笔记"
+msgstr "添加笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:671
+msgid "删除笔记"
+msgstr "删除笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:674
+msgid "当前格没有笔记"
+msgstr "当前格没有笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:681
+msgid "取消路径点"
+msgstr "取消路径点"
+
+#: src/cata_imgui_ui2_overmap.cpp:681
+msgid "设为路径点"
+msgstr "设为路径点"
+
+#: src/cata_imgui_ui2_overmap.cpp:692
+msgid "取消已探索标记"
+msgstr "取消已探索标记"
+
+#: src/cata_imgui_ui2_overmap.cpp:692
+msgid "标记为已探索"
+msgstr "标记为已探索"
+
+#: src/cata_imgui_ui2_overmap.cpp:703
+msgid "居中到玩家"
+msgstr "居中到玩家"
+
+#: src/cata_imgui_ui2_overmap.cpp:706
+msgid "光标已在玩家位置"
+msgstr "光标已在玩家位置"
+
+#: src/cata_imgui_ui2_overmap.cpp:967
+msgid "左键"
+msgstr "左键"
+
+#: src/cata_imgui_ui2_overmap.cpp:967
+msgid "点击大地图格移动光标"
+msgstr "点击大地图格移动光标"
+
+#: src/cata_imgui_ui2_overmap.cpp:968
+msgid "选格"
+msgstr "选格"
+
+#: src/cata_imgui_ui2_overmap.cpp:970
+msgid "双击"
+msgstr "双击"
+
+#: src/cata_imgui_ui2_overmap.cpp:970
+msgid "自动寻路到当前格"
+msgstr "自动寻路到当前格"
+
+#: src/cata_imgui_ui2_overmap.cpp:971
+msgid "寻路"
+msgstr "寻路"
+
+#: src/cata_imgui_ui2_overmap.cpp:973
+msgid "右键"
+msgstr "右键"
+
+#: src/cata_imgui_ui2_overmap.cpp:973
+msgid "打开大地图上下文菜单"
+msgstr "打开大地图上下文菜单"
+
+#: src/cata_imgui_ui2_overmap.cpp:974
+msgid "菜单"
+msgstr "菜单"
+
+#: src/cata_imgui_ui2_overmap.cpp:976
+msgid "滚轮"
+msgstr "滚轮"
+
+#: src/cata_imgui_ui2_overmap.cpp:976
+msgid "缩放视图（Shift+滚轮切换 Z 层）"
+msgstr "缩放视图（Shift+滚轮切换 Z 层）"
+
+#: src/cata_imgui_ui2_overmap.cpp:980
+msgid "平移大地图光标"
+msgstr "平移大地图光标"
+
+#: src/cata_imgui_ui2_overmap.cpp:981
+msgid "平移"
+msgstr "平移"
+
+#: src/cata_imgui_ui2_overmap.cpp:983
+msgid "切换上一层 / 下一层 Z 层"
+msgstr "切换上一层 / 下一层 Z 层"
+
+#: src/cata_imgui_ui2_overmap.cpp:984
+msgid "切层"
+msgstr "切层"
+
+#: src/cata_imgui_ui2_overmap.cpp:986
+msgid "放大 / 缩小大地图视图"
+msgstr "放大 / 缩小大地图视图"
+
+#: src/cata_imgui_ui2_overmap.cpp:987
+msgid "缩放"
+msgstr "缩放"
+
+#: src/cata_imgui_ui2_overmap.cpp:989
+msgid "居中到玩家位置"
+msgstr "居中到玩家位置"
+
+#: src/cata_imgui_ui2_overmap.cpp:990
+msgid "居中"
+msgstr "居中"
+
+#: src/cata_imgui_ui2_overmap.cpp:992
+msgid "预览或确认自动寻路"
+msgstr "预览或确认自动寻路"
+
+#: src/cata_imgui_ui2_overmap.cpp:995
+msgid "搜索地点与笔记"
+msgstr "搜索地点与笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:996
+msgid "搜索"
+msgstr "搜索"
+
+#: src/cata_imgui_ui2_overmap.cpp:999
+msgid "添加或编辑当前格笔记"
+msgstr "添加或编辑当前格笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:1000
+msgid "笔记"
+msgstr "笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:1002
+msgid "删除当前格笔记"
+msgstr "删除当前格笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:1003
+msgid "删笔记"
+msgstr "删笔记"
+
+#: src/cata_imgui_ui2_overmap.cpp:1005
+msgid "打开笔记列表"
+msgstr "打开笔记列表"
+
+#: src/cata_imgui_ui2_overmap.cpp:1006
+msgid "笔记列表"
+msgstr "笔记列表"
+
+#: src/cata_imgui_ui2_overmap.cpp:1008
+msgid "设置或取消自定义路径点"
+msgstr "设置或取消自定义路径点"
+
+#: src/cata_imgui_ui2_overmap.cpp:1009
+msgid "路径点"
+msgstr "路径点"
+
+#: src/cata_imgui_ui2_overmap.cpp:1025
+msgid "逐层退出（键位表→菜单→大地图）"
+msgstr "逐层退出（键位表→菜单→大地图）"
+
+#: src/cata_imgui_ui2_overmap.cpp:1026
+msgid "退出"
+msgstr "退出"
