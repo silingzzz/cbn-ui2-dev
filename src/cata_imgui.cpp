@@ -1075,10 +1075,17 @@ auto process_event( const SDL_Event &event ) -> bool
         // list resolves them against its per-frame hit table, so a down+up that
         // both land between two overlay frames still produces a press and a
         // release even though ImGui's MouseClicked/Released would both be false.
-        if( event.button.button == SDL_BUTTON_LEFT && ui2::aim::is_open() &&
-            !ui2::prompt::is_modal_active() ) {
-            ui2::aim::queue_mouse_button( event.type == SDL_EVENT_MOUSE_BUTTON_DOWN,
-                                          event_mouse.x, event_mouse.y );
+        if( event.button.button == SDL_BUTTON_LEFT && !ui2::prompt::is_modal_active() ) {
+            const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            if( ui2::aim::is_open() ) {
+                ui2::aim::queue_mouse_button( down, event_mouse.x, event_mouse.y );
+            }
+            if( ui2::consume::is_open() ) {
+                ui2::consume::queue_mouse_button( down, event_mouse.x, event_mouse.y );
+            }
+            if( ui2::read::is_open() ) {
+                ui2::read::queue_mouse_button( down, event_mouse.x, event_mouse.y );
+            }
         }
     }
     // Hidden shell (`F10`, open=0): printable panel hotkeys never reach game
@@ -1810,6 +1817,8 @@ auto render( SDL_Renderer *renderer ) -> void
         --g_resume_guard_frames;
         g_redraw_pending = true;
         ui2::aim::discard_pending_clicks();
+        ui2::consume::discard_pending_clicks();
+        ui2::read::discard_pending_clicks();
     } else if( g_open && !modal_only ) {
         if( modal_active ) {
             ImGui::BeginDisabled( true );
@@ -1822,6 +1831,8 @@ auto render( SDL_Renderer *renderer ) -> void
         // Overlay hidden (legacy popup in front): the aim panel may still be
         // logically open, so its queue must be emptied here too.
         ui2::aim::discard_pending_clicks();
+        ui2::consume::discard_pending_clicks();
+        ui2::read::discard_pending_clicks();
     }
     if( !modal_active && ui2::omap::is_active() ) {
         ui2::omap::draw();

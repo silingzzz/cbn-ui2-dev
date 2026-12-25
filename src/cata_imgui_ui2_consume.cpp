@@ -690,6 +690,7 @@ class panel_engine
         using row_action_item = consume_common::row_action_item;
         using context_menu_rect = consume_common::context_menu_rect;
         using row_rect = consume_common::row_rect;
+        using detail_action_rect = consume_common::detail_action_rect;
         using context_menu_item_state = consume_common::context_menu_item_state;
         using context_menu_state = consume_common::context_menu_state;
         using key_group = consume_common::key_group;
@@ -1574,9 +1575,11 @@ class panel_engine
                         context_menu_close_requested = true;
                         break;
                     case SDLK_UP:
+                    case SDLK_KP_8:
                         context_menu_move_cursor( items, -1 );
                         break;
                     case SDLK_DOWN:
+                    case SDLK_KP_2:
                         context_menu_move_cursor( items, 1 );
                         break;
                     case SDLK_RETURN:
@@ -1750,6 +1753,20 @@ class panel_engine
             return false;
         }
 
+        auto queue_mouse_button( bool down, float x, float y ) -> void
+        {
+            if( !is_open_flag ) {
+                return;
+            }
+            queued_mouse_clicks.push_back( { .down = down, .x = x, .y = y } );
+        }
+
+        auto discard_pending_clicks() -> void
+        {
+            queued_mouse_clicks.clear();
+            pressed_button = {};
+        }
+
         auto draw() -> void
         {
             if( !is_open_flag || ImGui::GetCurrentContext() == nullptr ) {
@@ -1770,6 +1787,9 @@ class panel_engine
             context_menu_sdl_key_seen = false;
             drawn_focus_ring = false;
             row_rects.clear();
+            detail_action_rects.clear();
+            list_clip_rect = {};
+            detail_clip_rect = {};
 
             const ImVec2 display = ImGui::GetIO().DisplaySize;
             const auto font_scale = std::max( 1.0f, ImGui::GetStyle().FontScaleMain );
@@ -1790,6 +1810,7 @@ class panel_engine
 
             auto keep_open = true;
             auto frame_cancel = false;
+            auto frame_detail_handled = false;
             std::optional<entry_info> frame_primary_entry;
             const auto title = Traits::window_title();
             if( !ImGui::Begin( title.c_str(), &keep_open, flags ) ) {
@@ -1931,6 +1952,12 @@ class panel_engine
                 const ImVec2 list_min = ImGui::GetCursorScreenPos();
                 const std::string list_id = std::string( "##ui2_" ) + Traits::id_name() + "_list";
                 if( ImGui::BeginChild( list_id.c_str(), ImVec2( list_w, body_height ), true ) ) {
+                    const auto child_pos = ImGui::GetWindowPos();
+                    const auto child_size = ImGui::GetWindowSize();
+                    list_clip_rect = rect_from_imvec(
+                                         child_pos,
+                                         ImVec2( child_pos.x + child_size.x,
+                                                 child_pos.y + child_size.y ) );
                     const auto line_h = std::max( 1.0f, ImGui::GetTextLineHeightWithSpacing() );
                     viewport.maxitems = std::max( 1,
                                                   static_cast<int>( std::floor( body_height / line_h ) ) );
@@ -1941,11 +1968,13 @@ class panel_engine
                         ImGui::TextDisabled( "%s", Traits::empty_filtered() );
                     } else {
                         const auto *action_btn_label = Traits::primary_label();
+                        const auto action_btn_id = std::string( action_btn_label ) + "##ui2_" +
+                                                   Traits::id_name() + "_row_primary";
                         const auto action_btn_w = ImGui::CalcTextSize( action_btn_label ).x +
                                                   ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
                         const auto avail_row_w =
                             std::max( 120.0f, ImGui::GetContentRegionAvail().x - action_btn_w -
-                                      ImGui::GetStyle().ItemSpacing.x );
+                                      ImGui::GetStyle().ItemSpacing.x * 2.0f );
                         for( int display_row = 0;
                              display_row < static_cast<int>( visible.size() ); ++display_row ) {
                             const auto source_idx = visible[static_cast<std::size_t>( display_row )];
@@ -2009,7 +2038,7 @@ class panel_engine
                             ImGui::SameLine();
                             ImGui::PushID( display_row );
                             ImGui::BeginDisabled( !entry.usable );
-                            const auto action_clicked = ImGui::SmallButton( action_btn_label );
+                            const auto action_clicked = ImGui::SmallButton( action_btn_id.c_str() );
                             if( entry.usable ) {
                                 ui2::interaction::hover_cursor( ui2::interaction::cursor::hand );
                             }
@@ -2025,9 +2054,9 @@ class panel_engine
                             }
                             if( action_clicked && entry.usable ) {
                                 select_display_row( display_row );
-                                if( !frame_primary_entry.has_value() ) {
-                                    frame_primary_entry = entry;
-                                }
+                                dispatch_row_action_in_frame( query_for_entry( &entry ),
+                                                              row_action_id::primary,
+                                                              frame_primary_entry );
                             }
                             ImGui::PopID();
                             row_rects.push_back( {
@@ -2060,6 +2089,12 @@ class panel_engine
                 const ImVec2 detail_min = ImGui::GetCursorScreenPos();
                 const std::string detail_id = std::string( "##ui2_" ) + Traits::id_name() + "_detail";
                 if( ImGui::BeginChild( detail_id.c_str(), ImVec2( detail_w, body_height ), true ) ) {
+                    const auto child_pos = ImGui::GetWindowPos();
+                    const auto child_size = ImGui::GetWindowSize();
+                    detail_clip_rect = rect_from_imvec(
+                                           child_pos,
+                                           ImVec2( child_pos.x + child_size.x,
+                                                   child_pos.y + child_size.y ) );
                     if( scroll_detail_top ) {
                         ImGui::SetScrollY( 0.0f );
                         scroll_detail_top = false;
@@ -2093,9 +2128,20 @@ class panel_engine
                                 ImGui::SetTooltip( "%s", act.reason.c_str() );
                             }
                             ImGui::EndDisabled();
+                            detail_action_rects.push_back( {
+                                .id = act.id,
+                                .action_id = act.action_id,
+                                .key = action_query.key,
+                                .enabled = act.enabled,
+                                .rect = rect_from_imvec( ImGui::GetItemRectMin(),
+                                                         ImGui::GetItemRectMax() ),
+                            } );
                             if( pressed && act.enabled ) {
                                 dispatch_row_action_in_frame( action_query, act.id,
                                                               frame_primary_entry );
+                                if( act.id == row_action_id::details ) {
+                                    frame_detail_handled = true;
+                                }
                             }
                         }
                         ImGui::Separator();
@@ -2128,6 +2174,8 @@ class panel_engine
                 ImGui::TextWrapped( "%s", keybar_shown.c_str() );
             }
 
+            resolve_queued_mouse_clicks( action_query, frame_primary_entry, frame_detail_handled );
+
             draw_context_menu( sdl_menu_key_this_frame, frame_primary_entry );
             draw_key_table( display );
 
@@ -2143,6 +2191,11 @@ class panel_engine
         auto row_rects_for_test() const -> const std::vector<row_rect> &
         {
             return row_rects;
+        }
+
+        auto detail_action_rects_for_test() const -> const std::vector<detail_action_rect> &
+        {
+            return detail_action_rects;
         }
 
         auto context_menu_state_for_test() const -> const context_menu_state &
@@ -2184,6 +2237,31 @@ class panel_engine
             std::string name;
         };
 
+        struct raw_mouse_click {
+            bool down = false;
+            float x = 0.0f;
+            float y = 0.0f;
+        };
+
+        enum class hit_button_kind : std::uint8_t {
+            none = 0,
+            inline_primary,
+            detail_action,
+        };
+
+        struct hit_button_target {
+            hit_button_kind kind = hit_button_kind::none;
+            int display_row = -1;
+            row_action_id action_id = row_action_id::primary;
+            std::string key;
+
+            auto valid() const -> bool { return kind != hit_button_kind::none && !key.empty(); }
+            auto matches( const hit_button_target &other ) const -> bool {
+                return valid() && kind == other.kind && key == other.key &&
+                       display_row == other.display_row && action_id == other.action_id;
+            }
+        };
+
         bool is_open_flag = false;
         std::vector<entry_info> entries_list;
         std::vector<int> visible;
@@ -2215,6 +2293,11 @@ class panel_engine
         row_action_query context_menu_query;
         context_menu_state menu_state;
         std::vector<row_rect> row_rects;
+        std::vector<detail_action_rect> detail_action_rects;
+        context_menu_rect list_clip_rect;
+        context_menu_rect detail_clip_rect;
+        std::vector<raw_mouse_click> queued_mouse_clicks;
+        hit_button_target pressed_button;
 
         std::string keybar_shown;
         std::vector<row_action_item> inline_row_actions;
@@ -2248,6 +2331,11 @@ class panel_engine
             context_menu_query = {};
             menu_state = {};
             row_rects.clear();
+            detail_action_rects.clear();
+            list_clip_rect = {};
+            detail_clip_rect = {};
+            queued_mouse_clicks.clear();
+            pressed_button = {};
         }
 
         auto clear_layer_state() -> void
@@ -2505,14 +2593,105 @@ class panel_engine
             }
             switch( id ) {
                 case row_action_id::primary:
+                    if( !entry->usable ) {
+                        set_denial_status( *entry );
+                        return false;
+                    }
                     if( !deferred_primary.has_value() ) {
                         deferred_primary = *entry;
                     }
-                    return entry->usable;
+                    return true;
                 case row_action_id::details:
                     return trigger_details_for( entry->key );
             }
             return false;
+        }
+
+        auto rect_contains( const context_menu_rect &rect, float x, float y ) const -> bool
+        {
+            return rect.x1 > rect.x0 && rect.y1 > rect.y0 &&
+                   x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1;
+        }
+
+        auto hit_test_action_button( float x, float y ) const -> hit_button_target
+        {
+            if( rect_contains( list_clip_rect, x, y ) ) {
+                for( const auto &row : row_rects ) {
+                    if( rect_contains( row.action_button_rect, x, y ) ) {
+                        return {
+                            .kind = hit_button_kind::inline_primary,
+                            .display_row = row.display_row,
+                            .action_id = row_action_id::primary,
+                            .key = row.key,
+                        };
+                    }
+                }
+            }
+            if( rect_contains( detail_clip_rect, x, y ) ) {
+                for( const auto &btn : detail_action_rects ) {
+                    if( rect_contains( btn.rect, x, y ) ) {
+                        return {
+                            .kind = hit_button_kind::detail_action,
+                            .display_row = -1,
+                            .action_id = btn.id,
+                            .key = btn.key,
+                        };
+                    }
+                }
+            }
+            return {};
+        }
+
+        auto resolve_queued_mouse_clicks( const row_action_query &action_query,
+                                          std::optional<entry_info> &frame_primary_entry,
+                                          bool &frame_detail_handled ) -> void
+        {
+            if( queued_mouse_clicks.empty() ) {
+                return;
+            }
+            const auto clicks = std::move( queued_mouse_clicks );
+            queued_mouse_clicks.clear();
+            const bool popup_open = context_menu_active() || help_layer_open() ||
+                                    ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
+                                                        ImGuiPopupFlags_AnyPopupLevel );
+            if( popup_open ) {
+                pressed_button = {};
+                return;
+            }
+            for( const auto &click : clicks ) {
+                const auto hit = hit_test_action_button( click.x, click.y );
+                if( click.down ) {
+                    pressed_button = hit;
+                    continue;
+                }
+                const auto matched = pressed_button.matches( hit );
+                pressed_button = {};
+                if( !matched ) {
+                    continue;
+                }
+                if( hit.kind == hit_button_kind::inline_primary ) {
+                    if( !frame_primary_entry.has_value() ) {
+                        const entry_info *entry = find_entry_by_key( hit.key );
+                        if( entry != nullptr && entry->usable ) {
+                            select_display_row( hit.display_row );
+                            dispatch_row_action_in_frame( query_for_entry( entry ),
+                                                          row_action_id::primary,
+                                                          frame_primary_entry );
+                        }
+                    }
+                } else if( hit.kind == hit_button_kind::detail_action ) {
+                    if( hit.action_id == row_action_id::primary ) {
+                        if( !frame_primary_entry.has_value() ) {
+                            dispatch_row_action_in_frame( action_query, row_action_id::primary,
+                                                          frame_primary_entry );
+                        }
+                    } else if( hit.action_id == row_action_id::details && !frame_detail_handled ) {
+                        dispatch_row_action_in_frame( action_query, row_action_id::details,
+                                                      frame_primary_entry );
+                        frame_detail_handled = true;
+                    }
+                }
+            }
         }
 
         auto context_menu_activate_cursor( const row_action_query &query,
@@ -3054,9 +3233,24 @@ auto handle_wheel( float delta ) -> bool
     return consume_engine().handle_wheel( delta );
 }
 
+auto queue_mouse_button( bool down, float x, float y ) -> void
+{
+    consume_engine().queue_mouse_button( down, x, y );
+}
+
+auto discard_pending_clicks() -> void
+{
+    consume_engine().discard_pending_clicks();
+}
+
 auto row_rects_for_test() -> const std::vector<row_rect> &
 {
     return consume_engine().row_rects_for_test();
+}
+
+auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &
+{
+    return consume_engine().detail_action_rects_for_test();
 }
 
 auto context_menu_state_for_test() -> const context_menu_state &
@@ -3368,9 +3562,24 @@ auto handle_wheel( float delta ) -> bool
     return read_engine().handle_wheel( delta );
 }
 
+auto queue_mouse_button( bool down, float x, float y ) -> void
+{
+    read_engine().queue_mouse_button( down, x, y );
+}
+
+auto discard_pending_clicks() -> void
+{
+    read_engine().discard_pending_clicks();
+}
+
 auto row_rects_for_test() -> const std::vector<row_rect> &
 {
     return read_engine().row_rects_for_test();
+}
+
+auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &
+{
+    return read_engine().detail_action_rects_for_test();
 }
 
 auto context_menu_state_for_test() -> const context_menu_state &
