@@ -28,6 +28,7 @@
 #include "cata_imgui_ui2_interaction.h"
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
+#include "cata_imgui_ui2_overmap.h"
 #include "cata_imgui_ui2_pickup.h"
 #include "cata_imgui_ui2_prompt.h"
 #include "cata_imgui_ui2_settings.h"
@@ -500,6 +501,9 @@ auto native_keyboard_nav_allowed() -> bool
 {
     if( ui2::prompt::is_modal_active() ) {
         return false;
+    }
+    if( ui2::omap::is_active() ) {
+        return ui2::omap::native_nav_allowed();
     }
     if( ui2::settings::is_open() ) {
         return true;
@@ -1142,6 +1146,58 @@ auto process_event( const SDL_Event &event ) -> bool
     // F10 above is the only key handled unconditionally. Everything else is
     // routed by ownership latched at KEYDOWN, so a key never changes owner while
     // it is held.
+    if( ui2::omap::is_active() ) {
+        switch( event.type ) {
+            case SDL_EVENT_KEY_DOWN: {
+                const size_t slot = key_slot( event.key.scancode );
+                if( ui2::omap::handle_key( {
+                    .sdl_key = static_cast<int>( event.key.key ),
+                    .shift = ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
+                } ) ) {
+                    key_owner_table[slot] = KEY_OWNER_IMGUI;
+                    if( key_needs_repeat_guard( static_cast<int>( event.key.key ) ) ) {
+                        arm_repeat_guard_for_scancode( event.key.scancode );
+                    }
+                    if( trace_on() ) {
+                        ++g_trace.key_ui;
+                    }
+                    trace_key( event, "overmap_ui2_key" );
+                    return true;
+                }
+                key_owner_table[slot] = KEY_OWNER_GAME;
+                trace_key( event, "overmap_game_passthrough" );
+                return false;
+            }
+            case SDL_EVENT_KEY_UP: {
+                const size_t slot = key_slot( event.key.scancode );
+                const int8_t owner = key_owner_table[slot];
+                key_owner_table[slot] = KEY_OWNER_NONE;
+                return owner == KEY_OWNER_IMGUI;
+            }
+            case SDL_EVENT_TEXT_INPUT:
+            case SDL_EVENT_TEXT_EDITING:
+                return ui2::omap::blocks_world_input();
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                return ui2::omap::handle_mouse_button( {
+                    .down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN,
+                    .button = static_cast<int>( event.button.button ),
+                    .x = event_mouse.x,
+                    .y = event_mouse.y,
+                } );
+            case SDL_EVENT_MOUSE_MOTION:
+                return ui2::omap::wants_mouse( event_mouse.x, event_mouse.y );
+            case SDL_EVENT_MOUSE_WHEEL:
+                return ui2::omap::handle_mouse_wheel( {
+                    .delta_y = event.wheel.y,
+                    .shift = ( SDL_GetModState() & SDL_KMOD_SHIFT ) != 0,
+                    .x = event_mouse.x,
+                    .y = event_mouse.y,
+                } );
+            default:
+                break;
+        }
+    }
     const ImGuiIO &io = ImGui::GetIO();
     switch( event.type ) {
         case SDL_EVENT_KEY_DOWN: {
@@ -1704,6 +1760,9 @@ auto render( SDL_Renderer *renderer ) -> void
         // logically open, so its queue must be emptied here too.
         ui2::aim::discard_pending_clicks();
     }
+    if( !modal_active && ui2::omap::is_active() ) {
+        ui2::omap::draw();
+    }
     if( modal_active ) {
         ui2::prompt::draw();
     }
@@ -1752,7 +1811,7 @@ auto render( SDL_Renderer *renderer ) -> void
 
 auto should_pump_frames() -> bool
 {
-    return g_initialized && g_open;
+    return g_initialized && ( g_open || ui2::omap::is_active() );
 }
 
 auto take_redraw_request() -> bool
@@ -1790,7 +1849,14 @@ auto want_capture_mouse( bool pointer_over_interactive ) -> bool
 
 auto want_capture_mouse() -> bool
 {
-    if( !g_open || !g_initialized ) {
+    if( !g_initialized ) {
+        return false;
+    }
+    if( !g_open ) {
+        if( ui2::omap::is_active() ) {
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            return ui2::omap::wants_mouse( mouse.x, mouse.y );
+        }
         return false;
     }
     // Match the event router's per-window decision instead of claiming every
@@ -1828,9 +1894,10 @@ auto want_capture_keyboard() -> bool
     // overlay is modal too: walking the map behind it would hide the very
     // setting the player is changing. While the zone panel is selecting a map
     // rectangle its still-open logical panel must not keep the keyboard.
-    return g_open && ( ( ui2::shell::any_open() && !ui2::zone::is_selecting() ) ||
-                       ui2::settings::is_open() || ui2::world::context_menu_open() ||
-                       ui2::prompt::is_modal_active() );
+    return ( g_open && ( ( ui2::shell::any_open() && !ui2::zone::is_selecting() ) ||
+                         ui2::settings::is_open() || ui2::world::context_menu_open() ||
+                         ui2::prompt::is_modal_active() ) ) ||
+           ui2::omap::blocks_world_input();
 }
 
 auto want_text_input() -> bool
@@ -1843,6 +1910,9 @@ auto want_text_input() -> bool
     // modal outranks the shell context menu: its own filter field decides.
     if( ui2::prompt::is_modal_active() ) {
         return ui2::prompt::wants_text_input();
+    }
+    if( ui2::omap::blocks_world_input() ) {
+        return false;
     }
     // The world tile context menu is keyboard-modal too, so letters must not
     // reach the map behind it.
