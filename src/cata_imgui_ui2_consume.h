@@ -57,6 +57,15 @@ struct row_rect {
     context_menu_rect action_button_rect;
 };
 
+/// One right-pane action button rectangle from the last drawn frame.
+struct detail_action_rect {
+    row_action_id id = row_action_id::primary;
+    std::string action_id;
+    std::string key;
+    bool enabled = false;
+    context_menu_rect rect;
+};
+
 struct context_menu_item_state {
     row_action_id id = row_action_id::primary;
     std::string action_id;
@@ -203,6 +212,7 @@ using row_action_query = consume_common::row_action_query;
 using row_action_item = consume_common::row_action_item;
 using context_menu_rect = consume_common::context_menu_rect;
 using row_rect = consume_common::row_rect;
+using detail_action_rect = consume_common::detail_action_rect;
 using context_menu_item_state = consume_common::context_menu_item_state;
 using context_menu_state = consume_common::context_menu_state;
 using key_group = consume_common::key_group;
@@ -278,8 +288,11 @@ auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
 auto handle_escape( bool text_input ) -> bool;
 auto handle_text( const char *text ) -> bool;
 auto handle_wheel( float delta ) -> bool;
+auto queue_mouse_button( bool down, float x, float y ) -> void;
+auto discard_pending_clicks() -> void;
 
 auto row_rects_for_test() -> const std::vector<row_rect> &; // *NOPAD*
+auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &; // *NOPAD*
 auto context_menu_state_for_test() -> const context_menu_state &; // *NOPAD*
 auto context_menu_open() -> bool;
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;
@@ -298,6 +311,7 @@ using row_action_query = consume_common::row_action_query;
 using row_action_item = consume_common::row_action_item;
 using context_menu_rect = consume_common::context_menu_rect;
 using row_rect = consume_common::row_rect;
+using detail_action_rect = consume_common::detail_action_rect;
 using context_menu_item_state = consume_common::context_menu_item_state;
 using context_menu_state = consume_common::context_menu_state;
 using key_group = consume_common::key_group;
@@ -373,8 +387,11 @@ auto handle_key( int sdl_key, bool shift, bool num_lock ) -> bool;
 auto handle_escape( bool text_input ) -> bool;
 auto handle_text( const char *text ) -> bool;
 auto handle_wheel( float delta ) -> bool;
+auto queue_mouse_button( bool down, float x, float y ) -> void;
+auto discard_pending_clicks() -> void;
 
 auto row_rects_for_test() -> const std::vector<row_rect> &; // *NOPAD*
+auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &; // *NOPAD*
 auto context_menu_state_for_test() -> const context_menu_state &; // *NOPAD*
 auto context_menu_open() -> bool;
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;

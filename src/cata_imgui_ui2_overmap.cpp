@@ -41,6 +41,7 @@ bool g_context_requested = false;
 bool g_context_close_requested = false;
 bool g_context_open = false;
 bool g_context_sdl_key_seen = false;
+bool g_context_sdl_event_driven = false;
 int g_context_cursor = -1;
 ImVec2 g_context_pos( 0.0f, 0.0f );
 ImGuiID g_context_popup_id = 0;
@@ -81,6 +82,7 @@ auto clear_context_menu_state() -> void
     g_context_close_requested = false;
     g_context_open = false;
     g_context_sdl_key_seen = false;
+    g_context_sdl_event_driven = false;
     g_context_cursor = -1;
     g_context_popup_id = 0;
     g_context_items.clear();
@@ -207,7 +209,9 @@ auto activate_menu_cursor( const std::vector<ui2::omap::context_menu_item> &item
     g_context_open = false;
     g_context_requested = false;
     g_context_close_requested = popup_open_by_id( g_context_popup_id );
+    g_context_sdl_event_driven = false;
     g_context_cursor = -1;
+    cata_imgui::sync_text_input_to_owner();
 }
 
 auto draw_keybar( const ImVec2 &display ) -> void
@@ -363,12 +367,15 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
         return;
     }
 
-    if( !just_opened && !sdl_menu_key_this_frame && !g_context_close_requested ) {
+    if( !just_opened && !sdl_menu_key_this_frame && !g_context_sdl_event_driven &&
+        !g_context_close_requested ) {
         if( ImGui::IsKeyPressed( ImGuiKey_Escape, false ) ) {
             g_context_close_requested = true;
-        } else if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, false ) ) {
+        } else if( ImGui::IsKeyPressed( ImGuiKey_UpArrow, false ) ||
+                   ImGui::IsKeyPressed( ImGuiKey_Keypad8, false ) ) {
             move_menu_cursor( g_context_items, -1 );
-        } else if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, false ) ) {
+        } else if( ImGui::IsKeyPressed( ImGuiKey_DownArrow, false ) ||
+                   ImGui::IsKeyPressed( ImGuiKey_Keypad2, false ) ) {
             move_menu_cursor( g_context_items, 1 );
         } else if( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) ||
                    ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) ) {
@@ -456,10 +463,17 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
             .rect = item_rect,
         } );
         if( g_context_cursor == static_cast<int>( index ) ) {
-            ImGui::GetWindowDrawList()->AddRect(
+            const auto fill_col = ImVec4( ui2::style::accent.x, ui2::style::accent.y,
+                                          ui2::style::accent.z, 0.22f );
+            auto *draw_list = ImGui::GetWindowDrawList();
+            draw_list->AddRectFilled(
                 ImVec2( item_rect.x, item_rect.y ),
                 ImVec2( item_rect.x + item_rect.width, item_rect.y + item_rect.height ),
-                ImGui::GetColorU32( ui2::style::accent ), 0.0f, 0, 1.5f );
+                ImGui::GetColorU32( fill_col ), 2.0f );
+            draw_list->AddRect(
+                ImVec2( item_rect.x, item_rect.y ),
+                ImVec2( item_rect.x + item_rect.width, item_rect.y + item_rect.height ),
+                ImGui::GetColorU32( ui2::style::accent ), 2.0f, 0, 1.5f );
         }
         if( chosen && !close_now && item.enabled ) {
             queue_request( item.action, g_context_facts.target );
@@ -473,10 +487,17 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
     g_context_state.cancel_visible = true;
     g_context_state.cancel_rect = cancel_rect;
     if( g_context_cursor == static_cast<int>( g_context_items.size() ) ) {
-        ImGui::GetWindowDrawList()->AddRect(
+        const auto fill_col = ImVec4( ui2::style::accent.x, ui2::style::accent.y,
+                                      ui2::style::accent.z, 0.22f );
+        auto *draw_list = ImGui::GetWindowDrawList();
+        draw_list->AddRectFilled(
             ImVec2( cancel_rect.x, cancel_rect.y ),
             ImVec2( cancel_rect.x + cancel_rect.width, cancel_rect.y + cancel_rect.height ),
-            ImGui::GetColorU32( ui2::style::accent ), 0.0f, 0, 1.5f );
+            ImGui::GetColorU32( fill_col ), 2.0f );
+        draw_list->AddRect(
+            ImVec2( cancel_rect.x, cancel_rect.y ),
+            ImVec2( cancel_rect.x + cancel_rect.width, cancel_rect.y + cancel_rect.height ),
+            ImGui::GetColorU32( ui2::style::accent ), 2.0f, 0, 1.5f );
     }
     g_context_state.cursor = g_context_cursor;
 
@@ -484,9 +505,11 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
         ImGui::CloseCurrentPopup();
         g_context_open = false;
         g_context_close_requested = false;
+        g_context_sdl_event_driven = false;
         g_context_cursor = -1;
         g_context_popup_id = 0;
         g_context_state.open = false;
+        cata_imgui::sync_text_input_to_owner();
     }
     ImGui::EndPopup();
 }
@@ -749,7 +772,9 @@ auto open_context_menu( const open_menu_options &opts ) -> void
     }
     g_context_requested = true;
     g_context_close_requested = false;
-    g_context_cursor = -1;
+    g_context_sdl_event_driven = false;
+    g_context_cursor = first_enabled_menu_slot( g_context_items );
+    cata_imgui::sync_text_input_to_owner();
 }
 
 auto close_context_menu() -> void
@@ -757,7 +782,9 @@ auto close_context_menu() -> void
     g_context_open = false;
     g_context_requested = false;
     g_context_close_requested = popup_open_by_id( g_context_popup_id );
+    g_context_sdl_event_driven = false;
     g_context_cursor = -1;
+    cata_imgui::sync_text_input_to_owner();
 }
 
 auto context_menu_open() -> bool
@@ -851,6 +878,7 @@ auto handle_key( const key_event_options &opts ) -> bool
         case key_effect::menu_nav:
         case key_effect::menu_activate:
             g_context_sdl_key_seen = true;
+            g_context_sdl_event_driven = true;
             if( id == key_id::menu_up ) {
                 move_menu_cursor( g_context_items, -1 );
             } else if( id == key_id::menu_down ) {
@@ -1150,6 +1178,16 @@ auto key_for_key( int sdl_key, bool shift, const keybar_context &context )
             return key_id::menu_confirm;
         }
         return std::nullopt;
+    }
+    if( sdl_key == SDLK_KP_8 ) {
+        return key_handles( key_id::menu_up, context )
+               ? std::optional<key_id>( key_id::menu_up )
+               : std::nullopt;
+    }
+    if( sdl_key == SDLK_KP_2 ) {
+        return key_handles( key_id::menu_down, context )
+               ? std::optional<key_id>( key_id::menu_down )
+               : std::nullopt;
     }
     const auto normalized = normalize_key( sdl_key );
     for( const auto &entry : key_catalog() ) {

@@ -569,6 +569,187 @@ TEST_CASE( "ui2 consume/read key bar, F1 table, focus ring, layered Esc and inpu
 #undef EXERCISE_PANEL
 }
 
+TEST_CASE( "ui2 consume and read real mouse single-click on inline and detail buttons executes actions",
+           "[ui2_consume][ui2_read][ui]" )
+{
+    consume_read_test_scope scope;
+    override_option ui2_opt( "IMGUI_PROTOTYPE", "true" );
+    override_option keybar_opt( "UI2_KEYBAR", "true" );
+    set_time( calendar::turn_zero + 12_hours );
+    ui2_test::cata_imgui_runtime_fixture fx( 1366, 768 );
+    REQUIRE( fx.valid() );
+    avatar &you = get_avatar();
+    you.set_stored_kcal( you.max_stored_kcal() / 2 );
+    you.set_thirst( 1000 );
+
+    const auto fast_click_rect = [&]( const ui2::consume_common::context_menu_rect & rect ) {
+        const float cx = ( rect.x0 + rect.x1 ) * 0.5f;
+        const float cy = ( rect.y0 + rect.y1 ) * 0.5f;
+        // Fast down+up without an intervening render frame mirrors real-machine
+        // clicks that land between overlay pumps.
+        const auto down = ui2_test::make_mouse_button( fx.window, true, cx, cy, SDL_BUTTON_LEFT );
+        const auto up = ui2_test::make_mouse_button( fx.window, false, cx, cy, SDL_BUTTON_LEFT );
+        CHECK( cata_imgui::process_event( down ) );
+        CHECK( cata_imgui::process_event( up ) );
+        fx.render();
+    };
+
+    // 1. Consume inline button (fast single-click) consumes the apple cleanly,
+    //    and row Selectable does not overlap the inline action button.
+    item *apple_inline = add_backpack_item( you, "apple", 'a' );
+    REQUIRE( apple_inline != nullptr );
+    item *apple_detail = add_backpack_item( you, "apple", 'b' );
+    REQUIRE( apple_detail != nullptr );
+    // Keep two distinct entries by giving the second one a different type.
+    item *orange_detail = add_backpack_item( you, "orange", 'o' );
+    REQUIRE( orange_detail != nullptr );
+
+    REQUIRE( ui2::consume::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+
+    const auto find_consume_row = [&]( const item * ptr ) -> ui2::consume::row_rect {
+        for( const auto &r : ui2::consume::row_rects_for_test() ) {
+            if( r.source_index >= 0 &&
+                static_cast<std::size_t>( r.source_index ) < ui2::consume::entries().size() &&
+                ui2::consume::entries()[static_cast<std::size_t>( r.source_index )].ptr == ptr ) {
+                return r;
+            }
+        }
+        return {};
+    };
+    const auto find_detail_btn =
+    []( const std::vector<ui2::consume_common::detail_action_rect> &rects,
+        ui2::consume_common::row_action_id id ) -> ui2::consume_common::detail_action_rect {
+        for( const auto &r : rects ) {
+            if( r.id == id ) {
+                return r;
+            }
+        }
+        return {};
+    };
+
+    const auto orange_row = find_consume_row( orange_detail );
+    REQUIRE( orange_row.source_index >= 0 );
+    CHECK( orange_row.rect.x1 <= orange_row.action_button_rect.x0 );
+    CHECK( orange_row.action_button_rect.x1 > orange_row.action_button_rect.x0 );
+
+    const auto before_inline = ui2::consume::collect_entries( you ).size();
+    fast_click_rect( orange_row.action_button_rect );
+    CHECK_FALSE( ui2::consume::is_open() );
+    REQUIRE( ui2::consume::has_deferred_action() );
+    CHECK( ui2::consume::take_deferred_action() );
+    const auto after_inline = ui2::consume::collect_entries( you );
+    CHECK_FALSE( has_entry_ptr( after_inline, orange_detail ) );
+    CHECK( after_inline.size() + 1 == before_inline );
+
+    // 2. Consume right-pane primary button (standard click) also consumes cleanly.
+    you.set_stored_kcal( you.max_stored_kcal() / 2 );
+    you.set_thirst( 1000 );
+    REQUIRE( ui2::consume::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    const auto count_apples = [&]() -> int {
+        int total = 0;
+        for( const auto &e : ui2::consume::collect_entries( you ) ) {
+            if( e.ptr != nullptr && e.ptr->typeId() == itype_id( "apple" ) ) {
+                total += e.counted_by_charges ? e.charges : e.count;
+            }
+        }
+        return total;
+    };
+    const int apples_before = count_apples();
+    REQUIRE( apples_before == 2 );
+    const auto consume_detail_primary = find_detail_btn(
+                                            ui2::consume::detail_action_rects_for_test(),
+                                            ui2::consume::row_action_id::primary );
+    REQUIRE( consume_detail_primary.enabled );
+    REQUIRE( consume_detail_primary.rect.x1 > consume_detail_primary.rect.x0 );
+    click_rect_center( fx, consume_detail_primary.rect, SDL_BUTTON_LEFT );
+    CHECK_FALSE( ui2::consume::is_open() );
+    REQUIRE( ui2::consume::has_deferred_action() );
+    CHECK( ui2::consume::take_deferred_action() );
+    CHECK( count_apples() == apples_before - 1 );
+
+    // 2b. Disabled inline button and drag-off cancel must not consume or close.
+    item *dirty_banana = add_backpack_item( you, "banana", 'd' );
+    REQUIRE( dirty_banana != nullptr );
+    dirty_banana->set_flag( flag_DIRTY );
+    REQUIRE( ui2::consume::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    const auto dirty_row = find_consume_row( dirty_banana );
+    REQUIRE( dirty_row.source_index >= 0 );
+    fast_click_rect( dirty_row.action_button_rect );
+    CHECK( ui2::consume::is_open() );
+    CHECK_FALSE( ui2::consume::has_deferred_action() );
+    const auto remaining_apple_row = [&]() -> ui2::consume::row_rect {
+        for( const auto &r : ui2::consume::row_rects_for_test() ) {
+            if( r.source_index >= 0 &&
+                static_cast<std::size_t>( r.source_index ) < ui2::consume::entries().size() ) {
+                const auto &e = ui2::consume::entries()[static_cast<std::size_t>( r.source_index )];
+                if( e.ptr != nullptr && e.ptr->typeId() == itype_id( "apple" ) ) {
+                    return r;
+                }
+            }
+        }
+        return {};
+    }();
+    REQUIRE( remaining_apple_row.source_index >= 0 );
+    const float cx = ( remaining_apple_row.action_button_rect.x0 +
+                       remaining_apple_row.action_button_rect.x1 ) * 0.5f;
+    const float cy = ( remaining_apple_row.action_button_rect.y0 +
+                       remaining_apple_row.action_button_rect.y1 ) * 0.5f;
+    const auto down = ui2_test::make_mouse_button( fx.window, true, cx, cy, SDL_BUTTON_LEFT );
+    const auto up_outside = ui2_test::make_mouse_button( fx.window, false, 10.0f, 10.0f,
+                            SDL_BUTTON_LEFT );
+    CHECK( cata_imgui::process_event( down ) );
+    CHECK( cata_imgui::process_event( up_outside ) );
+    fx.render();
+    CHECK( ui2::consume::is_open() );
+    CHECK_FALSE( ui2::consume::has_deferred_action() );
+    ui2::consume::close();
+
+    // 3. Read inline button (fast single-click) starts reading activity.
+    item *novel = add_backpack_item( you, "novel_romance", 'n' );
+    REQUIRE( novel != nullptr );
+    REQUIRE( ui2::read::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    ui2::read::row_rect novel_row;
+    for( const auto &r : ui2::read::row_rects_for_test() ) {
+        if( r.source_index >= 0 &&
+            static_cast<std::size_t>( r.source_index ) < ui2::read::entries().size() &&
+            ui2::read::entries()[static_cast<std::size_t>( r.source_index )].ptr == novel ) {
+            novel_row = r;
+            break;
+        }
+    }
+    REQUIRE( novel_row.source_index >= 0 );
+    CHECK( novel_row.rect.x1 <= novel_row.action_button_rect.x0 );
+    fast_click_rect( novel_row.action_button_rect );
+    CHECK_FALSE( ui2::read::is_open() );
+    REQUIRE( ui2::read::has_deferred_action() );
+    CHECK( ui2::read::take_deferred_action() );
+    CHECK( you.activity.get() != nullptr );
+
+    // 4. Read right-pane primary button also starts reading activity.
+    you.cancel_activity();
+    REQUIRE( ui2::read::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    const auto read_detail_primary = find_detail_btn(
+                                         ui2::read::detail_action_rects_for_test(),
+                                         ui2::read::row_action_id::primary );
+    REQUIRE( read_detail_primary.enabled );
+    REQUIRE( read_detail_primary.rect.x1 > read_detail_primary.rect.x0 );
+    fast_click_rect( read_detail_primary.rect );
+    CHECK_FALSE( ui2::read::is_open() );
+    REQUIRE( ui2::read::has_deferred_action() );
+    CHECK( ui2::read::take_deferred_action() );
+    CHECK( you.activity.get() != nullptr );
+}
+
 TEST_CASE( "ui2 consume and read fall back to legacy ASCII path when disabled or headless",
            "[ui2_consume][ui2_read][ui]" )
 {

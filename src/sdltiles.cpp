@@ -10,6 +10,7 @@
 #    include "cata_imgui_ui2_gear.h"
 #    include "cata_imgui_ui2_craft.h"
 #    include "cata_imgui_ui2_messages.h"
+#    include "cata_imgui_ui2_overmap.h"
 #    include "cata_imgui_ui2_world.h"
 #    include "catacharset.h"
 #    include "color.h"
@@ -3317,7 +3318,8 @@ static void CheckMessages()
             // visible symptom is a button that only reacts to the next click.
             if( cata_imgui::should_pump_frames() &&
                 ( ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-                  ev.type == SDL_EVENT_MOUSE_BUTTON_UP ) ) {
+                  ev.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                  ( ev.type == SDL_EVENT_KEY_DOWN && ui2::omap::is_active() ) ) ) {
                 refresh_display();
             }
             continue;

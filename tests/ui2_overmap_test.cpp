@@ -495,6 +495,123 @@ TEST_CASE( "ui2 overmap menu keyboard Enter queues selected action and skips dis
     CHECK( pending.target == target );
 }
 
+TEST_CASE( "ui2 overmap context menu Down and Up skip disabled rows with mouse moved away and Enter runs highlighted item",
+           "[ui][ui2_overmap][overlay_kb]" )
+{
+    overmap_ui2_test_scope scope;
+    override_option opt_proto( "IMGUI_PROTOTYPE", "true" );
+    override_option opt_keybar( "UI2_KEYBAR", "true" );
+
+    ui2_test::cata_imgui_runtime_fixture runtime( 1280, 720 );
+    if( !runtime.valid() ) {
+        WARN( "Skipping SDL runtime test because software renderer is unavailable" );
+        return;
+    }
+
+    cata_imgui::legacy_popup_scope legacy_gate;
+    om::session_scope overmap_session( true );
+    REQUIRE( overmap_session.active() );
+
+    const auto press_key = [&]( SDL_Keycode key, SDL_Scancode scancode ) {
+        const auto down = ui2_test::make_key_event(
+                              runtime.window, SDL_EVENT_KEY_DOWN, key, scancode );
+        const auto up = ui2_test::make_key_event(
+                            runtime.window, SDL_EVENT_KEY_UP, key, scancode );
+        CHECK( cata_imgui::process_event( down ) );
+        CHECK( cata_imgui::process_event( up ) );
+        runtime.render();
+    };
+
+    // Reachable seen tile without a note:
+    // 0: auto_travel (enabled)
+    // 1: edit_note (enabled)
+    // 2: delete_note (DISABLED - no note)
+    // 3: toggle_waypoint (enabled)
+    // 4: toggle_explored (enabled)
+    // 5: center_player (enabled)
+    // 6: cancel (enabled)
+    const auto target = tripoint_abs_omt( 25, 35, 0 );
+    om::open_context_menu( {
+        .facts = {
+            .target = target,
+            .origin = tripoint_abs_omt( 10, 10, 0 ),
+            .seen = true,
+            .at_player = false,
+            .has_travel_path = true,
+            .has_note = false,
+            .is_explored = false,
+        },
+        .screen_x = 400.0f,
+        .screen_y = 300.0f,
+        .use_live_mouse = false,
+    } );
+    runtime.render();
+    REQUIRE( om::context_menu_open() );
+    REQUIRE( om::context_menu_state_for_test().items.size() == 6 );
+    CHECK_FALSE( om::context_menu_state_for_test().items[2].enabled );
+    CHECK( om::context_menu_state_for_test().cursor == 0 );
+
+    // Move mouse far away from the popup menu to mirror r43 M4.
+    const auto move_away = ui2_test::make_mouse_motion( runtime.window, 20.0f, 20.0f );
+    CHECK( cata_imgui::process_event( move_away ) );
+    runtime.render();
+    CHECK( om::context_menu_state_for_test().cursor == 0 );
+
+    // Down x2 must advance 0 -> 1 -> 3 (skipping disabled index 2) and remain
+    // stable across subsequent frames without trickled double-stepping.
+    press_key( SDLK_DOWN, SDL_SCANCODE_DOWN );
+    CHECK( om::context_menu_state_for_test().cursor == 1 );
+    press_key( SDLK_DOWN, SDL_SCANCODE_DOWN );
+    CHECK( om::context_menu_state_for_test().cursor == 3 );
+    runtime.render();
+    runtime.render();
+    CHECK( om::context_menu_state_for_test().cursor == 3 );
+
+    // Up from 3 must skip disabled index 2 back to index 1.
+    press_key( SDLK_UP, SDL_SCANCODE_UP );
+    CHECK( om::context_menu_state_for_test().cursor == 1 );
+
+    // Numpad Down / Up (also emitted by non-extended Win32 VK_DOWN/VK_UP) must
+    // drive the same menu navigation and skip disabled index 2.
+    press_key( SDLK_KP_2, SDL_SCANCODE_KP_2 );
+    CHECK( om::context_menu_state_for_test().cursor == 3 );
+    press_key( SDLK_KP_8, SDL_SCANCODE_KP_8 );
+    CHECK( om::context_menu_state_for_test().cursor == 1 );
+    press_key( SDLK_KP_2, SDL_SCANCODE_KP_2 );
+    CHECK( om::context_menu_state_for_test().cursor == 3 );
+
+    // Enter executes the highlighted item (index 3 = toggle_waypoint).
+    press_key( SDLK_RETURN, SDL_SCANCODE_RETURN );
+    CHECK_FALSE( om::context_menu_open() );
+    auto pending = om::pending_request{};
+    REQUIRE( om::take_pending_request( pending ) );
+    CHECK( pending.action == om::context_action::toggle_waypoint );
+    CHECK( pending.target == target );
+
+    // Pressing Down immediately after open_context_menu() (before the first
+    // draw frame) must also advance from the first enabled item rather than
+    // stalling on it.
+    om::open_context_menu( {
+        .facts = {
+            .target = target,
+            .origin = tripoint_abs_omt( 10, 10, 0 ),
+            .seen = false,
+            .at_player = false,
+            .has_travel_path = false,
+            .has_note = false,
+            .is_explored = false,
+        },
+        .screen_x = 400.0f,
+        .screen_y = 300.0f,
+        .use_live_mouse = false,
+    } );
+    // Unseen tile: index 0 (auto_travel) disabled, initial cursor = 1 (edit_note);
+    // Down skips index 2 (delete_note) directly to index 3 (toggle_waypoint).
+    press_key( SDLK_DOWN, SDL_SCANCODE_DOWN );
+    REQUIRE( om::context_menu_open() );
+    CHECK( om::context_menu_state_for_test().cursor == 3 );
+}
+
 TEST_CASE( "ui2 overmap falls back cleanly when IMGUI_PROTOTYPE is false",
            "[ui][ui2_overmap][overlay_kb]" )
 {
