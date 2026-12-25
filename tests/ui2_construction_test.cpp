@@ -677,4 +677,55 @@ TEST_CASE( "ui2 construction quality names use localized quality name in zh_CN",
     }
 }
 
+TEST_CASE( "ui2 construction localizes pre_flags instead of exposing raw uppercase tags",
+           "[ui][ui2_construction]" )
+{
+    namespace ranges = std::ranges;
+    construction_test_scope scope;
+
+    const auto group_reinforce_door = construction_group_str_id( "reinforce_wood_door" );
+    REQUIRE( group_reinforce_door.is_valid() );
+
+    // Unknown/mod flags fall back to lowercase readable words instead of ALL_CAPS.
+    CHECK( con_ui::pre_flag_display_name( "CUSTOM_MOD_FLAG" ) == "custom mod flag" );
+
+    if( !translations_exists_for_lang( "zh_CN" ) ) {
+        CHECK( con_ui::pre_flag_display_name( "BARRICADABLE_DOOR" ) == "barricadable door" );
+        CHECK( con_ui::pre_flag_display_name( "SUPPORTS_ROOF" ) == "roof-supporting structure" );
+        CHECK( con_ui::pre_flag_display_name( "FLAT" ) == "flat ground" );
+        CHECK( con_ui::pre_flag_display_name( "DIGGABLE" ) == "diggable ground" );
+        CHECK( con_ui::pre_flag_display_name( "MINEABLE" ) == "mineable rock" );
+        CHECK( con_ui::pre_flag_display_name( "MOUNTABLE" ) == "mountable surface" );
+        CHECK( con_ui::pre_flag_display_name( "TRANSPARENT" ) == "transparent terrain" );
+
+        const auto snapshot = con_ui::detail_snapshot_for( group_reinforce_door );
+        REQUIRE_FALSE( snapshot.stages.empty() );
+        const auto &flags = snapshot.stages.front().pre_flags;
+        REQUIRE_FALSE( flags.empty() );
+        CHECK( ranges::contains( flags, std::string( "barricadable door" ) ) );
+        CHECK_FALSE( ranges::contains( flags, std::string( "BARRICADABLE_DOOR" ) ) );
+
+        WARN( "Skipped zh_CN pre_flags check (translation files not found for lang 'zh_CN')" );
+        return;
+    }
+
+    {
+        const language_test_scope lang( "zh_CN" );
+        CHECK( con_ui::pre_flag_display_name( "BARRICADABLE_DOOR" ) == "可加固门" );
+        CHECK( con_ui::pre_flag_display_name( "SUPPORTS_ROOF" ) == "可承重屋顶结构" );
+        CHECK( con_ui::pre_flag_display_name( "FLAT" ) == "平坦地面" );
+        CHECK( con_ui::pre_flag_display_name( "DIGGABLE" ) == "可挖掘地面" );
+        CHECK( con_ui::pre_flag_display_name( "MINEABLE" ) == "可开采岩体" );
+        CHECK( con_ui::pre_flag_display_name( "MOUNTABLE" ) == "可攀爬表面" );
+        CHECK( con_ui::pre_flag_display_name( "TRANSPARENT" ) == "透光地形" );
+
+        const auto snapshot = con_ui::detail_snapshot_for( group_reinforce_door );
+        REQUIRE_FALSE( snapshot.stages.empty() );
+        const auto &flags = snapshot.stages.front().pre_flags;
+        REQUIRE_FALSE( flags.empty() );
+        CHECK( ranges::contains( flags, std::string( "可加固门" ) ) );
+        CHECK_FALSE( ranges::contains( flags, std::string( "BARRICADABLE_DOOR" ) ) );
+    }
+}
+
 #endif // TILES

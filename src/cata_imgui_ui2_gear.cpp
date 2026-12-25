@@ -156,6 +156,7 @@ ui2::gear::row_action_query g_inline_row_action_query;
 // last frame, kept for the hover regression tests.
 ui2::gear::context_menu_rect g_inline_change_side_button_rect;
 std::string g_last_disabled_tooltip;
+ui2::gear::detail_layout_metrics g_detail_layout_metrics;
 
 // Row right-click context menu. One popup id serves every row: a right click
 // selects the row, remembers the pointer and opens the menu after the detail
@@ -176,6 +177,7 @@ bool g_panel_layout_initialized = false;
 float g_panel_layout_display_w = 0.0f;
 float g_panel_layout_display_h = 0.0f;
 float g_panel_layout_workspace_top = 0.0f;
+float g_panel_layout_font_scale = 1.0f;
 
 auto context_menu_active() -> bool
 {
@@ -196,6 +198,29 @@ void clear_context_menu()
     g_row_rects.clear();
 }
 
+auto rect_from_imvec( const ImVec2 &min_pt, const ImVec2 &max_pt ) -> ui2::gear::context_menu_rect
+{
+    return { .x0 = min_pt.x, .y0 = min_pt.y, .x1 = max_pt.x, .y1 = max_pt.y };
+}
+
+auto draw_wrapped_disabled_text( const std::string &text ) -> void
+{
+    ImGui::PushStyleColor( ImGuiCol_Text, ImGui::GetStyleColorVec4( ImGuiCol_TextDisabled ) );
+    ImGui::PushTextWrapPos( 0.0f );
+    ImGui::TextUnformatted( text.c_str() );
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+}
+
+auto draw_wrapped_colored_text( const ImVec4 &color, const std::string &text ) -> void
+{
+    ImGui::PushStyleColor( ImGuiCol_Text, color );
+    ImGui::PushTextWrapPos( 0.0f );
+    ImGui::TextUnformatted( text.c_str() );
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+}
+
 auto draw_disabled_action_tooltip( const ui2::gear::row_action_item &item ) -> void
 {
     if( item.enabled || item.reason.empty() ||
@@ -203,7 +228,11 @@ auto draw_disabled_action_tooltip( const ui2::gear::row_action_item &item ) -> v
         return;
     }
     g_last_disabled_tooltip = item.reason;
-    ImGui::SetTooltip( "%s", item.reason.c_str() );
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos( ImGui::GetFontSize() * 24.0f );
+    ImGui::TextUnformatted( item.reason.c_str() );
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
 }
 
 struct gear_drag_payload {
@@ -957,6 +986,11 @@ auto last_disabled_tooltip_for_test() -> std::string
     return g_last_disabled_tooltip;
 }
 
+auto detail_layout_metrics_for_test() -> detail_layout_metrics
+{
+    return g_detail_layout_metrics;
+}
+
 auto row_rects_for_test() -> const std::vector<gear_row_rect> &
 {
     return g_row_rects;
@@ -1447,6 +1481,7 @@ void set_open( bool open )
         g_inline_row_action_query = {};
         g_inline_change_side_button_rect = {};
         g_last_disabled_tooltip.clear();
+        g_detail_layout_metrics = {};
         clear_context_menu();
     }
 }
@@ -1489,10 +1524,12 @@ void reset_session()
     g_inline_row_action_query = {};
     g_inline_change_side_button_rect = {};
     g_last_disabled_tooltip.clear();
+    g_detail_layout_metrics = {};
     g_panel_layout_initialized = false;
     g_panel_layout_display_w = 0.0f;
     g_panel_layout_display_h = 0.0f;
     g_panel_layout_workspace_top = 0.0f;
+    g_panel_layout_font_scale = 1.0f;
     clear_context_menu();
 }
 
@@ -1509,6 +1546,7 @@ void draw()
     g_row_rects.clear();
     g_inline_change_side_button_rect = {};
     g_last_disabled_tooltip.clear();
+    g_detail_layout_metrics = {};
     const bool sdl_menu_key_this_frame = g_context_menu_sdl_key_seen;
     g_context_menu_sdl_key_seen = false;
 
@@ -1523,16 +1561,18 @@ void draw()
 
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float workspace_top = ui2::shell::workspace_top();
+    const auto font_scale = std::max( 1.0f, ImGui::GetStyle().FontScaleMain );
     const ui2::layout::panel_placement placement = ui2::layout::place_panel( {
         .display = display,
         .preferred_pos = ImVec2( 980.0f, 110.0f ),
-        .preferred_size = ImVec2( 520.0f, 600.0f ),
+        .preferred_size = ImVec2( 680.0f * font_scale, 600.0f * font_scale ),
         .top = workspace_top,
     } );
     const bool layout_changed = !g_panel_layout_initialized ||
                                 g_panel_layout_display_w != display.x ||
                                 g_panel_layout_display_h != display.y ||
-                                g_panel_layout_workspace_top != workspace_top;
+                                g_panel_layout_workspace_top != workspace_top ||
+                                g_panel_layout_font_scale != font_scale;
     const ImGuiCond position_cond = layout_changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
     ImGui::SetNextWindowPos( placement.pos, position_cond );
     ImGui::SetNextWindowSize( placement.size, position_cond );
@@ -1541,6 +1581,7 @@ void draw()
         g_panel_layout_display_w = display.x;
         g_panel_layout_display_h = display.y;
         g_panel_layout_workspace_top = workspace_top;
+        g_panel_layout_font_scale = font_scale;
     }
     if( !ImGui::Begin( "装备与容器", &g_open ) ) {
         // A collapsed or title-bar-closed window never draws the table or the
@@ -1551,6 +1592,11 @@ void draw()
         ImGui::End();
         return;
     }
+    const ImVec2 main_win_pos = ImGui::GetWindowPos();
+    const ImVec2 main_win_size = ImGui::GetWindowSize();
+    g_detail_layout_metrics.window_rect = rect_from_imvec(
+            main_win_pos, ImVec2( main_win_pos.x + main_win_size.x,
+                                  main_win_pos.y + main_win_size.y ) );
 
     const int wielded_count = static_cast<int>( std::count_if( rows.begin(), rows.end(),
     []( const gear_row & row ) {
@@ -1568,12 +1614,13 @@ void draw()
         ui2::shell::open( ui2::shell::panel::aim );
     }
     ImGui::SameLine();
-    ImGui::TextDisabled( "持握 %d ｜ 穿戴 %d ｜ 背包 %d ｜ 点击选择，拖到容器可移入",
-                         wielded_count, worn_count, backpack_count );
+    draw_wrapped_disabled_text(
+        string_format( "持握 %d ｜ 穿戴 %d ｜ 背包 %d ｜ 点击选择，拖到容器可移入",
+                       wielded_count, worn_count, backpack_count ) );
     if( !g_notice.empty() ) {
-        ImGui::TextColored( g_notice_error ? ImVec4( 0.95f, 0.45f, 0.35f, 1.0f )
-                            : ImVec4( 0.55f, 0.85f, 0.55f, 1.0f ),
-                            "%s", g_notice.c_str() );
+        draw_wrapped_colored_text( g_notice_error ? ImVec4( 0.95f, 0.45f, 0.35f, 1.0f )
+                                   : ImVec4( 0.55f, 0.85f, 0.55f, 1.0f ),
+                                   g_notice );
     }
     ImGui::Separator();
 
@@ -1583,9 +1630,11 @@ void draw()
     const float keybar_height = keybar_visible ?
                                 ImGui::GetTextLineHeightWithSpacing() * 2.0f +
                                 ImGui::GetStyle().ItemSpacing.y * 4.0f : 0.0f;
+    const float total_avail_w = std::max( 1.0f, ImGui::GetContentRegionAvail().x );
+    const float list_width = std::clamp( total_avail_w * 0.36f, 200.0f, 250.0f );
     const float inner_height = std::max( 1.0f,
                                          ImGui::GetContentRegionAvail().y - keybar_height );
-    if( ImGui::BeginChild( "gear_list", ImVec2( 220.0f, inner_height ), true,
+    if( ImGui::BeginChild( "gear_list", ImVec2( list_width, inner_height ), true,
                            context_menu_active() ? ImGuiWindowFlags_NoScrollWithMouse : 0 ) ) {
         if( rows.empty() ) {
             ImGui::TextDisabled( "（没有持握或穿戴物品）" );
@@ -1650,23 +1699,49 @@ void draw()
     ImGui::SameLine();
     if( ImGui::BeginChild( "gear_detail", ImVec2( 0.0f, inner_height ), true,
                            context_menu_active() ? ImGuiWindowFlags_NoScrollWithMouse : 0 ) ) {
+        const ImVec2 detail_pos = ImGui::GetWindowPos();
+        const ImVec2 detail_size = ImGui::GetWindowSize();
+        g_detail_layout_metrics.detail_rect = rect_from_imvec(
+                detail_pos, ImVec2( detail_pos.x + detail_size.x,
+                                    detail_pos.y + detail_size.y ) );
+        const auto track_content_right = [&]() {
+            g_detail_layout_metrics.max_content_right =
+                std::max( g_detail_layout_metrics.max_content_right, ImGui::GetItemRectMax().x );
+        };
+        const ImGuiStyle &detail_style = ImGui::GetStyle();
+        const auto detail_avail_w = [&]() -> float {
+            return std::max( 1.0f, ImGui::GetContentRegionAvail().x );
+        };
+        const auto fit_button_width = [&]( const char *label, float min_w ) -> float {
+            const auto text_w = ImGui::CalcTextSize( label, nullptr, true ).x;
+            const auto needed = std::max( min_w, text_w + detail_style.FramePadding.x * 2.0f + 4.0f );
+            return std::min( detail_avail_w(), needed );
+        };
+
         if( g_selected == nullptr ) {
             ImGui::Dummy( ImVec2( 0.0f, 40.0f ) );
-            ImGui::TextDisabled( "先选中左侧装备。" );
+            draw_wrapped_disabled_text( "先选中左侧装备。" );
+            track_content_right();
         } else {
             item &it = *g_selected;
-            ImGui::TextUnformatted( plain_name( it ).c_str() );
-            ImGui::TextDisabled( "重量 %.2f kg ｜ 体积 %.2f L ｜ 内容 %zu 件",
-                                 units::to_gram( it.weight() ) / 1000.0,
-                                 units::to_milliliter( it.volume() ) / 1000.0,
-                                 contents_of( it ).size() );
+            ImGui::TextWrapped( "%s", plain_name( it ).c_str() );
+            track_content_right();
+            draw_wrapped_disabled_text(
+                string_format( "重量 %.2f kg ｜ 体积 %.2f L ｜ 内容 %zu 件",
+                               units::to_gram( it.weight() ) / 1000.0,
+                               units::to_milliliter( it.volume() ) / 1000.0,
+                               contents_of( it ).size() ) );
+            track_content_right();
             if( it.is_sided() && it.get_side() != side::BOTH ) {
                 const auto *side_text = it.get_side() == side::LEFT ? _( "左侧" ) : _( "右侧" );
-                ImGui::TextDisabled( "%s", string_format( _( "穿戴侧：%s" ), side_text ).c_str() );
+                draw_wrapped_disabled_text( string_format( _( "穿戴侧：%s" ), side_text ) );
+                track_content_right();
             }
             auto draw_move_combo = [&]() {
-                ImGui::SetNextItemWidth( 240.0f );
-                if( ImGui::BeginCombo( "移入容器", "选择目标容器（含嵌套）" ) ) {
+                draw_wrapped_disabled_text( _( "移入容器：" ) );
+                track_content_right();
+                ImGui::SetNextItemWidth( detail_avail_w() );
+                if( ImGui::BeginCombo( "##gear_move_dest", _( "选择目标容器（含嵌套）" ) ) ) {
                     std::vector<container_target> choices;
                     for( const gear_row &row : rows ) {
                         if( row.ptr == nullptr ) {
@@ -1688,9 +1763,14 @@ void draw()
                     }
                     ImGui::EndCombo();
                 }
+                g_detail_layout_metrics.move_combo_rect =
+                    rect_from_imvec( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+                track_content_right();
             };
             if( g_selected_parent != nullptr ) {
-                ImGui::TextDisabled( "位于：%s", plain_name( *g_selected_parent ).c_str() );
+                draw_wrapped_disabled_text(
+                    string_format( "位于：%s", plain_name( *g_selected_parent ) ) );
+                track_content_right();
                 ImGui::Separator();
                 const row_action_query action_query{
                     .subject = &it,
@@ -1701,26 +1781,25 @@ void draw()
                 const row_action_item *take_item =
                     gear_row_action_item( g_inline_row_actions, row_action_id::take_child );
                 const bool take_enabled = take_item != nullptr && take_item->enabled;
+                const auto *take_label = take_item != nullptr ? take_item->label.c_str() : "";
                 if( !take_enabled ) {
                     ImGui::BeginDisabled();
                 }
-                if( ImGui::Button( take_item != nullptr ? take_item->label.c_str() : "",
-                                   ImVec2( 130.0f, 0.0f ) ) ) {
+                if( ImGui::Button( take_label,
+                                   ImVec2( fit_button_width( take_label, 130.0f ), 0.0f ) ) ) {
                     activate_row_action( action_query, row_action_id::take_child );
                 }
+                track_content_right();
                 if( !take_enabled ) {
                     ImGui::EndDisabled();
-                    ImGui::TextDisabled( "%s",
-                                         take_item != nullptr ? take_item->reason.c_str() : "" );
-                } else {
-                    ImGui::SameLine();
+                    draw_wrapped_disabled_text( take_item != nullptr ? take_item->reason : "" );
+                    track_content_right();
                 }
+                ImGui::Spacing();
                 draw_move_combo();
             } else {
                 const int top_row_index = row_of( rows, &it );
                 if( top_row_index >= 0 ) {
-                    const std::string slot = rows[top_row_index].slot;
-                    const bool wielded = slot == "持握";
                     const row_action_query action_query{
                         .subject = &it,
                         .parent = nullptr,
@@ -1743,97 +1822,139 @@ void draw()
                     const auto *change_side_item =
                         gear_row_action_item( g_inline_row_actions, row_action_id::change_side );
                     ImGui::Separator();
+
+                    // Flow-wrap helper so action buttons never clip past the
+                    // detail child's right edge at 1366x768 or 125% font scale.
+                    const auto avail_row_w = detail_avail_w();
+                    auto row_used_w = 0.0f;
+                    const auto place_flow_button = [&]( float width ) {
+                        if( row_used_w > 0.0f &&
+                            row_used_w + detail_style.ItemSpacing.x + width <= avail_row_w ) {
+                            ImGui::SameLine();
+                            row_used_w += detail_style.ItemSpacing.x + width;
+                        } else {
+                            row_used_w = width;
+                        }
+                    };
+
                     if( wield_item != nullptr && wield_item->enabled ) {
-                        if( ImGui::Button( wield_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
+                        const auto btn_w = fit_button_width( wield_item->label.c_str(), 90.0f );
+                        place_flow_button( btn_w );
+                        if( ImGui::Button( wield_item->label.c_str(), ImVec2( btn_w, 0.0f ) ) ) {
                             activate_row_action( action_query, wield_item->id );
                         }
+                        track_content_right();
                     } else if( unwield_item != nullptr ) {
-                        if( ImGui::Button( unwield_item->label.c_str(),
-                                           ImVec2( 170.0f, 0.0f ) ) ) {
+                        const auto btn_w = fit_button_width( unwield_item->label.c_str(), 150.0f );
+                        place_flow_button( btn_w );
+                        if( ImGui::Button( unwield_item->label.c_str(), ImVec2( btn_w, 0.0f ) ) ) {
                             activate_row_action( action_query, unwield_item->id );
                         }
+                        track_content_right();
                     }
-                    if( wield_item != nullptr && wield_item->enabled ) {
-                        ImGui::SameLine();
-                        if( takeoff_item != nullptr && takeoff_item->enabled ) {
-                            if( ImGui::Button( takeoff_item->label.c_str(),
-                                               ImVec2( 170.0f, 0.0f ) ) ) {
-                                activate_row_action( action_query, takeoff_item->id );
-                            }
+                    if( wield_item != nullptr && wield_item->enabled &&
+                        takeoff_item != nullptr && takeoff_item->enabled ) {
+                        const auto btn_w = fit_button_width( takeoff_item->label.c_str(), 150.0f );
+                        place_flow_button( btn_w );
+                        if( ImGui::Button( takeoff_item->label.c_str(), ImVec2( btn_w, 0.0f ) ) ) {
+                            activate_row_action( action_query, takeoff_item->id );
                         }
+                        track_content_right();
                     }
                     if( wear_item != nullptr && wear_item->enabled ) {
-                        if( wielded ) {
-                            ImGui::SameLine();
-                        }
-                        if( ImGui::Button( wear_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
+                        const auto btn_w = fit_button_width( wear_item->label.c_str(), 90.0f );
+                        place_flow_button( btn_w );
+                        if( ImGui::Button( wear_item->label.c_str(), ImVec2( btn_w, 0.0f ) ) ) {
                             activate_row_action( action_query, wear_item->id );
                         }
+                        track_content_right();
                     }
+
                     ImGui::Spacing();
+                    row_used_w = 0.0f;
                     const auto use_drawn = use_item != nullptr && use_item->enabled;
                     if( use_drawn ) {
-                        if( ImGui::Button( use_item->label.c_str(), ImVec2( 90.0f, 0.0f ) ) ) {
+                        const auto btn_w = fit_button_width( use_item->label.c_str(), 90.0f );
+                        place_flow_button( btn_w );
+                        if( ImGui::Button( use_item->label.c_str(), ImVec2( btn_w, 0.0f ) ) ) {
                             activate_row_action( action_query, use_item->id );
                         }
+                        track_content_right();
                         if( ImGui::IsItemHovered() ) {
                             ImGui::SetTooltip( "暂让覆盖层给游戏原有使用界面，完成后自动恢复。" );
                         }
                     }
                     if( change_side_item != nullptr ) {
-                        if( use_drawn ) {
-                            ImGui::SameLine();
-                        }
+                        const auto btn_w = fit_button_width( change_side_item->label.c_str(), 90.0f );
+                        place_flow_button( btn_w );
                         const auto change_side_enabled = change_side_item->enabled;
                         if( !change_side_enabled ) {
                             ImGui::BeginDisabled( true );
                         }
                         if( ImGui::Button( change_side_item->label.c_str(),
-                                           ImVec2( 90.0f, 0.0f ) ) ) {
+                                           ImVec2( btn_w, 0.0f ) ) ) {
                             activate_row_action( action_query, change_side_item->id );
                         }
-                        const ImVec2 button_min = ImGui::GetItemRectMin();
-                        const ImVec2 button_max = ImGui::GetItemRectMax();
-                        g_inline_change_side_button_rect = {
-                            .x0 = button_min.x, .y0 = button_min.y,
-                            .x1 = button_max.x, .y1 = button_max.y,
-                        };
+                        g_inline_change_side_button_rect =
+                            rect_from_imvec( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+                        track_content_right();
                         if( !change_side_enabled ) {
-                            draw_disabled_action_tooltip( *change_side_item );
                             ImGui::EndDisabled();
+                            if( !context_menu_active() ) {
+                                draw_disabled_action_tooltip( *change_side_item );
+                            }
                         }
                     }
                     if( drop_item != nullptr && drop_item->enabled ) {
+                        ImGui::Spacing();
                         draw_move_combo();
                         ImGui::Spacing();
                         if( g_confirm_drop == &it ) {
-                            ImGui::TextColored( ImVec4( 0.95f, 0.45f, 0.35f, 1.0f ),
-                                                "危险丢弃：%s 已收藏或正在使用。", plain_name( it ).c_str() );
-                            if( ImGui::Button( "确认丢下", ImVec2( 100.0f, 0.0f ) ) ) {
+                            draw_wrapped_colored_text(
+                                ImVec4( 0.95f, 0.45f, 0.35f, 1.0f ),
+                                string_format( "危险丢弃：%s 已收藏或正在使用。",
+                                               plain_name( it ) ) );
+                            track_content_right();
+                            row_used_w = 0.0f;
+                            const auto confirm_w = fit_button_width( "确认丢下", 100.0f );
+                            place_flow_button( confirm_w );
+                            if( ImGui::Button( "确认丢下", ImVec2( confirm_w, 0.0f ) ) ) {
                                 activate_row_action( action_query, drop_item->id );
                             }
-                            ImGui::SameLine();
-                            if( ImGui::Button( "取消", ImVec2( 80.0f, 0.0f ) ) ) {
+                            track_content_right();
+                            const auto cancel_w = fit_button_width( "取消", 80.0f );
+                            place_flow_button( cancel_w );
+                            if( ImGui::Button( "取消", ImVec2( cancel_w, 0.0f ) ) ) {
                                 g_confirm_drop = nullptr;
                             }
-                        } else if( ImGui::Button( drop_item->label.c_str(),
-                                            ImVec2( 130.0f, 0.0f ) ) ) {
-                            activate_row_action( action_query, drop_item->id );
-                        }
-                        if( ImGui::IsItemHovered() ) {
-                            ImGui::SetTooltip( "在当前位置丢下；面板保持打开，由游戏原有掉落动作结算。" );
+                            track_content_right();
+                        } else {
+                            const auto drop_w = fit_button_width( drop_item->label.c_str(), 130.0f );
+                            if( ImGui::Button( drop_item->label.c_str(),
+                                               ImVec2( drop_w, 0.0f ) ) ) {
+                                activate_row_action( action_query, drop_item->id );
+                            }
+                            track_content_right();
+                            if( ImGui::IsItemHovered() ) {
+                                ImGui::SetTooltip( "在当前位置丢下；面板保持打开，由游戏原有掉落动作结算。" );
+                            }
                         }
                     }
                 } else {
-                    ImGui::TextDisabled( "（该物品已不在装备栏）" );
+                    draw_wrapped_disabled_text( "（该物品已不在装备栏）" );
+                    track_content_right();
                 }
             }
             ImGui::Separator();
             const std::vector<item *> kids = contents_of( it );
             if( kids.empty() ) {
-                ImGui::TextDisabled( "（这个物品不是容器，或容器为空）" );
+                draw_wrapped_disabled_text( "（这个物品不是容器，或容器为空）" );
+                g_detail_layout_metrics.empty_hint_rect =
+                    rect_from_imvec( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+                track_content_right();
             } else {
-                ImGui::TextDisabled( "容器内容（点击子物品可移动）" );
+                draw_wrapped_disabled_text( "容器内容（点击子物品可移动）" );
+                track_content_right();
                 for( item *kid : kids ) {
                     if( kid != nullptr ) {
                         draw_item_tree( *kid, &it );
@@ -1841,6 +1962,7 @@ void draw()
                 }
             }
         }
+        g_detail_layout_metrics.detail_scroll_max_x = ImGui::GetScrollMaxX();
     }
     ImGui::EndChild();
 
@@ -1929,8 +2051,8 @@ void draw()
                     const row_action_item &item = menu_items[index];
                     ImGui::BeginDisabled( !item.enabled );
                     const bool chosen = ImGui::MenuItem( item.label.c_str() );
-                    draw_disabled_action_tooltip( item );
                     ImGui::EndDisabled();
+                    draw_disabled_action_tooltip( item );
                     const ImVec2 item_min = ImGui::GetItemRectMin();
                     const ImVec2 item_max = ImGui::GetItemRectMax();
                     g_context_menu_state.items.push_back( {

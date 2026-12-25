@@ -337,7 +337,7 @@ auto build_stage_detail( const ::construction &con, int stage_number,
         stage.pre_requirement_met = constructions::has_pre_terrain_nearby( con );
     }
     for( const auto &flag : con.pre_flags ) {
-        stage.pre_flags.push_back( flag );
+        stage.pre_flags.push_back( ui2::plain_text( con_ui::pre_flag_display_name( flag ) ) );
     }
     if( !con.pre_note.empty() ) {
         stage.pre_note = ui2::plain_text( con.pre_note.translated() );
@@ -954,6 +954,130 @@ auto quality_display_name( const quality_id &id ) -> std::string
     // msgid while the JSON data adds the "tool quality name" context. Retry
     // without context before falling back to the raw English name.
     return to_translation( raw ).translated();
+}
+
+auto pre_flag_display_name( const std::string &flag ) -> std::string
+{
+    if( flag == "BARRICADABLE_DOOR" ) {
+        return _( "barricadable door" );
+    }
+    if( flag == "BARRICADABLE_DOOR_DAMAGED" ) {
+        return _( "damaged barricadable door" );
+    }
+    if( flag == "BARRICADABLE_DOOR_REINFORCED" ) {
+        return _( "reinforced barricadable door" );
+    }
+    if( flag == "BARRICADABLE_DOOR_REINFORCED_DAMAGED" ) {
+        return _( "damaged reinforced barricadable door" );
+    }
+    if( flag == "BARRICADABLE_WINDOW" ) {
+        return _( "barricadable window" );
+    }
+    if( flag == "BARRICADABLE_WINDOW_CURTAINS" ) {
+        return _( "barricadable window with curtains" );
+    }
+    if( flag == "CHIP" ) {
+        return _( "chippable stone" );
+    }
+    if( flag == "CHIP_FORTIFICATION" ) {
+        return _( "chippable fortification" );
+    }
+    if( flag == "CURRENT" ) {
+        return _( "flowing water" );
+    }
+    if( flag == "EASY_DECONSTRUCT" ) {
+        return _( "easily deconstructible" );
+    }
+    if( flag == "FLAT" ) {
+        return _( "flat ground" );
+    }
+    if( flag == "PIT_DEEP" ) {
+        return _( "deep pit" );
+    }
+    if( flag == "PIT_SHALLOW" ) {
+        return _( "shallow pit" );
+    }
+    if( flag == "ROOF" ) {
+        return _( "roofed tile" );
+    }
+    if( flag == "SMALL_PASSAGE" ) {
+        return _( "small passage" );
+    }
+    if( flag == "WALL" ) {
+        return _( "wall" );
+    }
+    if( flag == "WELDABLE_BARS" ) {
+        return _( "weldable metal bars" );
+    }
+    if( flag == "WELDABLE_DOOR" ) {
+        return _( "weldable metal door" );
+    }
+    if( flag == "SUPPORTS_ROOF" ) {
+        return _( "roof-supporting structure" );
+    }
+    if( flag == "DIGGABLE" ) {
+        return _( "diggable ground" );
+    }
+    if( flag == "MINEABLE" ) {
+        return _( "mineable rock" );
+    }
+    if( flag == "MOUNTABLE" ) {
+        return _( "mountable surface" );
+    }
+    if( flag == "TRANSPARENT" ) {
+        return _( "transparent terrain" );
+    }
+    if( flag == "FLAMMABLE" || flag == "FLAMMABLE_ASH" ) {
+        return _( "flammable terrain" );
+    }
+    if( flag == "INDOORS" ) {
+        return _( "indoors" );
+    }
+    if( flag == "PLANTABLE" ) {
+        return _( "plantable soil" );
+    }
+    if( flag == "PLOWABLE" ) {
+        return _( "plowable ground" );
+    }
+    if( flag == "SHRUB" ) {
+        return _( "shrub" );
+    }
+    if( flag == "TREE" ) {
+        return _( "tree" );
+    }
+    if( flag == "WATER" ) {
+        return _( "water" );
+    }
+    if( flag == "WINDOW" ) {
+        return _( "window" );
+    }
+    if( flag == "DOOR" ) {
+        return _( "doorway" );
+    }
+    if( flag == "NOITEM" ) {
+        return _( "no items allowed" );
+    }
+    if( flag == "NOCOLLIDE" ) {
+        return _( "non-blocking" );
+    }
+    if( flag == "ROUGH" ) {
+        return _( "rough terrain" );
+    }
+    if( flag == "SWIMMABLE" ) {
+        return _( "swimmable water" );
+    }
+    // Fallback for unknown/mod terrain flags: render lowercase words instead of
+    // screaming ALL_CAPS identifiers.
+    auto readable = std::string();
+    readable.reserve( flag.size() );
+    for( const char ch : flag ) {
+        if( ch == '_' ) {
+            readable.push_back( ' ' );
+        } else {
+            readable.push_back( static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) ) );
+        }
+    }
+    return readable;
 }
 
 auto is_open() -> bool
@@ -2277,7 +2401,13 @@ auto draw() -> void
                         }
                         flags_str += fl;
                     }
-                    ImGui::TextDisabled( _( "地形标签要求：%s" ), flags_str.c_str() );
+                    ImGui::PushStyleColor( ImGuiCol_Text,
+                                           ImGui::GetStyleColorVec4( ImGuiCol_TextDisabled ) );
+                    ImGui::PushTextWrapPos( 0.0f );
+                    ImGui::TextUnformatted(
+                        string_format( _( "地形标签要求：%s" ), flags_str ).c_str() );
+                    ImGui::PopTextWrapPos();
+                    ImGui::PopStyleColor();
                 }
                 if( !stage.pre_note.empty() ) {
                     ImGui::TextWrapped( _( "说明：%s" ), stage.pre_note.c_str() );

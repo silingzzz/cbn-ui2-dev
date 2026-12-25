@@ -312604,3 +312604,135 @@ msgstr "逐层退出（键位表→菜单→大地图）"
 #: src/cata_imgui_ui2_overmap.cpp:1026
 msgid "退出"
 msgstr "退出"
+
+#: src/cata_imgui_ui2_gear.cpp
+msgid "移入容器："
+msgstr "移入容器："
+
+#: src/cata_imgui_ui2_gear.cpp
+msgid "选择目标容器（含嵌套）"
+msgstr "选择目标容器（含嵌套）"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "barricadable door"
+msgstr "可加固门"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "damaged barricadable door"
+msgstr "受损的可加固门"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "reinforced barricadable door"
+msgstr "已加固的可封堵门"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "damaged reinforced barricadable door"
+msgstr "受损的已加固门"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "barricadable window"
+msgstr "可封堵窗户"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "barricadable window with curtains"
+msgstr "带窗帘的可封堵窗户"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "chippable stone"
+msgstr "可凿石地形"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "chippable fortification"
+msgstr "可凿加固石墙"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "flowing water"
+msgstr "流动水域"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "easily deconstructible"
+msgstr "可简易拆解"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "flat ground"
+msgstr "平坦地面"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "deep pit"
+msgstr "深坑"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "roofed tile"
+msgstr "有屋顶覆盖"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "small passage"
+msgstr "窄通道"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "weldable metal bars"
+msgstr "可焊接金属栅栏"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "weldable metal door"
+msgstr "可焊接金属门"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "roof-supporting structure"
+msgstr "可承重屋顶结构"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "diggable ground"
+msgstr "可挖掘地面"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "mineable rock"
+msgstr "可开采岩体"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "mountable surface"
+msgstr "可攀爬表面"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "transparent terrain"
+msgstr "透光地形"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "flammable terrain"
+msgstr "易燃地形"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "indoors"
+msgstr "室内"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "plantable soil"
+msgstr "可种植土壤"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "plowable ground"
+msgstr "可耕种地面"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "tree"
+msgstr "树木"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "doorway"
+msgstr "门"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "no items allowed"
+msgstr "不可放置物品"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "non-blocking"
+msgstr "无碰撞阻挡"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "rough terrain"
+msgstr "崎岖地形"
+
+#: src/cata_imgui_ui2_construction.cpp
+msgid "swimmable water"
+msgstr "可游泳水域"
