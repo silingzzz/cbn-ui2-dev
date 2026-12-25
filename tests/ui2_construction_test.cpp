@@ -621,7 +621,10 @@ TEST_CASE( "ui2 construction quality names use localized quality name in zh_CN",
 {
     construction_test_scope scope;
     const quality_id hammer( "HAMMER" );
-    REQUIRE( translations_exists_for_lang( "zh_CN" ) );
+    if( !translations_exists_for_lang( "zh_CN" ) ) {
+        WARN( "Skipped (translation files not found for lang 'zh_CN')" );
+        return;
+    }
 
     {
         const language_test_scope lang( "zh_CN" );
