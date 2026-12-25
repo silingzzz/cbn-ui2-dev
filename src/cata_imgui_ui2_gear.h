@@ -196,6 +196,10 @@ auto context_menu_open() -> bool;
 /// Test hooks: action list and query the last drawn frame's inline buttons read.
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;
 auto inline_row_action_query_for_test() -> row_action_query;
+/// Rect of the inline「换侧」button in the last drawn frame.
+auto inline_change_side_button_rect_for_test() -> context_menu_rect;
+/// Disabled-reason tooltip text emitted by the last drawn frame, empty when none.
+auto last_disabled_tooltip_for_test() -> std::string;
 
 /// Groups keep the key bar's order fixed (navigation, row actions, panel). A
 /// context change only adds or removes entries inside a group, so the line never

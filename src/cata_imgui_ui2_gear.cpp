@@ -152,6 +152,10 @@ float g_list_scroll_y = 0.0f;
 // right-click menu entry point.
 std::vector<ui2::gear::row_action_item> g_inline_row_actions;
 ui2::gear::row_action_query g_inline_row_action_query;
+// Inline "换侧" button geometry and the disabled-reason tooltip drawn in the
+// last frame, kept for the hover regression tests.
+ui2::gear::context_menu_rect g_inline_change_side_button_rect;
+std::string g_last_disabled_tooltip;
 
 // Row right-click context menu. One popup id serves every row: a right click
 // selects the row, remembers the pointer and opens the menu after the detail
@@ -190,6 +194,16 @@ void clear_context_menu()
     g_context_menu_cursor = -1;
     g_context_menu_state = {};
     g_row_rects.clear();
+}
+
+auto draw_disabled_action_tooltip( const ui2::gear::row_action_item &item ) -> void
+{
+    if( item.enabled || item.reason.empty() ||
+        !ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
+        return;
+    }
+    g_last_disabled_tooltip = item.reason;
+    ImGui::SetTooltip( "%s", item.reason.c_str() );
 }
 
 struct gear_drag_payload {
@@ -933,6 +947,16 @@ auto inline_row_action_query_for_test() -> row_action_query
     return g_inline_row_action_query;
 }
 
+auto inline_change_side_button_rect_for_test() -> context_menu_rect
+{
+    return g_inline_change_side_button_rect;
+}
+
+auto last_disabled_tooltip_for_test() -> std::string
+{
+    return g_last_disabled_tooltip;
+}
+
 auto row_rects_for_test() -> const std::vector<gear_row_rect> &
 {
     return g_row_rects;
@@ -1421,6 +1445,8 @@ void set_open( bool open )
         g_scroll_to_selection = false;
         g_inline_row_actions.clear();
         g_inline_row_action_query = {};
+        g_inline_change_side_button_rect = {};
+        g_last_disabled_tooltip.clear();
         clear_context_menu();
     }
 }
@@ -1461,6 +1487,8 @@ void reset_session()
     g_list_scroll_y = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
+    g_inline_change_side_button_rect = {};
+    g_last_disabled_tooltip.clear();
     g_panel_layout_initialized = false;
     g_panel_layout_display_w = 0.0f;
     g_panel_layout_display_h = 0.0f;
@@ -1479,6 +1507,8 @@ void draw()
         g_help_requested = true;
     }
     g_row_rects.clear();
+    g_inline_change_side_button_rect = {};
+    g_last_disabled_tooltip.clear();
     const bool sdl_menu_key_this_frame = g_context_menu_sdl_key_seen;
     g_context_menu_sdl_key_seen = false;
 
@@ -1756,18 +1786,21 @@ void draw()
                         }
                         const auto change_side_enabled = change_side_item->enabled;
                         if( !change_side_enabled ) {
-                            ImGui::BeginDisabled();
+                            ImGui::BeginDisabled( true );
                         }
                         if( ImGui::Button( change_side_item->label.c_str(),
                                            ImVec2( 90.0f, 0.0f ) ) ) {
                             activate_row_action( action_query, change_side_item->id );
                         }
+                        const ImVec2 button_min = ImGui::GetItemRectMin();
+                        const ImVec2 button_max = ImGui::GetItemRectMax();
+                        g_inline_change_side_button_rect = {
+                            .x0 = button_min.x, .y0 = button_min.y,
+                            .x1 = button_max.x, .y1 = button_max.y,
+                        };
                         if( !change_side_enabled ) {
+                            draw_disabled_action_tooltip( *change_side_item );
                             ImGui::EndDisabled();
-                            if( !change_side_item->reason.empty() &&
-                                ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
-                                ImGui::SetTooltip( "%s", change_side_item->reason.c_str() );
-                            }
                         }
                     }
                     if( drop_item != nullptr && drop_item->enabled ) {
@@ -1896,10 +1929,7 @@ void draw()
                     const row_action_item &item = menu_items[index];
                     ImGui::BeginDisabled( !item.enabled );
                     const bool chosen = ImGui::MenuItem( item.label.c_str() );
-                    if( !item.enabled && !item.reason.empty() &&
-                        ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) ) {
-                        ImGui::SetTooltip( "%s", item.reason.c_str() );
-                    }
+                    draw_disabled_action_tooltip( item );
                     ImGui::EndDisabled();
                     const ImVec2 item_min = ImGui::GetItemRectMin();
                     const ImVec2 item_max = ImGui::GetItemRectMax();

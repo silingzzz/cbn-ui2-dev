@@ -484,7 +484,8 @@ auto build_stage_detail( const ::construction &con, int stage_number,
         stage.status.status = con_ui::build_status::buildable;
         stage.status.reason.clear();
     }
-    stage.status.status_label = status_label_for( stage.status.status );
+    stage.status.status_label = remove_color_tags( status_label_for( stage.status.status ) );
+    stage.status.reason = remove_color_tags( stage.status.reason );
     return stage;
 }
 
@@ -1244,7 +1245,7 @@ auto detail_snapshot_for( const construction_group_str_id &group ) -> detail_sna
             return std::nullopt;
         }
         return enumerate_as_string( tile.src.begin(), tile.src.end(), []( const auto & src ) {
-            return string_format( "'%s'", src.second->name() );
+            return string_format( "'%s'", remove_color_tags( src.second->name() ) );
         }, enumeration_conjunction::arrow );
     };
     auto origin_opt = std::optional<std::string>();
@@ -1258,7 +1259,8 @@ auto detail_snapshot_for( const construction_group_str_id &group ) -> detail_sna
             break;
         }
     }
-    snap.origin = origin_opt.value_or( string_format( "'%s'", _( "Bright Nights" ) ) );
+    snap.origin = remove_color_tags(
+                      origin_opt.value_or( string_format( "'%s'", _( "Bright Nights" ) ) ) );
 
     auto stage_idx = 0;
     snap.stages.reserve( variants.size() );
