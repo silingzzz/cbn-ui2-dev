@@ -90,22 +90,19 @@ SDL_Renderer *g_renderer = nullptr;
 // swallow letters. The reverse matters just as much: the game translates
 // ordinary letters through SDL_EVENT_TEXT_INPUT (its KEY_DOWN path only knows
 // named keys), so leaving text input stopped after the overlay closes kills
-// every letter key on the map. sync_text_input() therefore describes whether
-// SDL text input should currently be active, not merely "the overlay wants it".
-bool g_text_input_active = false;
-
+// every letter key on the map. Query SDL's live state directly because the
+// ImGui SDL3 backend also calls SDL_StartTextInput/SDL_StopTextInput via its
+// IME handler; a private cached bool drifts as soon as ImGui toggles it.
 static void sync_text_input( bool want_text )
 {
     if( g_window == nullptr ) {
-        g_text_input_active = false;
         return;
     }
-    if( want_text && !g_text_input_active ) {
+    const auto active = SDL_TextInputActive( g_window );
+    if( want_text && !active ) {
         SDL_StartTextInput( g_window );
-        g_text_input_active = true;
-    } else if( !want_text && g_text_input_active ) {
+    } else if( !want_text && active ) {
         SDL_StopTextInput( g_window );
-        g_text_input_active = false;
     }
 }
 
@@ -747,12 +744,14 @@ void toggle()
         ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
+        // Clear world popups before recomputing text-input ownership, otherwise
+        // an open right-click menu makes want_text_input() return false here.
+        ui2::world::on_overlay_hidden();
         // The map is visible again and its game loop needs SDL text input for
         // ordinary letters; the overlay had switched it off on the way in.
         sync_text_input( want_text_input() );
         g_redraw_pending = true;
         g_mouse_passthrough = false;
-        ui2::world::on_overlay_hidden();
         for( bool &owned : g_mouse_press_owned ) {
             owned = false;
         }
@@ -821,6 +820,7 @@ void init( SDL_Window *window, SDL_Renderer *renderer )
     g_renderer = renderer;
     g_initialized = true;
     g_open = enabled_by_env;
+    sync_text_input( want_text_input() );
     DebugLog( DL::Info, DC::Main ) << "ImGui prototype: initialized";
 }
 
@@ -1689,6 +1689,11 @@ auto render( SDL_Renderer *renderer ) -> void
         g_clear_text_focus = true;
     }
     ImGui::Render();
+    // Re-assert text-input ownership after ImGui::Render()/EndFrame(): the SDL3
+    // backend's Platform_SetImeDataFn calls SDL_StopTextInput() when the last
+    // focused InputText closes, which would otherwise leave the map without
+    // SDL_EVENT_TEXT_INPUT once g_open becomes false.
+    sync_text_input( want_text_input() );
     ImGui_ImplSDLRenderer3_RenderDrawData( ImGui::GetDrawData(), renderer );
     if( trace_on() ) {
         ++g_trace.renders;
@@ -1792,7 +1797,7 @@ auto want_text_input() -> bool
     }
     // The world tile context menu is keyboard-modal too, so letters must not
     // reach the map behind it.
-    if( ui2::world::context_menu_open() ) {
+    if( g_open && ui2::world::context_menu_open() ) {
         return false;
     }
     return !want_capture_keyboard() || ui2::pickup_panel::is_open() ||

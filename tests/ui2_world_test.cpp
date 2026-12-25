@@ -1255,8 +1255,15 @@ TEST_CASE( "ui2 world catalog rejects out of bounds and hidden extra actions",
                                            hidden_npc, hidden_vehicle } ) {
         const std::vector<w::tile_action_item> items = w::world_tile_action_catalog( hidden );
         REQUIRE( items.size() == 5 );
-        CHECK( items[2].label.empty() );
-        CHECK( items[3].label.empty() );
+        // Unseen tiles must never leak terrain-specific labels (e.g. curtain/window),
+        // while still rendering stable non-empty Chinese labels for open/close.
+        CHECK( items[2].kind == w::action_kind::open );
+        CHECK( items[2].label == "开门" );
+        CHECK( items[3].kind == w::action_kind::close );
+        CHECK( items[3].label == "关门" );
+        for( const w::tile_action_item &item : items ) {
+            CHECK_FALSE( item.label.empty() );
+        }
         CHECK( std::ranges::none_of( items, []( const w::tile_action_item &item ) {
             return item.action_id == "unlock" || item.action_id == "move_up" ||
                    item.action_id == "move_down" || item.action_id == "butcher" ||
@@ -1748,6 +1755,83 @@ TEST_CASE( "ui2 world right-click menu keeps keyboard priority over a non-world 
     CHECK( ui2::shell::active() == ui2::shell::panel::gear );
     CHECK( w::selected_tile() == wall );
     CHECK_FALSE( w::has_request() );
+}
+
+TEST_CASE( "ui2 world right-click menu keeps non-empty open and close labels on visible and unseen t_floor tiles",
+           "[ui][ui2_world]" )
+{
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    world_test_scope scope;
+    const override_option keybar( "UI2_KEYBAR", "true" );
+
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+
+    const tripoint_bub_ms visible_floor = origin + tripoint_rel_ms::east();
+    here.ter_set( visible_floor, ter_id( "t_floor" ) );
+    here.furn_set( visible_floor, f_null );
+    here.i_clear( visible_floor );
+    REQUIRE( you.sees( visible_floor ) );
+
+    const tripoint_bub_ms unseen_floor = origin + tripoint_rel_ms::east() * 3;
+    here.ter_set( unseen_floor, ter_id( "t_floor" ) );
+    here.furn_set( unseen_floor, f_null );
+    here.i_clear( unseen_floor );
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    w::set_open( false );
+
+    const auto check_floor_tile = [&]( const tripoint_bub_ms &tile ) {
+        const std::vector<w::tile_action_item> catalog = w::world_tile_action_catalog( tile );
+        REQUIRE( catalog.size() >= 5 );
+        const auto open_it = std::ranges::find( catalog, w::action_kind::open,
+                                                &w::tile_action_item::kind );
+        const auto close_it = std::ranges::find( catalog, w::action_kind::close,
+                                                 &w::tile_action_item::kind );
+        REQUIRE( open_it != catalog.end() );
+        REQUIRE( close_it != catalog.end() );
+        CHECK( open_it->label == "开门" );
+        CHECK( close_it->label == "关门" );
+        CHECK( open_it->key_label == "O" );
+        CHECK( close_it->key_label == "C" );
+
+        ImGui::GetIO().MousePos = ImVec2( 640.0f, 420.0f );
+        w::on_right_click( tile );
+        runtime.render();
+        runtime.render();
+        REQUIRE( w::context_menu_open() );
+        const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+        REQUIRE( menu.valid );
+        REQUIRE( menu.items.size() == catalog.size() );
+        for( const w::context_menu_item_state &item : menu.items ) {
+            CHECK_FALSE( item.label.empty() );
+        }
+        const auto menu_open = std::ranges::find( menu.items, w::action_kind::open,
+                                                  &w::context_menu_item_state::kind );
+        const auto menu_close = std::ranges::find( menu.items, w::action_kind::close,
+                                                   &w::context_menu_item_state::kind );
+        REQUIRE( menu_open != menu.items.end() );
+        REQUIRE( menu_close != menu.items.end() );
+        CHECK( menu_open->label == "开门" );
+        CHECK( menu_close->label == "关门" );
+
+        REQUIRE( w::handle_key( SDLK_ESCAPE, false ) );
+        runtime.render();
+        runtime.render();
+        CHECK_FALSE( w::context_menu_open() );
+    };
+
+    check_floor_tile( visible_floor );
+
+    you.add_effect( efftype_id( "blind" ), 1_days );
+    you.recalc_sight_limits();
+    REQUIRE_FALSE( you.sees( unseen_floor ) );
+    check_floor_tile( unseen_floor );
 }
 
 #endif // TILES

@@ -311924,3 +311924,127 @@ msgstr "这里没有可瞄准的敌人"
 #: src/cata_imgui_ui2_world.cpp:573
 msgid "需要手持远程武器"
 msgstr "需要手持远程武器"
+
+#: data/json/construction_group.json
+msgid "Place Portable Nanofab"
+msgstr "放置便携纳米制造机"
+
+#: data/json/construction_group.json
+msgid "Build Utility Shelf"
+msgstr "建造实用货架"
+
+#: data/json/construction_group.json
+msgid "Plug In Improved Multi Cooker"
+msgstr "插电改进型多功能炊具"
+
+#: data/json/construction_group.json
+msgid "Build Dark Plastered Wooden Wall"
+msgstr "建造深色抹灰木墙"
+
+#: data/json/construction_group.json
+msgid "Plug In Firearm Repair Kit"
+msgstr "插电基础枪械修理包"
+
+#: data/json/construction_group.json
+msgid "Place Concrete Mixer"
+msgstr "放置混凝土搅拌器"
+
+#: data/json/construction_group.json
+msgid "Plug In Basic Analysis Kit"
+msgstr "插电基础实验室分析工具包"
+
+#: data/json/construction_group.json
+msgid "Plug In  Microcentrifuge"
+msgstr "插电微型离心机"
+
+#: data/json/construction_group.json
+msgid "Plug In Genome Workstation"
+msgstr "插电基因组工作台"
+
+#: data/json/construction_group.json
+msgid "Plug In Coffeemaker"
+msgstr "插电咖啡机"
+
+#: data/json/construction_group.json
+msgid "Place RV-kitchen Unit"
+msgstr "放置车载厨房"
+
+#: data/json/construction_group.json
+msgid "Plug In Hotplate"
+msgstr "插电轻便电炉"
+
+#: data/json/construction_group.json
+msgid "Plug In Microwave"
+msgstr "插电微波炉"
+
+#: data/json/construction_group.json
+msgid "Plug In Soldering Iron"
+msgstr "插电电烙铁"
+
+#: data/json/construction_group.json
+msgid "Plug In Makeshift Vacuum Sealer"
+msgstr "插电简易真空封口机"
+
+#: data/json/construction_group.json
+msgid "Build Bathtub"
+msgstr "建造浴缸"
+
+#: data/json/construction_group.json
+msgid "Build Shower Booth"
+msgstr "建造淋浴间"
+
+#: data/json/construction_group.json
+msgid "Build Sink"
+msgstr "建造水槽"
+
+#: data/json/construction_group.json
+msgid "Put Up Big Mouth Billy Bass"
+msgstr "挂上大嘴比利鲈鱼"
+
+#: data/json/furniture_and_terrain/furniture-industrial.json
+msgid "portable nanofabricator unit"
+msgstr "便携纳米制造机"
+
+#: data/json/furniture_and_terrain/terrain-walls.json
+msgid "dark plastered wooden wall"
+msgstr "深色抹灰木墙"
+
+#: data/json/furniture_and_terrain/furniture-decorative.json
+msgid "big mouth billy bass"
+msgstr "大嘴比利鲈鱼"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid firearm repair kit"
+msgstr "基础枪械修理包（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid concrete mixer"
+msgstr "混凝土搅拌器（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid coffeemaker"
+msgstr "咖啡机（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid makeshift vacuum sealer"
+msgstr "简易真空封口机（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid hotplate"
+msgstr "轻便电炉（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid microwave"
+msgstr "微波炉（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid basic analysis kit"
+msgstr "基础实验室分析工具包（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid microcentrifuge"
+msgstr "微型离心机（电网）"
+
+#: data/json/furniture_and_terrain/furniture-appliances.json
+msgid "grid genome workstation"
+msgstr "基因组工作台（电网）"

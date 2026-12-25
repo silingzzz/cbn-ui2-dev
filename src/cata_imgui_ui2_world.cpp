@@ -378,12 +378,13 @@ auto window_label( ui2::world::action_kind kind, const tripoint_bub_ms &p,
     return here.has_flag( "WINDOW", p ) ? _( "关闭窗户" ) : _( "关门" );
 }
 
-auto action_label( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> const char *
+auto generic_action_label( ui2::world::action_kind kind ) -> const char *
 {
     switch( kind ) {
         case ui2::world::action_kind::open:
+            return _( "开门" );
         case ui2::world::action_kind::close:
-            return window_label( kind, p, get_map().ter( p ).id() );
+            return _( "关门" );
         case ui2::world::action_kind::examine:
             return _( "查看" );
         case ui2::world::action_kind::pickup:
@@ -409,6 +410,17 @@ auto action_label( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> c
         case ui2::world::action_kind::none:
         default:
             return "";
+    }
+}
+
+auto action_label( ui2::world::action_kind kind, const tripoint_bub_ms &p ) -> const char *
+{
+    switch( kind ) {
+        case ui2::world::action_kind::open:
+        case ui2::world::action_kind::close:
+            return window_label( kind, p, get_map().ter( p ).id() );
+        default:
+            return generic_action_label( kind );
     }
 }
 
@@ -973,7 +985,6 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
         ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
         menu_style.WindowPadding.y * 2.0f + 36.0f );
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const float workspace_top = ui2::shell::workspace_top();
     ImVec2 menu_pos = g_context_pos;
     if( menu_pos.x + estimate.x > display.x ) {
         menu_pos.x = g_context_pos.x - estimate.x;
@@ -1219,13 +1230,15 @@ auto world_tile_action_catalog( const tripoint_bub_ms &pos ) -> std::vector<tile
         action_kind::fire,
     };
     const auto make_item = [&]( action_kind kind ) -> tile_action_item {
-        const std::string reason = action_reason_for( kind, pos );
-        const bool terrain_sensitive = kind == action_kind::open || kind == action_kind::close;
+        const auto reason = action_reason_for( kind, pos );
+        const auto terrain_sensitive = kind == action_kind::open || kind == action_kind::close;
+        const auto *label = ready && ( !terrain_sensitive || visible )
+                            ? action_label( kind, pos )
+                            : generic_action_label( kind );
         return tile_action_item{
             .kind = kind,
             .action_id = action_id_string( kind ),
-            .label = ready && ( !terrain_sensitive || visible ) ? action_label( kind, pos ) :
-                     std::string(),
+            .label = label,
             .key_label = action_key_string( kind ),
             .enabled = reason.empty(),
             .reason = reason,
