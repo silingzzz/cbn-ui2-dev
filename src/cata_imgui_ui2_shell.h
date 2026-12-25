@@ -56,6 +56,8 @@ struct topbar_layout_state {
     float max_scroll_x = 0.0f;
     bool compact = false;
     bool wrapped = false;
+    /// Bottom screen Y of the drawn bar; 0 when the bar is hidden/not drawn.
+    float bottom = 0.0f;
     panel_button_rect status_rect;
     std::vector<panel_button_rect> tab_buttons;
     std::vector<panel_button_rect> action_buttons;
@@ -67,6 +69,14 @@ void set_panel_button_observer_for_test( panel_button_observer observer );
 
 /// Last drawn shell top-bar geometry and horizontal scroll telemetry.
 auto topbar_layout_for_test() -> const topbar_layout_state &; // *NOPAD*
+
+/// Bottom screen Y of the shell top bar from the last drawn frame, or 0 when
+/// the shell bar is hidden. Business panels start below this line.
+auto topbar_bottom() -> float;
+
+/// Safe Y where every UI2 business panel must start: below the top bar with a
+/// small gap, or the normal panel margin while the shell bar is hidden.
+auto workspace_top() -> float;
 
 /// Draw the always-available console while the ImGui overlay is open.
 void draw();

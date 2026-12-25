@@ -6,6 +6,7 @@
 
 #include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_map.h"
+#include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_text.h"
 #include "cata_imgui_ui2_world.h"
 
@@ -74,9 +75,13 @@ void draw()
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float margin = ui2::layout::panel_margin;
     const float scale = std::max( 1.0f, ImGui::GetStyle().FontScaleMain );
-    const ImVec2 max_size = ui2::layout::fit_panel(
-                                display, ImVec2( 360.0f * scale, display.y - margin * 2.0f ),
-                                margin );
+    const float top = std::max( margin, ui2::shell::workspace_top() );
+    const ImVec2 max_size = ui2::layout::fit_panel_below( {
+        .display = display,
+        .requested = ImVec2( 360.0f * scale, display.y ),
+        .top = top,
+        .margin = margin,
+    } );
     const ImVec2 anchor( std::max( margin, display.x - margin ),
                          std::max( margin, display.y - margin ) );
     ImGui::SetNextWindowPos( anchor, ImGuiCond_Always, ImVec2( 1.0f, 1.0f ) );

@@ -871,11 +871,13 @@ auto draw_key_table( const ImVec2 &display ) -> void
         g_help_open_requested = false;
     }
     if( help_layer_open() || g_help_close_requested ) {
-        ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
-                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-        ImGui::SetNextWindowSize(
-            ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
-            ImGuiCond_Always );
+        const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+            .display = display,
+            .size = ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
+            .top = ui2::shell::workspace_top(),
+        } );
+        ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+        ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
         if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                     ImGuiWindowFlags_NoSavedSettings ) ) {
             ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，保持当前选格不变" ) );
@@ -971,6 +973,7 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
         ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
         menu_style.WindowPadding.y * 2.0f + 36.0f );
     const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float workspace_top = ui2::shell::workspace_top();
     ImVec2 menu_pos = g_context_pos;
     if( menu_pos.x + estimate.x > display.x ) {
         menu_pos.x = g_context_pos.x - estimate.x;
@@ -979,7 +982,9 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
         menu_pos.y = g_context_pos.y - estimate.y;
     }
     menu_pos.x = std::clamp( menu_pos.x, 0.0f, std::max( 0.0f, display.x - estimate.x ) );
-    menu_pos.y = std::clamp( menu_pos.y, 0.0f, std::max( 0.0f, display.y - estimate.y ) );
+    const float min_menu_y = ui2::shell::workspace_top();
+    menu_pos.y = std::clamp( menu_pos.y, min_menu_y,
+                             std::max( min_menu_y, display.y - estimate.y ) );
     ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
 
     if( !ImGui::BeginPopup( k_context_popup_id, ImGuiWindowFlags_NoNavInputs ) ) {
@@ -1170,6 +1175,9 @@ void on_right_click( const tripoint_bub_ms &pos )
     g_context_requested = true;
     g_context_close_requested = false;
     g_context_cursor = -1;
+    // Opening the menu turns off SDL text input for every other owner right
+    // away instead of waiting for the next frame.
+    cata_imgui::sync_text_input_to_owner();
 }
 
 void on_overlay_hidden()
@@ -1309,18 +1317,18 @@ auto preferred_panel_rect( float display_w, float display_h, float font_scale ) 
 {
     const float margin = ui2::layout::panel_margin;
     const float scale = std::max( 1.0f, font_scale );
-    const float max_h = std::max( 180.0f, display_h - 140.0f );
-    const ImVec2 size = ui2::layout::fit_panel(
-                            ImVec2( display_w, display_h ),
-                            ImVec2( 460.0f * scale, std::min( 580.0f * scale, max_h ) ),
-                            margin );
     // Place the companion panel over the map's upper-right quadrant, clear of
-    // both the character sidebar and the shell bar, clamped inside the display.
+    // the character sidebar and the shell top bar, clamped inside the display.
+    const float top = std::max( 116.0f, ui2::shell::workspace_top() );
+    const ImVec2 size = layout::fit_panel_below( {
+        .display = ImVec2( display_w, display_h ),
+        .requested = ImVec2( 460.0f * scale, 580.0f * scale ),
+        .top = top,
+        .margin = margin,
+    } );
     const float x = std::clamp( display_w - 1100.0f, margin,
                                 std::max( margin, display_w - size.x - margin ) );
-    const float y = std::clamp( 116.0f, margin,
-                                std::max( margin, display_h - size.y - margin ) );
-    return layout_rect{ .x = x, .y = y, .width = size.x, .height = size.y };
+    return layout_rect{ .x = x, .y = top, .width = size.x, .height = size.y };
 }
 
 auto last_layout() -> panel_layout

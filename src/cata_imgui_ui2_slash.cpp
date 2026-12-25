@@ -620,11 +620,13 @@ auto draw_key_table( const ImVec2 &display ) -> void
         g_help_open_requested = false;
     }
     if( help_layer_open() ) {
-        ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
-                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-        ImGui::SetNextWindowSize(
-            ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
-            ImGuiCond_Always );
+        const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+            .display = display,
+            .size = ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
+            .top = ui2::shell::workspace_top(),
+        } );
+        ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+        ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
         if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                     ImGuiWindowFlags_NoSavedSettings ) ) {
             ImGui::TextDisabled( "%s", "键位表 · Esc 关闭，不离开高级整理面板" );
@@ -2057,13 +2059,20 @@ void draw()
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float width = std::max( 1.0f, std::min( 1180.0f, display.x - 48.0f ) );
     const float height = std::max( 1.0f, std::min( 720.0f, display.y - 48.0f ) );
-    const ImVec2 pos( std::max( 8.0f, ( display.x - width ) * 0.5f ),
-                      // Nudge up: the full-width fallback bar sits directly
-                      // under the title bar, and the old header row was clicked
-                      // around this height.
-                      std::max( 8.0f, ( display.y - height ) * 0.5f - 24.0f ) );
-    ImGui::SetNextWindowPos( pos, ImGuiCond_Always );
-    ImGui::SetNextWindowSize( ImVec2( width, height ), ImGuiCond_Always );
+    const float workspace_top = ui2::shell::workspace_top();
+    const ImVec2 requested( width, height );
+    const ui2::layout::panel_placement placement = ui2::layout::place_panel( {
+        .display = display,
+        .preferred_pos = ImVec2( std::max( 8.0f, ( display.x - width ) * 0.5f ),
+                                 // Nudge up: the full-width fallback bar sits directly
+                                 // under the title bar, and the old header row was clicked
+                                 // around this height.
+                                 std::max( 8.0f, ( display.y - height ) * 0.5f - 24.0f ) ),
+        .preferred_size = requested,
+        .top = workspace_top,
+    } );
+    ImGui::SetNextWindowPos( placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( placement.size, ImGuiCond_Always );
     // The 24px upward nudge puts the full-width fallback bar under the old
     // click point without pushing the footer below the window.
     if( !ImGui::Begin( "高级整理（双栏）", &g_open, ImGuiWindowFlags_NoNavInputs ) ) {

@@ -168,6 +168,10 @@ ImVec2 g_context_menu_pos( 0.0f, 0.0f );
 int g_context_menu_cursor = -1;
 ui2::gear::gear_context_menu_state g_context_menu_state;
 std::vector<ui2::gear::gear_row_rect> g_row_rects;
+bool g_panel_layout_initialized = false;
+float g_panel_layout_display_w = 0.0f;
+float g_panel_layout_display_h = 0.0f;
+float g_panel_layout_workspace_top = 0.0f;
 
 auto context_menu_active() -> bool
 {
@@ -1402,6 +1406,11 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( open ) {
+        // Reopening after a drag or a resize must re-clamp below the shell
+        // top bar instead of keeping the old saved window position.
+        g_panel_layout_initialized = false;
+    }
     if( !open ) {
         // The F1 table and the bar belong to the closed screen; no stale request
         // may raise the table on the next open.
@@ -1452,6 +1461,10 @@ void reset_session()
     g_list_scroll_y = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
+    g_panel_layout_initialized = false;
+    g_panel_layout_display_w = 0.0f;
+    g_panel_layout_display_h = 0.0f;
+    g_panel_layout_workspace_top = 0.0f;
     clear_context_menu();
 }
 
@@ -1478,8 +1491,27 @@ void draw()
         g_confirm_drop = nullptr;
     }
 
-    ImGui::SetNextWindowPos( ImVec2( 980.0f, 110.0f ), ImGuiCond_FirstUseEver );
-    ImGui::SetNextWindowSize( ImVec2( 520.0f, 600.0f ), ImGuiCond_FirstUseEver );
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float workspace_top = ui2::shell::workspace_top();
+    const ui2::layout::panel_placement placement = ui2::layout::place_panel( {
+        .display = display,
+        .preferred_pos = ImVec2( 980.0f, 110.0f ),
+        .preferred_size = ImVec2( 520.0f, 600.0f ),
+        .top = workspace_top,
+    } );
+    const bool layout_changed = !g_panel_layout_initialized ||
+                                g_panel_layout_display_w != display.x ||
+                                g_panel_layout_display_h != display.y ||
+                                g_panel_layout_workspace_top != workspace_top;
+    const ImGuiCond position_cond = layout_changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    ImGui::SetNextWindowPos( placement.pos, position_cond );
+    ImGui::SetNextWindowSize( placement.size, position_cond );
+    if( layout_changed ) {
+        g_panel_layout_initialized = true;
+        g_panel_layout_display_w = display.x;
+        g_panel_layout_display_h = display.y;
+        g_panel_layout_workspace_top = workspace_top;
+    }
     if( !ImGui::Begin( "装备与容器", &g_open ) ) {
         // A collapsed or title-bar-closed window never draws the table or the
         // bar; drop this frame's state so a later open starts clean.
@@ -1938,11 +1970,13 @@ void draw()
     // Sized and centred from the live draw space every frame, like the item and
     // pickup tables, so a resize cannot leave it pinned off-screen.
     const ImVec2 help_display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize(
-        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
-        ImGuiCond_Always );
+    const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+        .display = help_display,
+        .size = ui2::layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        .top = ui2::shell::workspace_top(),
+    } );
+    ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
     if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                 ImGuiWindowFlags_NoSavedSettings ) ) {
         ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开装备面板" ) );

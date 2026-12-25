@@ -1112,6 +1112,15 @@ auto process_event( const SDL_Event &event ) -> bool
                 trace_key( event, route );
                 return true;
             };
+            // The world tile context menu is a top-most event layer: while it
+            // is open its keys (Esc/arrows/Enter/F1) must win over every shell
+            // business panel, even if that panel stays logically open behind
+            // the map menu.
+            if( g_open && ui2::world::context_menu_open() &&
+                ui2::world::handle_key( static_cast<int>( event.key.key ),
+                                        ( event.key.mod & SDL_KMOD_SHIFT ) != 0 ) ) {
+                return consume_key( "world_menu_key" );
+            }
             // The pickup panel is a modal re-skin of a legacy screen: every key
             // belongs to it, including letters that arrive as TEXT_INPUT later.
             if( g_open && ui2::pickup_panel::is_open() &&
@@ -1309,6 +1318,12 @@ auto process_event( const SDL_Event &event ) -> bool
                                io.WantTextInput ? 1 : 0 );
                 trace_note( note );
             }
+            // The world tile context menu owns keyboard input even when another
+            // shell panel is open behind it; never let printable text leak to
+            // that panel or the map.
+            if( g_open && ui2::world::context_menu_open() ) {
+                return true;
+            }
             if( g_open && ui2::pickup_panel::is_open() && !io.WantTextInput ) {
                 ui2::pickup_panel::handle_text( event.text.text );
                 if( trace_on() ) {
@@ -1331,11 +1346,6 @@ auto process_event( const SDL_Event &event ) -> bool
                 if( trace_on() ) {
                     ++g_trace.key_ui;
                 }
-                return true;
-            }
-            // The world tile context menu owns keyboard input even when only
-            // the shell bar is visible; never let printable text leak through.
-            if( g_open && ui2::world::context_menu_open() ) {
                 return true;
             }
             return g_open && io.WantTextInput;

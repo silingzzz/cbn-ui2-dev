@@ -10,6 +10,7 @@
 
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_layout.h"
+#include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "options.h"
 #include "translations.h"
@@ -211,8 +212,13 @@ void draw()
     // Sized from the draw space, never from a design resolution: FontScaleMain
     // grows the bounds so 125% text keeps its three groups, and the display
     // clamps them so the window never reaches past the screen edge.
-    const ImVec2 size = layout::settings_overlay_size(
-                            display, ImGui::GetStyle().FontScaleMain, g_needed_height );
+    const ImVec2 requested = layout::settings_overlay_size(
+                                 display, ImGui::GetStyle().FontScaleMain, g_needed_height );
+    const ImVec2 size = layout::fit_panel_below( {
+        .display = display,
+        .requested = requested,
+        .top = ui2::shell::workspace_top(),
+    } );
     // Bottom-right instead of centered: the item list keeps the whole upper-left
     // area usable, and this window is not modal, so a click outside it still
     // reaches the panel underneath. Pinned like the shell bar, so a display or
@@ -220,6 +226,7 @@ void draw()
     ImGui::SetNextWindowPos(
         ImVec2( display.x - layout::panel_margin, display.y - layout::panel_margin ),
         ImGuiCond_Always, ImVec2( 1.0f, 1.0f ) );
+    // Bottom-anchored; the fitted height keeps its top edge below the shell bar.
     ImGui::SetNextWindowSize( size, ImGuiCond_Always );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoMove |

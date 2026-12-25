@@ -17,6 +17,7 @@
 #include "cata_imgui.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_layout.h"
+#include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_style.h"
 #include "cata_imgui_ui2_text.h"
 #include "game.h"
@@ -40,6 +41,10 @@ bool g_state_valid = false;
 std::string g_status_msg;
 ui2::trade::list_tab g_tab = ui2::trade::list_tab::theirs;
 char g_filter[64] = "";
+bool g_panel_layout_initialized = false;
+float g_panel_layout_display_w = 0.0f;
+float g_panel_layout_display_h = 0.0f;
+float g_panel_layout_workspace_top = 0.0f;
 
 // The F1 key table is an ImGui modal owned by this panel. The event layer only
 // records the open/close request; draw() raises or dismisses the popup, and
@@ -499,6 +504,9 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( open ) {
+        g_panel_layout_initialized = false;
+    }
     if( !open ) {
         // The F1 table and the bar belong to the closed screen; no stale request
         // may raise the table on the next open.
@@ -536,6 +544,10 @@ void reset_session()
     g_list_scroll_y = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
+    g_panel_layout_initialized = false;
+    g_panel_layout_display_w = 0.0f;
+    g_panel_layout_display_h = 0.0f;
+    g_panel_layout_workspace_top = 0.0f;
     g_open_legacy_button_rect = {};
     g_legacy_trade_opener = nullptr;
     clear_context_menu();
@@ -1415,8 +1427,27 @@ void draw()
     const auto sdl_menu_key_this_frame = g_context_menu_sdl_key_seen;
     g_context_menu_sdl_key_seen = false;
 
-    ImGui::SetNextWindowPos( ImVec2( 12.0f, 132.0f ), ImGuiCond_FirstUseEver );
-    ImGui::SetNextWindowSize( ImVec2( 940.0f, 560.0f ), ImGuiCond_FirstUseEver );
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float workspace_top = ui2::shell::workspace_top();
+    const ui2::layout::panel_placement placement = ui2::layout::place_panel( {
+        .display = display,
+        .preferred_pos = ImVec2( 12.0f, 132.0f ),
+        .preferred_size = ImVec2( 940.0f, 560.0f ),
+        .top = workspace_top,
+    } );
+    const bool layout_changed = !g_panel_layout_initialized ||
+                                g_panel_layout_display_w != display.x ||
+                                g_panel_layout_display_h != display.y ||
+                                g_panel_layout_workspace_top != workspace_top;
+    const ImGuiCond position_cond = layout_changed ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    ImGui::SetNextWindowPos( placement.pos, position_cond );
+    ImGui::SetNextWindowSize( placement.size, position_cond );
+    if( layout_changed ) {
+        g_panel_layout_initialized = true;
+        g_panel_layout_display_w = display.x;
+        g_panel_layout_display_h = display.y;
+        g_panel_layout_workspace_top = workspace_top;
+    }
     if( !ImGui::Begin( "交易 (实时交互)###ui2_trade_window", &g_open ) ) {
         // A collapsed or title-bar-closed window never draws the table or the
         // bar; drop this frame's state so a later open starts clean.
@@ -1743,11 +1774,13 @@ void draw()
     // Sized and centred from the live draw space every frame, like the gear and
     // pickup tables, so a resize cannot leave it pinned off-screen.
     const ImVec2 help_display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize(
-        layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
-        ImGuiCond_Always );
+    const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+        .display = help_display,
+        .size = ui2::layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+        .top = ui2::shell::workspace_top(),
+    } );
+    ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
     if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                 ImGuiWindowFlags_NoSavedSettings ) ) {
         ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开交易面板" ) );

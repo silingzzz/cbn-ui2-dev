@@ -18,6 +18,7 @@
 #include "item.h"
 #include "item_stack.h"
 #include "locations.h"
+#include "output.h"
 #include "pickup.h"
 #include "pickup_menu.h"
 #include "pickup_token.h"
@@ -1708,4 +1709,48 @@ TEST_CASE( "pickup right-click menu leaves existing left and double click intera
     CHECK( pp::active_state()->model.row( 0 ).pick );
     CHECK_FALSE( pp::has_deferred_action() );
     pp::reset_session();
+}
+
+TEST_CASE( "pickup panel stays below the shell top bar and inside 1366x768",
+           "[pickup][pickup_panel][ui]" )
+{
+    clear_all_state();
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+    imgui_overlay_scope cleanup;
+    struct termy_scope {
+        int saved = TERMY;
+        termy_scope() {
+            TERMY = 60;
+        }
+        ~termy_scope() {
+            TERMY = saved;
+        }
+        termy_scope( const termy_scope & ) = delete;
+        auto operator=( const termy_scope & ) -> termy_scope & = delete;
+    } termy;
+    ui2::shell::set_shell_bar_visible( true );
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    runtime.render();
+    runtime.render();
+    const float workspace_top = ui2::shell::workspace_top();
+
+    pickup_panel_draw_stack stack;
+    for( int i = 0; i < 24; ++i ) {
+        stack.insert_with_return( item::spawn( "jeans" ) );
+    }
+    const auto rows = one_row_per_item( iterators_of( stack ) );
+    REQUIRE( ui2::pickup_panel::open( { .rows = rows, .rows_per_page = 10 } ) );
+    for( int i = 0; i < 4; ++i ) {
+        runtime.render();
+    }
+    ImGuiWindow *panel = ImGui::FindWindowByName( "##ui2_pickup" );
+    REQUIRE( panel != nullptr );
+    CHECK( panel->Pos.x >= -0.5f );
+    CHECK( panel->Pos.y >= workspace_top - 0.5f );
+    CHECK( panel->Pos.x + panel->Size.x <= 1366.5f );
+    CHECK( panel->Pos.y + panel->Size.y <= 768.5f );
+    ui2::pickup_panel::reset_session();
 }

@@ -767,11 +767,13 @@ auto draw_key_table( const ImVec2 &display ) -> void
         ImGui::OpenPopup( help_title.c_str() );
         g_help_open_requested = false;
     }
-    ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize(
-        layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
-        ImGuiCond_Always );
+    const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+        .display = display,
+        .size = ui2::layout::key_table_size( display, ImGui::GetStyle().FontScaleMain ),
+        .top = ui2::shell::workspace_top(),
+    } );
+    ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
     if( ImGui::BeginPopupModal( help_title.c_str(), nullptr,
                                 ImGuiWindowFlags_NoSavedSettings ) ) {
         ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开激活物品面板" ) );
@@ -2036,14 +2038,16 @@ auto draw() -> void
 
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const auto font_scale = std::max( 1.0f, ImGui::GetStyle().FontScaleMain );
-    const ImVec2 panel_size = layout::fit_panel(
-                                  display,
-                                  ImVec2( std::min( display.x * 0.88f, 980.0f * font_scale ),
-                                          std::min( display.y * 0.84f, 640.0f * font_scale ) ) );
+    const float workspace_top = ui2::shell::workspace_top();
+    const auto placement = layout::centered_panel_placement( {
+        .display = display,
+        .size = ImVec2( std::min( display.x * 0.88f, 980.0f * font_scale ),
+                        std::min( display.y * 0.84f, 640.0f * font_scale ) ),
+        .top = workspace_top,
+    } );
 
-    ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.5f ),
-                             ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-    ImGui::SetNextWindowSize( panel_size, ImGuiCond_Always );
+    ImGui::SetNextWindowPos( placement.pos, ImGuiCond_Always );
+    ImGui::SetNextWindowSize( placement.size, ImGuiCond_Always );
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse |
                                    ImGuiWindowFlags_NoSavedSettings |

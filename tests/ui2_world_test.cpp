@@ -8,6 +8,7 @@
 #include "activity_actor_definitions.h"
 #include "avatar.h"
 #include "avatar_action.h"
+#include "cached_options.h"
 #include "calendar.h"
 #include "cata_imgui.h"
 #include "cata_utility.h"
@@ -40,9 +41,14 @@
 #include "vehicle/vpart_position.h"
 
 #include <algorithm>
+#include <array>
 #include <ranges>
 #include <string>
 #include <vector>
+
+extern int fontwidth;
+extern int fontheight;
+extern int scaling_factor;
 
 /// Friend of game (see src/game.h): drives one real game::handle_action() so
 /// queued world requests execute through the production dispatcher.
@@ -131,6 +137,42 @@ struct world_imgui_test_context {
     auto valid() const -> bool {
         return context != nullptr && font_pixels != nullptr;
     }
+};
+
+/// Headless tests have no terrain window; give game::handle_action() a small
+/// virtual terrain so input_context::get_coordinates() can resolve a real map
+/// tile from a mouse pixel. Restores every global it touches on scope exit.
+struct terrain_window_scope {
+    catacurses::window saved_terrain;
+    tripoint_bub_ms saved_view;
+    bool saved_use_tiles;
+    int saved_fontwidth;
+    int saved_fontheight;
+    int saved_scaling;
+
+    terrain_window_scope( int rows, int cols, point begin, const tripoint_bub_ms &view )
+        : saved_terrain( g->w_terrain ), saved_view( g->ter_view_p ),
+          saved_use_tiles( use_tiles ), saved_fontwidth( fontwidth ),
+          saved_fontheight( fontheight ), saved_scaling( scaling_factor ) {
+        use_tiles = false;
+        fontwidth = 8;
+        fontheight = 16;
+        scaling_factor = 1;
+        g->ter_view_p = view;
+        g->w_terrain = catacurses::newwin( rows, cols, begin );
+    }
+
+    ~terrain_window_scope() {
+        g->w_terrain = saved_terrain;
+        g->ter_view_p = saved_view;
+        use_tiles = saved_use_tiles;
+        fontwidth = saved_fontwidth;
+        fontheight = saved_fontheight;
+        scaling_factor = saved_scaling;
+    }
+
+    terrain_window_scope( const terrain_window_scope & ) = delete;
+    auto operator=( const terrain_window_scope & ) -> terrain_window_scope & = delete;
 };
 
 auto find_active_window( const char *needle ) -> ImGuiWindow *
@@ -1365,6 +1407,347 @@ TEST_CASE( "ui2 world catalog pickup all and fire execute through handle_action"
             you.activity->set_to_null();
         }
     }
+}
+
+TEST_CASE( "ui2 world right-click on single-action tile opens the shared menu without examining",
+           "[ui][ui2_world][overlay_kb]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    const tripoint_bub_ms wall = origin + tripoint_rel_ms::east();
+    here.ter_set( wall, ter_id( "t_wall" ) );
+    here.furn_set( wall, f_null );
+    here.i_clear( wall );
+    REQUIRE( get_avatar().sees( wall ) );
+
+    const std::vector<w::tile_action_item> catalog = w::tile_actions_for( wall );
+    REQUIRE( catalog.size() == 5 );
+    REQUIRE( std::ranges::count_if( catalog, []( const w::tile_action_item &item ) {
+        return item.enabled;
+    } ) == 1 );
+    REQUIRE( catalog.front().kind == w::action_kind::examine );
+    REQUIRE( catalog.front().enabled );
+
+    for( const bool with_world_panel : { false, true } ) {
+        INFO( "world panel open " << with_world_panel );
+        w::set_open( false );
+        w::reset_session();
+        if( !cata_imgui::is_open() ) {
+            cata_imgui::toggle();
+        }
+        world_imgui_test_context imgui;
+        REQUIRE( imgui.valid() );
+        const override_option keybar( "UI2_KEYBAR", "true" );
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2( 1920.0f, 1080.0f );
+        const auto frame = []() {
+            ImGui::NewFrame();
+            w::draw();
+            ImGui::EndFrame();
+        };
+        w::set_open( with_world_panel );
+
+        io.MousePos = ImVec2( 400.0f, 300.0f );
+        w::on_right_click( wall );
+        frame();
+        frame();
+
+        REQUIRE( w::context_menu_open() );
+        CHECK_FALSE( w::has_request() );
+        CHECK( w::selected_tile() == wall );
+        const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+        REQUIRE( menu.valid );
+        CHECK( menu.open );
+        CHECK( menu.cancel_visible );
+        REQUIRE( menu.items.size() == catalog.size() );
+        CHECK( menu.items.front().kind == w::action_kind::examine );
+
+        // A letter shortcut must stay swallowed by the menu instead of firing
+        // the single enabled examine action behind it.
+        CHECK( w::handle_key( 'e', false ) );
+        frame();
+        frame();
+        CHECK_FALSE( w::has_request() );
+        CHECK( w::context_menu_open() );
+
+        CHECK( w::handle_key( SDLK_ESCAPE, false ) );
+        frame();
+        frame();
+        CHECK_FALSE( w::context_menu_open() );
+        CHECK( w::selected_tile() == wall );
+        CHECK_FALSE( w::has_request() );
+        cata_imgui::toggle();
+    }
+}
+
+TEST_CASE( "ui2 world real mouse right click opens the catalog menu on single-action, empty, boundary and multi-action tiles",
+           "[ui][ui2_world][overlay_kb]" )
+{
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    world_test_scope scope;
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    const override_option animations( "ANIMATIONS", "false" );
+
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    you.set_moves( 1000 );
+
+    const tripoint_bub_ms wall = origin + tripoint_rel_ms::east();
+    here.ter_set( wall, ter_id( "t_wall" ) );
+    here.furn_set( wall, f_null );
+    here.i_clear( wall );
+
+    const tripoint_bub_ms empty = origin + tripoint_rel_ms::west();
+    here.ter_set( empty, ter_id( "t_grass" ) );
+    here.furn_set( empty, f_null );
+    here.i_clear( empty );
+
+    const tripoint_bub_ms multi = origin + tripoint_rel_ms::south();
+    here.ter_set( multi, ter_id( "t_grass" ) );
+    here.furn_set( multi, f_null );
+    here.i_clear( multi );
+    here.add_item_or_charges( multi, item::spawn( "bottle_plastic" ) );
+
+    const tripoint_bub_ms boundary = origin + tripoint_rel_ms( -10, -6, 0 );
+    here.ter_set( boundary, ter_id( "t_grass" ) );
+    here.furn_set( boundary, f_null );
+    here.i_clear( boundary );
+    REQUIRE( here.inbounds( boundary ) );
+    REQUIRE( you.sees( wall ) );
+    REQUIRE( you.sees( empty ) );
+    REQUIRE( you.sees( multi ) );
+
+    const auto enabled_count = []( const tripoint_bub_ms & tile ) {
+        return std::ranges::count_if( w::tile_actions_for( tile ),
+        []( const w::tile_action_item & item ) {
+            return item.enabled;
+        } );
+    };
+    REQUIRE( enabled_count( wall ) == 1 );
+    REQUIRE( enabled_count( empty ) >= 1 );
+    REQUIRE( enabled_count( multi ) >= 2 );
+
+    // 20x12 cells at 8x16 px starting at cell row 8 keep every click point below
+    // the shell top bar and well left of the right-side world panel.
+    const terrain_window_scope terrain( 12, 20, point( 0, 8 ), origin );
+    const auto pixel_for_rel = []( int rx, int ry ) -> ImVec2 {
+        const int cell_x = 10 + rx;
+        const int cell_y = 6 + ry;
+        return ImVec2( float( cell_x * 8 + 4 ), float( 8 * 16 + cell_y * 16 + 8 ) );
+    };
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    ui2::shell::open( ui2::shell::panel::world );
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE( w::is_open() );
+    w::set_open( true );
+    runtime.render();
+    runtime.render();
+
+    struct tile_case {
+        const char *label = "";
+        tripoint_bub_ms tile;
+        int rx = 0;
+        int ry = 0;
+    };
+    const std::array<tile_case, 4> cases = { {
+        { "single_action_wall", wall, 1, 0 },
+        { "empty_tile", empty, -1, 0 },
+        { "multi_action_tile", multi, 0, 1 },
+        { "boundary_corner_tile", boundary, -10, -6 },
+    } };
+
+    for( const tile_case &entry : cases ) {
+        INFO( "tile case " << entry.label
+              << " pixel=(" << pixel_for_rel( entry.rx, entry.ry ).x << ","
+              << pixel_for_rel( entry.rx, entry.ry ).y << ")" );
+        const ImVec2 pixel = pixel_for_rel( entry.rx, entry.ry );
+
+        // Real SDL/ImGui mouse route: motion + right down/up at a map pixel.
+        // The overlay must leave map clicks to the game (process_event false).
+        const SDL_Event move = ui2_test::make_mouse_motion( runtime.window, pixel.x, pixel.y );
+        CHECK_FALSE( cata_imgui::process_event( move ) );
+        runtime.render();
+        const SDL_Event down = ui2_test::make_mouse_button(
+                                   runtime.window, true, pixel.x, pixel.y, SDL_BUTTON_RIGHT );
+        CHECK_FALSE( cata_imgui::process_event( down ) );
+        runtime.render();
+        const SDL_Event up = ui2_test::make_mouse_button(
+                                 runtime.window, false, pixel.x, pixel.y, SDL_BUTTON_RIGHT );
+        CHECK_FALSE( cata_imgui::process_event( up ) );
+        runtime.render();
+        runtime.render();
+        CHECK_FALSE( cata_imgui::want_capture_mouse() );
+        CHECK( cata_imgui::world_mouse_allowed( {
+            .synthetic = false,
+            .overlay_open = cata_imgui::is_open(),
+            .overlay_owns_mouse = cata_imgui::want_capture_mouse(),
+        } ) );
+
+        // Feed the release sdltiles emits for that world-owned right click into
+        // the production action dispatcher (ACTION_SEC_SELECT).
+        input_event click( MOUSE_BUTTON_RIGHT, input_event_t::mouse );
+        click.mouse_pos = point( static_cast<int>( pixel.x ), static_cast<int>( pixel.y ) );
+        inp_mngr.queue_input_event( click );
+        game_action_input_probe::handle_action( *g );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+
+        REQUIRE( w::context_menu_open() );
+        CHECK( w::selected_tile() == entry.tile );
+        CHECK_FALSE( w::has_request() );
+        CHECK( w::last_result().empty() );
+        CHECK_FALSE( static_cast<bool>( you.activity ) );
+        CHECK( cata_imgui::is_open() );
+        CHECK( w::is_open() );
+        const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+        REQUIRE( menu.valid );
+        CHECK( menu.open );
+        CHECK( menu.cancel_visible );
+        const std::vector<w::tile_action_item> expected = w::tile_actions_for( entry.tile );
+        REQUIRE( menu.items.size() == expected.size() );
+        for( std::size_t i = 0; i < expected.size(); ++i ) {
+            CHECK( menu.items[i].kind == expected[i].kind );
+            CHECK( menu.items[i].enabled == expected[i].enabled );
+        }
+        if( entry.tile == wall ) {
+            REQUIRE( enabled_count( entry.tile ) == 1 );
+            CHECK( menu.items.front().kind == w::action_kind::examine );
+            CHECK( menu.items.front().enabled );
+            // The single enabled examine action was not auto-executed and no
+            // SEC_SELECT look fallback ran.
+            CHECK_FALSE( w::has_request() );
+            CHECK_FALSE( static_cast<bool>( you.activity ) );
+        }
+
+        // Cancel entry is clickable through the same real ImGui mouse route and
+        // closes the menu without queueing any action.
+        const float cancel_x = menu.cancel_rect.x + menu.cancel_rect.width * 0.5f;
+        const float cancel_y = menu.cancel_rect.y + menu.cancel_rect.height * 0.5f;
+        const SDL_Event cancel_move = ui2_test::make_mouse_motion(
+                                          runtime.window, cancel_x, cancel_y );
+        CHECK( cata_imgui::process_event( cancel_move ) );
+        runtime.render();
+        const SDL_Event cancel_down = ui2_test::make_mouse_button(
+                                          runtime.window, true, cancel_x, cancel_y );
+        CHECK( cata_imgui::process_event( cancel_down ) );
+        runtime.render();
+        const SDL_Event cancel_up = ui2_test::make_mouse_button(
+                                        runtime.window, false, cancel_x, cancel_y );
+        CHECK( cata_imgui::process_event( cancel_up ) );
+        runtime.render();
+        runtime.render();
+        runtime.render();
+        CHECK_FALSE( w::context_menu_open() );
+        CHECK_FALSE( w::has_request() );
+        CHECK( w::last_result().empty() );
+        CHECK_FALSE( static_cast<bool>( you.activity ) );
+        CHECK( w::selected_tile() == entry.tile );
+    }
+}
+
+TEST_CASE( "ui2 world right-click menu keeps keyboard priority over a non-world panel behind it",
+           "[ui][ui2_world][overlay_kb]" )
+{
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    world_test_scope scope;
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    const override_option animations( "ANIMATIONS", "false" );
+
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    you.set_moves( 1000 );
+    you.wield( item::spawn( "glock_19" ) );
+    REQUIRE( you.primary_weapon().is_gun() );
+
+    const tripoint_bub_ms wall = origin + tripoint_rel_ms::east();
+    here.ter_set( wall, ter_id( "t_wall" ) );
+    here.furn_set( wall, f_null );
+    here.i_clear( wall );
+    REQUIRE( you.sees( wall ) );
+    REQUIRE( std::ranges::count_if( w::tile_actions_for( wall ),
+                                    []( const w::tile_action_item & item ) {
+        return item.enabled;
+    } ) == 1 );
+
+    const terrain_window_scope terrain( 12, 20, point( 0, 8 ), origin );
+    const ImVec2 pixel( float( 11 * 8 + 4 ), float( 8 * 16 + 6 * 16 + 8 ) );
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    ui2::shell::open( ui2::shell::panel::gear );
+    REQUIRE( ui2::shell::active() == ui2::shell::panel::gear );
+    runtime.render();
+    runtime.render();
+
+    // Real SDL right click at a map pixel outside the gear window.
+    CHECK_FALSE( cata_imgui::process_event(
+                     ui2_test::make_mouse_motion( runtime.window, pixel.x, pixel.y ) ) );
+    runtime.render();
+    CHECK_FALSE( cata_imgui::process_event(
+                     ui2_test::make_mouse_button( runtime.window, true, pixel.x, pixel.y,
+                             SDL_BUTTON_RIGHT ) ) );
+    runtime.render();
+    CHECK_FALSE( cata_imgui::process_event(
+                     ui2_test::make_mouse_button( runtime.window, false, pixel.x, pixel.y,
+                             SDL_BUTTON_RIGHT ) ) );
+    runtime.render();
+
+    input_event click( MOUSE_BUTTON_RIGHT, input_event_t::mouse );
+    click.mouse_pos = point( static_cast<int>( pixel.x ), static_cast<int>( pixel.y ) );
+    inp_mngr.queue_input_event( click );
+    game_action_input_probe::handle_action( *g );
+    runtime.render();
+    runtime.render();
+    runtime.render();
+
+    REQUIRE( w::context_menu_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::gear );
+    const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+    REQUIRE( menu.valid );
+    REQUIRE( menu.items.size() == 5 );
+    REQUIRE( menu.cursor == 0 );
+    CHECK_FALSE( w::has_request() );
+
+    // Real Down belongs to the world menu, not the gear panel behind it.
+    const SDL_Event down = ui2_test::make_key_event(
+                               runtime.window, SDL_EVENT_KEY_DOWN, SDLK_DOWN, SDL_SCANCODE_DOWN );
+    CHECK( cata_imgui::process_event( down ) );
+    runtime.render();
+    const SDL_Event down_up = ui2_test::make_key_event(
+                                  runtime.window, SDL_EVENT_KEY_UP, SDLK_DOWN, SDL_SCANCODE_DOWN );
+    cata_imgui::process_event( down_up );
+    runtime.render();
+    CHECK( w::context_menu_state_for_test().cursor == 5 );
+
+    // Real Escape closes only the world menu and leaves the gear panel open.
+    const SDL_Event esc = ui2_test::make_key_event(
+                              runtime.window, SDL_EVENT_KEY_DOWN, SDLK_ESCAPE,
+                              SDL_SCANCODE_ESCAPE );
+    CHECK( cata_imgui::process_event( esc ) );
+    runtime.render();
+    const SDL_Event esc_up = ui2_test::make_key_event(
+                                 runtime.window, SDL_EVENT_KEY_UP, SDLK_ESCAPE,
+                                 SDL_SCANCODE_ESCAPE );
+    cata_imgui::process_event( esc_up );
+    runtime.render();
+    runtime.render();
+    CHECK_FALSE( w::context_menu_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::gear );
+    CHECK( w::selected_tile() == wall );
+    CHECK_FALSE( w::has_request() );
 }
 
 #endif // TILES

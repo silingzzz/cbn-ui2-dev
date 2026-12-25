@@ -97,6 +97,7 @@ auto g_keybar_shown = std::string();
 auto g_panel_display_initialized = false;
 auto g_panel_display_w = 0.0f;
 auto g_panel_display_h = 0.0f;
+auto g_panel_workspace_top = 0.0f;
 
 // Right-click row context menu.
 auto g_context_menu_requested = false;
@@ -953,6 +954,9 @@ auto toggle() -> void
 auto set_open( bool open ) -> void
 {
     g_open = open;
+    if( open ) {
+        g_panel_display_initialized = false;
+    }
     if( !open ) {
         if( help_layer_open() ) {
             g_help_close_requested = true;
@@ -1002,6 +1006,7 @@ auto reset_session() -> void
     g_panel_display_initialized = false;
     g_panel_display_w = 0.0f;
     g_panel_display_h = 0.0f;
+    g_panel_workspace_top = 0.0f;
     g_inline_row_actions.clear();
     g_inline_row_action_query = {};
     g_detail_build_button_rect = {};
@@ -1908,18 +1913,23 @@ auto draw() -> void
 
     const auto display_size = ImGui::GetIO().DisplaySize;
     const auto panel = preferred_panel_size( display_size.x, display_size.y );
-    const auto centered_pos = ImVec2(
-                                  std::max( layout::panel_margin, ( display_size.x - panel.width ) * 0.5f ),
-                                  std::max( layout::panel_margin, ( display_size.y - panel.height ) * 0.5f ) );
+    const float workspace_top = ui2::shell::workspace_top();
+    const auto placement = layout::centered_panel_placement( {
+        .display = display_size,
+        .size = ImVec2( panel.width, panel.height ),
+        .top = workspace_top,
+    } );
     const auto display_changed = !g_panel_display_initialized ||
                                  g_panel_display_w != display_size.x ||
-                                 g_panel_display_h != display_size.y;
+                                 g_panel_display_h != display_size.y ||
+                                 g_panel_workspace_top != workspace_top;
     if( display_changed ) {
-        ImGui::SetNextWindowPos( centered_pos, ImGuiCond_Always );
-        ImGui::SetNextWindowSize( ImVec2( panel.width, panel.height ), ImGuiCond_Always );
+        ImGui::SetNextWindowPos( placement.pos, ImGuiCond_Always );
+        ImGui::SetNextWindowSize( placement.size, ImGuiCond_Always );
         g_panel_display_initialized = true;
         g_panel_display_w = display_size.x;
         g_panel_display_h = display_size.y;
+        g_panel_workspace_top = workspace_top;
     }
 
     const auto window_title = std::string( _( "施工建造" ) ) + "###ui2_construction";
@@ -2502,11 +2512,13 @@ auto draw() -> void
     }
     const auto help_display = ImGui::GetIO().DisplaySize;
     if( help_layer_open() ) {
-        ImGui::SetNextWindowPos( ImVec2( help_display.x * 0.5f, help_display.y * 0.5f ),
-                                 ImGuiCond_Always, ImVec2( 0.5f, 0.5f ) );
-        ImGui::SetNextWindowSize(
-            layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
-            ImGuiCond_Always );
+        const ui2::layout::panel_placement key_table_placement = ui2::layout::centered_panel_placement( {
+            .display = help_display,
+            .size = ui2::layout::key_table_size( help_display, ImGui::GetStyle().FontScaleMain ),
+            .top = ui2::shell::workspace_top(),
+        } );
+        ImGui::SetNextWindowPos( key_table_placement.pos, ImGuiCond_Always );
+        ImGui::SetNextWindowSize( key_table_placement.size, ImGuiCond_Always );
         if( ImGui::BeginPopupModal( help_popup_title.c_str(), nullptr,
                                     ImGuiWindowFlags_NoSavedSettings ) ) {
             ImGui::TextDisabled( "%s", _( "键位表 · Esc 关闭，不离开施工建造面板" ) );

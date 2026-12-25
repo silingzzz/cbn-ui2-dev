@@ -1,3 +1,4 @@
+#include "cata_imgui_ui2_layout.h"
 #include "cata_imgui_ui2_shell.h"
 
 #if defined( TILES )
@@ -42,6 +43,7 @@ namespace
 bool g_shell_bar_visible = true;
 panel_button_observer g_panel_button_observer = nullptr;
 topbar_layout_state g_topbar_layout;
+constexpr float k_topbar_workspace_gap = 4.0f;
 
 struct topbar_tab_spec {
     const char *label = "";
@@ -117,6 +119,25 @@ auto panel_name( panel p ) -> const char *
         default:
             return "无";
     }
+}
+
+auto status_label_for( panel p ) -> std::string
+{
+    return std::string( "│ 当前：" ) + panel_name( p );
+}
+
+/// Widest "当前：X" label any panel selection can produce. Reserving this fixed
+/// slot keeps every tab/button rect independent of which panel is open.
+auto reserved_status_width() -> float
+{
+    float width = 0.0f;
+    for( panel p : { panel::none, panel::aim, panel::gear, panel::activate,
+                     panel::slash, panel::craft, panel::construction, panel::messages,
+                     panel::zone, panel::world, panel::missions, panel::trade,
+                     panel::vehicle, panel::character, panel::pickup } ) {
+        width = std::max( width, measure_visible_text( status_label_for( p ).c_str() ) );
+    }
+    return width;
 }
 
 
@@ -473,6 +494,21 @@ auto topbar_layout_for_test() -> const topbar_layout_state & // *NOPAD*
     return g_topbar_layout;
 }
 
+auto topbar_bottom() -> float
+{
+    if( !g_shell_bar_visible || !g_topbar_layout.valid ) {
+        return 0.0f;
+    }
+    return g_topbar_layout.bottom;
+}
+
+auto workspace_top() -> float
+{
+    const float bottom = topbar_bottom();
+    return bottom > 0.0f ? bottom + k_topbar_workspace_gap :
+           layout::panel_margin;
+}
+
 void reset_session()
 {
     g_shell_bar_visible = true;
@@ -543,7 +579,7 @@ void draw()
         const auto *close_all_label = "全部关闭";
         const auto *hide_label = "隐藏 (F10)";
 
-        const float status_w = measure_visible_text( status_label.c_str() );
+        const float status_slot_w = reserved_status_width();
         const float std_pad_x = style.FramePadding.x;
         const float std_spacing_x = style.ItemSpacing.x;
         const float cmp_pad_x = std::min( style.FramePadding.x, 5.0f );
@@ -592,7 +628,7 @@ void draw()
                 }
                 sum += w;
             }
-            sum += opts.spacing_x + status_w;
+            sum += opts.spacing_x + status_slot_w;
             sum += opts.spacing_x + metrics.settings_w;
             sum += opts.spacing_x + metrics.close_w;
             sum += opts.spacing_x + metrics.hide_w;
@@ -654,10 +690,21 @@ void draw()
             draw_panel_button( k_topbar_tabs[i].label, k_topbar_tabs[i].target, w, button_height );
         }
 
-        place_item( status_w );
+        const float status_w = place_item( status_slot_w );
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled( "%s", status_label.c_str() );
         g_topbar_layout.status_rect = rect_from_last_item( panel::none );
+        // The label slot is reserved at the widest possible name so the tabs
+        // and the right-side action buttons never depend on which panel is
+        // open. SameLine() anchors the next item on the last item's right edge,
+        // so consume the unused part of the slot with a Dummy instead of
+        // letting the settings button hug the shorter actual text.
+        const float status_text_w = measure_visible_text( status_label.c_str() );
+        const float status_pad_w = std::max( 0.0f, status_w - status_text_w );
+        if( status_pad_w > 0.0f ) {
+            ImGui::SameLine( 0.0f, 0.0f );
+            ImGui::Dummy( ImVec2( status_pad_w, ImGui::GetTextLineHeight() ) );
+        }
 
         // The shell bar is reachable from every panel, so this one entry must
         // keep working while any panel is open. It opens the same overlay the
@@ -707,6 +754,7 @@ void draw()
         g_topbar_layout.window_y = win_pos.y;
         g_topbar_layout.window_width = win_size.x;
         g_topbar_layout.window_height = win_size.y;
+        g_topbar_layout.bottom = win_pos.y + win_size.y;
         g_topbar_layout.scroll_x = ImGui::GetScrollX();
         g_topbar_layout.max_scroll_x = ImGui::GetScrollMaxX();
     }
