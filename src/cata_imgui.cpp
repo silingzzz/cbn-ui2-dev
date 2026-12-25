@@ -1067,7 +1067,7 @@ auto process_event( const SDL_Event &event ) -> bool
     // that only delivers KEY_DOWN. Consume them here, wake the overlay and open
     // the same panel the game binding would.
     if( !g_open && !guarded_key_down && event.type == SDL_EVENT_KEY_DOWN &&
-        g_legacy_popup_depth == 0 && g != nullptr ) {
+        g_legacy_popup_depth == 0 && g != nullptr && ui2::is_enabled() ) {
         const ui2::shell::hotkey_event hidden_event{
             .sdl_key = static_cast<int>( event.key.key ),
             .text_input = false,
@@ -1086,6 +1086,18 @@ auto process_event( const SDL_Event &event ) -> bool
             trace_key( event, "shell_hidden_hotkey" );
             return true;
         }
+    }
+    if( g_swallow_text_scancode >= 0 &&
+        ( event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING ) ) {
+        // The paired text event of a hidden-shell hotkey already consumed at
+        // KEY_DOWN must be dropped before the ImGui backend queues it, or the
+        // character would leak into the panel opened by that key.
+        g_swallow_text_scancode = -1;
+        if( trace_on() ) {
+            ++g_trace.key_ui;
+            trace_note( "swallow_hidden_hotkey_text" );
+        }
+        return true;
     }
     ImGui_ImplSDL3_ProcessEvent( to_feed );
     if( trace_on() ) {
@@ -1343,15 +1355,6 @@ auto process_event( const SDL_Event &event ) -> bool
         }
         case SDL_EVENT_TEXT_INPUT:
         case SDL_EVENT_TEXT_EDITING:
-            if( g_swallow_text_scancode >= 0 ) {
-                // The paired text event of a hidden-shell hotkey already
-                // consumed at KEY_DOWN must not type into the opened panel.
-                g_swallow_text_scancode = -1;
-                if( trace_on() ) {
-                    ++g_trace.key_ui;
-                }
-                return true;
-            }
             // Text entry is governed by WantTextInput, which is narrower than
             // WantCaptureKeyboard (a focused button wants keys, not characters).
             // Ordinary letters reach the game through this path, so trace it

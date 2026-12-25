@@ -455,7 +455,7 @@ TEST_CASE( "ui2 shell real mouse click on the top bar opens the task panel",
     CHECK( msn::is_open() );
 }
 
-TEST_CASE( "ui2 character bracket key opens traits tab from hidden overlay",
+TEST_CASE( "ui2 character bracket key dispatches ACTION_MUTATIONS to traits tab",
            "[ui][ui2_character][overlay_kb]" )
 {
     real_event_scope scope;
@@ -488,6 +488,20 @@ TEST_CASE( "ui2 character bracket key opens traits tab from hidden overlay",
     const SDL_Event key_up = ui2_test::make_key_event( runtime.window,
                             SDL_EVENT_KEY_UP, '[', SDL_SCANCODE_LEFTBRACKET );
     CHECK( cata_imgui::process_event( key_up ) );
+
+    // Real keybinding lookup + game::handle_action dispatch for the "[" text
+    // input event production receives for the [ key still opens traits too.
+    ui2::shell::return_to_game();
+    runtime.render();
+    REQUIRE_FALSE( cata_imgui::is_open() );
+    input_event bracket( '[', input_event_t::keyboard );
+    bracket.text = "[";
+    inp_mngr.queue_input_event( bracket );
+    game_action_input_probe::handle_action( *g );
+    REQUIRE( chr::is_open() );
+    CHECK( chr::current_tab() == chr::tab_kind::traits );
+    CHECK( cata_imgui::is_open() );
+    CHECK_FALSE( ui2::shell::is_shell_bar_visible() );
     runtime.render();
     runtime.render();
     runtime.render();
@@ -1405,6 +1419,20 @@ TEST_CASE( "hidden overlay restores SDL text input and routes slash and activate
         runtime.render();
         REQUIRE_FALSE( cata_imgui::is_open() );
         CHECK( SDL_TextInputActive( runtime.window ) );
+
+        input_event slash_ev( '/', input_event_t::keyboard );
+        slash_ev.text = "/";
+        inp_mngr.queue_input_event( slash_ev );
+        game_action_input_probe::handle_action( *g );
+        runtime.render();
+        CHECK( cata_imgui::is_open() );
+        CHECK( ui2::slash::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::slash );
+
+        ui2::shell::return_to_game();
+        runtime.render();
+        REQUIRE_FALSE( cata_imgui::is_open() );
+        CHECK( SDL_TextInputActive( runtime.window ) );
     }
 
     // Real 'a' key path while open=0: opens the UI2 activate panel both with an
@@ -1427,6 +1455,23 @@ TEST_CASE( "hidden overlay restores SDL text input and routes slash and activate
         const SDL_Event a_up = ui2_test::make_key_event( runtime.window,
                                SDL_EVENT_KEY_UP, SDLK_A, SDL_SCANCODE_A );
         CHECK( cata_imgui::process_event( a_up ) );
+        runtime.render();
+        CHECK( cata_imgui::is_open() );
+        CHECK( ui2::activate::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::activate );
+        if( with_item ) {
+            CHECK_FALSE( ui2::activate::entries().empty() );
+        }
+
+        ui2::shell::return_to_game();
+        runtime.render();
+        REQUIRE_FALSE( cata_imgui::is_open() );
+        CHECK( SDL_TextInputActive( runtime.window ) );
+
+        input_event a_ev( 'a', input_event_t::keyboard );
+        a_ev.text = "a";
+        inp_mngr.queue_input_event( a_ev );
+        game_action_input_probe::handle_action( *g );
         runtime.render();
         CHECK( cata_imgui::is_open() );
         CHECK( ui2::activate::is_open() );
@@ -1478,6 +1523,43 @@ TEST_CASE( "hidden overlay key-down hotkeys wake UI2 panels without text input",
         runtime.render();
     };
 
+    // Negative guards: unshifted 8 is a movement key, never the construction
+    // panel; Shift turns `/`, `I` and `[` into help/compare/ammo bindings.
+    CHECK_FALSE( key_down( SDLK_8, SDL_SCANCODE_8 ) );
+    key_up( SDLK_8, SDL_SCANCODE_8 );
+    CHECK_FALSE( cata_imgui::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::none );
+
+    // Construction respects the same in-vehicle guard as ACTION_CONSTRUCT.
+    {
+        const bool saved_in_vehicle = get_avatar().in_vehicle;
+        get_avatar().in_vehicle = true;
+        CHECK_FALSE( key_down( SDLK_8, SDL_SCANCODE_8, SDL_KMOD_SHIFT ) );
+        key_up( SDLK_8, SDL_SCANCODE_8, SDL_KMOD_SHIFT );
+        CHECK_FALSE( cata_imgui::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::none );
+        get_avatar().in_vehicle = saved_in_vehicle;
+    }
+
+    struct blocked_hotkey_case {
+        SDL_Keycode key;
+        SDL_Scancode scancode;
+        SDL_Keymod mod;
+    };
+    const std::array<blocked_hotkey_case, 4> blocked = { {
+            { SDLK_SLASH, SDL_SCANCODE_SLASH, SDL_KMOD_SHIFT },
+            { SDLK_QUESTION, SDL_SCANCODE_SLASH, SDL_KMOD_SHIFT },
+            { SDLK_I, SDL_SCANCODE_I, SDL_KMOD_SHIFT },
+            { SDLK_LEFTBRACKET, SDL_SCANCODE_LEFTBRACKET, SDL_KMOD_SHIFT },
+        } };
+    for( const blocked_hotkey_case &test : blocked ) {
+        INFO( "blocked key=" << static_cast<int>( test.key ) );
+        CHECK_FALSE( key_down( test.key, test.scancode, test.mod ) );
+        key_up( test.key, test.scancode, test.mod );
+        CHECK_FALSE( cata_imgui::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::none );
+    }
+
     // `/` opens the UI2 advanced inventory from open=0.
     CHECK( key_down( SDLK_SLASH, SDL_SCANCODE_SLASH ) );
     CHECK( cata_imgui::is_open() );
@@ -1485,15 +1567,18 @@ TEST_CASE( "hidden overlay key-down hotkeys wake UI2 panels without text input",
     CHECK( ui2::shell::active() == ui2::shell::panel::slash );
 
     // The paired text event a physical keyboard emits for the same press is
-    // swallowed instead of typing into the panel that just opened.
+    // swallowed before the ImGui backend and never reaches the panel search.
     {
         SDL_Event slash_text{};
         slash_text.type = SDL_EVENT_TEXT_INPUT;
         slash_text.text.windowID = SDL_GetWindowID( runtime.window );
         slash_text.text.text = "/";
         CHECK( cata_imgui::process_event( slash_text ) );
+        CHECK( ImGui::GetIO().InputQueueCharacters.Size == 0 );
         runtime.render();
         CHECK( ui2::slash::is_open() );
+        CHECK( ui2::slash::filter_text_for_test( 0 ).empty() );
+        CHECK( ui2::slash::filter_text_for_test( 1 ).empty() );
     }
     key_up( SDLK_SLASH, SDL_SCANCODE_SLASH );
 
@@ -1503,16 +1588,45 @@ TEST_CASE( "hidden overlay key-down hotkeys wake UI2 panels without text input",
     CHECK_FALSE( ui2::slash::is_open() );
     CHECK_FALSE( cata_imgui::is_open() );
 
+    // Existing handle_action route still opens the same panel.
+    {
+        input_event slash_ev( '/', input_event_t::keyboard );
+        slash_ev.text = "/";
+        inp_mngr.queue_input_event( slash_ev );
+        game_action_input_probe::handle_action( *g );
+        runtime.render();
+        CHECK( cata_imgui::is_open() );
+        CHECK( ui2::slash::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::slash );
+        ui2::shell::return_to_game();
+        runtime.render();
+        REQUIRE_FALSE( cata_imgui::is_open() );
+    }
+
     // Plain `a` opens the UI2 activate panel from the same hidden state.
     CHECK( key_down( SDLK_A, SDL_SCANCODE_A ) );
     CHECK( cata_imgui::is_open() );
     CHECK( ui2::activate::is_open() );
     CHECK( ui2::shell::active() == ui2::shell::panel::activate );
     key_up( SDLK_A, SDL_SCANCODE_A );
-    REQUIRE( make_key_press( runtime, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE ) );
+    ui2::shell::return_to_game();
     runtime.render();
-    CHECK_FALSE( ui2::activate::is_open() );
-    CHECK_FALSE( cata_imgui::is_open() );
+    REQUIRE_FALSE( cata_imgui::is_open() );
+
+    // Existing handle_action route still opens the activate panel.
+    {
+        input_event a_ev( 'a', input_event_t::keyboard );
+        a_ev.text = "a";
+        inp_mngr.queue_input_event( a_ev );
+        game_action_input_probe::handle_action( *g );
+        runtime.render();
+        CHECK( cata_imgui::is_open() );
+        CHECK( ui2::activate::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::activate );
+        ui2::shell::return_to_game();
+        runtime.render();
+        REQUIRE_FALSE( cata_imgui::is_open() );
+    }
 
     // Other default direct-panel hotkeys take the same hidden->open path.
     struct hidden_hotkey_case {
@@ -1542,6 +1656,49 @@ TEST_CASE( "hidden overlay key-down hotkeys wake UI2 panels without text input",
         runtime.render();
         CHECK_FALSE( cata_imgui::is_open() );
     }
+}
+
+TEST_CASE( "hidden overlay hotkeys do not intercept when IMGUI_PROTOTYPE is false",
+           "[ui][overlay_kb][slash][ui2_activate]" )
+{
+    real_event_scope scope;
+    const override_option animations( "ANIMATIONS", "false" );
+    const override_option ui2_off( "IMGUI_PROTOTYPE", "false" );
+    const override_option keybar_opt( "UI2_KEYBAR", "true" );
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+    CHECK_FALSE( ui2::is_enabled() );
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    REQUIRE( make_key_press( runtime, SDLK_F10, SDL_SCANCODE_F10 ) );
+    REQUIRE_FALSE( cata_imgui::is_open() );
+
+    const auto key_down = [&]( SDL_Keycode key, SDL_Scancode scancode ) -> bool {
+        const SDL_Event event = ui2_test::make_key_event( runtime.window,
+                                 SDL_EVENT_KEY_DOWN, key, scancode );
+        const bool consumed = cata_imgui::process_event( event );
+        runtime.render();
+        return consumed;
+    };
+    const auto key_up = [&]( SDL_Keycode key, SDL_Scancode scancode ) -> void {
+        const SDL_Event event = ui2_test::make_key_event( runtime.window,
+                               SDL_EVENT_KEY_UP, key, scancode );
+        cata_imgui::process_event( event );
+    };
+
+    CHECK_FALSE( key_down( SDLK_SLASH, SDL_SCANCODE_SLASH ) );
+    key_up( SDLK_SLASH, SDL_SCANCODE_SLASH );
+    CHECK_FALSE( cata_imgui::is_open() );
+    CHECK_FALSE( ui2::slash::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::none );
+
+    CHECK_FALSE( key_down( SDLK_A, SDL_SCANCODE_A ) );
+    key_up( SDLK_A, SDL_SCANCODE_A );
+    CHECK_FALSE( cata_imgui::is_open() );
+    CHECK_FALSE( ui2::activate::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::none );
 }
 
 #endif // TILES

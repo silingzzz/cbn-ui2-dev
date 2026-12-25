@@ -32717,7 +32717,7 @@ msgstr "平整"
 
 #: data/json/tool_qualities.json
 msgid "hammering"
-msgstr "锤打"
+msgstr "锤击"
 
 #: data/json/tool_qualities.json
 msgid "fine hammering"

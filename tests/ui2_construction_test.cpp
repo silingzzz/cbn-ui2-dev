@@ -45,6 +45,30 @@ const auto cat_furn = construction_category_id( "FURN" );
 const auto cat_workshop = construction_category_id( "WORKSHOP" );
 const auto skill_fabrication = skill_id( "fabrication" );
 
+struct language_test_scope {
+    std::string saved_option;
+    std::string saved_effective;
+
+    explicit language_test_scope( const std::string &lang_id )
+        : saved_option( get_option<std::string>( "USE_LANG" ) )
+        , saved_effective( get_language().id ) {
+        get_options().get_option( "USE_LANG" ).setValue( lang_id );
+        set_language();
+    }
+
+    ~language_test_scope() {
+        // The fallback language id "en" is not a selectable option value; use
+        // en_US to reload the English catalog before restoring the raw option.
+        const std::string restore_lang = saved_effective == "en" ? "en_US" : saved_effective;
+        get_options().get_option( "USE_LANG" ).setValue( restore_lang );
+        set_language();
+        get_options().get_option( "USE_LANG" ).setValue( saved_option );
+    }
+
+    language_test_scope( const language_test_scope & ) = delete;
+    auto operator=( const language_test_scope & ) -> language_test_scope & = delete;
+};
+
 struct construction_test_scope {
     time_point saved_turn;
     std::set<construction_group_str_id> saved_favorites;
@@ -597,38 +621,24 @@ TEST_CASE( "ui2 construction quality names use localized quality name in zh_CN",
 {
     construction_test_scope scope;
     const quality_id hammer( "HAMMER" );
-    CHECK_FALSE( con_ui::quality_display_name( hammer ).empty() );
-    CHECK( con_ui::quality_display_name( hammer ) != hammer.str() );
+    REQUIRE( translations_exists_for_lang( "zh_CN" ) );
 
-    if( !translations_exists_for_lang( "zh_CN" ) ) {
-        WARN( "Skipping localized quality assertion (zh_CN catalog not built)" );
-        return;
-    }
-    const std::string old_lang = get_option<std::string>( "USE_LANG" );
-    std::string localized;
-    con_ui::detail_snapshot snapshot;
     {
-        const override_option lang_opt( "USE_LANG", "zh_CN" );
-        set_language();
-        localized = con_ui::quality_display_name( hammer );
-        CHECK( localized != "hammering" );
-        CHECK( localized == to_translation( "hammering" ).translated() );
+        const language_test_scope lang( "zh_CN" );
+        CHECK( con_ui::quality_display_name( hammer ) == "锤击" );
+        CHECK( con_ui::quality_display_name( hammer ) != "hammering" );
 
         add_item_to_avatar( "hammer", 1 );
         add_item_to_avatar( "saw", 1 );
         add_item_to_avatar( "wood_sheet", 2 );
         add_item_to_avatar( "2x4", 4 );
         add_item_to_avatar( "nail", 24 );
-        snapshot = con_ui::detail_snapshot_for( group_build_crate );
+        const con_ui::detail_snapshot snapshot = con_ui::detail_snapshot_for( group_build_crate );
+        REQUIRE_FALSE( snapshot.stages.empty() );
+        REQUIRE_FALSE( snapshot.stages.front().qualities.empty() );
+        CHECK( snapshot.stages.front().qualities.front().name == "锤击" );
+        CHECK( snapshot.stages.front().qualities.front().required_level == 2 );
     }
-    {
-        const override_option restore_lang( "USE_LANG", old_lang );
-        set_language();
-    }
-    REQUIRE_FALSE( snapshot.stages.empty() );
-    REQUIRE_FALSE( snapshot.stages.front().qualities.empty() );
-    CHECK( snapshot.stages.front().qualities.front().name == localized );
-    CHECK( snapshot.stages.front().qualities.front().required_level == 2 );
 }
 
 #endif // TILES
