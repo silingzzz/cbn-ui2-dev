@@ -1406,6 +1406,11 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( open ) {
+        // Reopening after a drag or a resize must re-clamp below the shell
+        // top bar instead of keeping the old saved window position.
+        g_panel_layout_initialized = false;
+    }
     if( !open ) {
         // The F1 table and the bar belong to the closed screen; no stale request
         // may raise the table on the next open.

@@ -690,10 +690,21 @@ void draw()
             draw_panel_button( k_topbar_tabs[i].label, k_topbar_tabs[i].target, w, button_height );
         }
 
-        place_item( status_slot_w );
+        const float status_w = place_item( status_slot_w );
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled( "%s", status_label.c_str() );
         g_topbar_layout.status_rect = rect_from_last_item( panel::none );
+        // The label slot is reserved at the widest possible name so the tabs
+        // and the right-side action buttons never depend on which panel is
+        // open. SameLine() anchors the next item on the last item's right edge,
+        // so consume the unused part of the slot with a Dummy instead of
+        // letting the settings button hug the shorter actual text.
+        const float status_text_w = measure_visible_text( status_label.c_str() );
+        const float status_pad_w = std::max( 0.0f, status_w - status_text_w );
+        if( status_pad_w > 0.0f ) {
+            ImGui::SameLine( 0.0f, 0.0f );
+            ImGui::Dummy( ImVec2( status_pad_w, ImGui::GetTextLineHeight() ) );
+        }
 
         // The shell bar is reachable from every panel, so this one entry must
         // keep working while any panel is open. It opens the same overlay the

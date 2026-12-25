@@ -1753,6 +1753,9 @@ void toggle()
 
 void set_open( bool open )
 {
+    if( open ) {
+        g_panel_layout_initialized = false;
+    }
     if( open && !g_open ) {
         g_focus_pending = true;
         // Same reset as toggle(): a reopened panel always shows every row.

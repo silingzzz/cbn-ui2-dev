@@ -504,6 +504,9 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( open ) {
+        g_panel_layout_initialized = false;
+    }
     if( !open ) {
         // The F1 table and the bar belong to the closed screen; no stale request
         // may raise the table on the next open.

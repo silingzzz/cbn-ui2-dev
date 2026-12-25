@@ -1279,8 +1279,15 @@ void draw()
     state.model.set_hotkeys( ctxt.get_available_single_char_hotkeys( pickup::all_hotkey_chars() ) );
 
     const float workspace_top = std::max( ui2::layout::panel_margin, ui2::shell::workspace_top() );
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const ImVec2 max_size = ui2::layout::fit_panel_below( {
+        .display = display,
+        .requested = display,
+        .top = workspace_top,
+    } );
     ImGui::SetNextWindowPos( ImVec2( ui2::layout::panel_margin, workspace_top ),
                              ImGuiCond_Always, ImVec2( 0.0f, 0.0f ) );
+    ImGui::SetNextWindowSizeConstraints( ImVec2( 0.0f, 0.0f ), max_size );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoResize |
                                    ImGuiWindowFlags_NoMove |

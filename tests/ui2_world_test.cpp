@@ -1654,4 +1654,100 @@ TEST_CASE( "ui2 world real mouse right click opens the catalog menu on single-ac
     }
 }
 
+TEST_CASE( "ui2 world right-click menu keeps keyboard priority over a non-world panel behind it",
+           "[ui][ui2_world][overlay_kb]" )
+{
+    ui2_test::cata_imgui_runtime_fixture runtime( 1920, 1080 );
+    REQUIRE( runtime.valid() );
+    world_test_scope scope;
+    const override_option keybar( "UI2_KEYBAR", "true" );
+    const override_option animations( "ANIMATIONS", "false" );
+
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    you.set_moves( 1000 );
+    you.wield( item::spawn( "glock_19" ) );
+    REQUIRE( you.primary_weapon().is_gun() );
+
+    const tripoint_bub_ms wall = origin + tripoint_rel_ms::east();
+    here.ter_set( wall, ter_id( "t_wall" ) );
+    here.furn_set( wall, f_null );
+    here.i_clear( wall );
+    REQUIRE( you.sees( wall ) );
+    REQUIRE( std::ranges::count_if( w::tile_actions_for( wall ),
+                                    []( const w::tile_action_item & item ) {
+        return item.enabled;
+    } ) == 1 );
+
+    const terrain_window_scope terrain( 12, 20, point( 0, 8 ), origin );
+    const ImVec2 pixel( float( 11 * 8 + 4 ), float( 8 * 16 + 6 * 16 + 8 ) );
+
+    if( !cata_imgui::is_open() ) {
+        cata_imgui::toggle();
+    }
+    ui2::shell::open( ui2::shell::panel::gear );
+    REQUIRE( ui2::shell::active() == ui2::shell::panel::gear );
+    runtime.render();
+    runtime.render();
+
+    // Real SDL right click at a map pixel outside the gear window.
+    CHECK_FALSE( cata_imgui::process_event(
+                     ui2_test::make_mouse_motion( runtime.window, pixel.x, pixel.y ) ) );
+    runtime.render();
+    CHECK_FALSE( cata_imgui::process_event(
+                     ui2_test::make_mouse_button( runtime.window, true, pixel.x, pixel.y,
+                             SDL_BUTTON_RIGHT ) ) );
+    runtime.render();
+    CHECK_FALSE( cata_imgui::process_event(
+                     ui2_test::make_mouse_button( runtime.window, false, pixel.x, pixel.y,
+                             SDL_BUTTON_RIGHT ) ) );
+    runtime.render();
+
+    input_event click( MOUSE_BUTTON_RIGHT, input_event_t::mouse );
+    click.mouse_pos = point( static_cast<int>( pixel.x ), static_cast<int>( pixel.y ) );
+    inp_mngr.queue_input_event( click );
+    game_action_input_probe::handle_action( *g );
+    runtime.render();
+    runtime.render();
+    runtime.render();
+
+    REQUIRE( w::context_menu_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::gear );
+    const w::world_context_menu_state &menu = w::context_menu_state_for_test();
+    REQUIRE( menu.valid );
+    REQUIRE( menu.items.size() == 5 );
+    REQUIRE( menu.cursor == 0 );
+    CHECK_FALSE( w::has_request() );
+
+    // Real Down belongs to the world menu, not the gear panel behind it.
+    const SDL_Event down = ui2_test::make_key_event(
+                               runtime.window, SDL_EVENT_KEY_DOWN, SDLK_DOWN, SDL_SCANCODE_DOWN );
+    CHECK( cata_imgui::process_event( down ) );
+    runtime.render();
+    const SDL_Event down_up = ui2_test::make_key_event(
+                                  runtime.window, SDL_EVENT_KEY_UP, SDLK_DOWN, SDL_SCANCODE_DOWN );
+    cata_imgui::process_event( down_up );
+    runtime.render();
+    CHECK( w::context_menu_state_for_test().cursor == 5 );
+
+    // Real Escape closes only the world menu and leaves the gear panel open.
+    const SDL_Event esc = ui2_test::make_key_event(
+                              runtime.window, SDL_EVENT_KEY_DOWN, SDLK_ESCAPE,
+                              SDL_SCANCODE_ESCAPE );
+    CHECK( cata_imgui::process_event( esc ) );
+    runtime.render();
+    const SDL_Event esc_up = ui2_test::make_key_event(
+                                 runtime.window, SDL_EVENT_KEY_UP, SDLK_ESCAPE,
+                                 SDL_SCANCODE_ESCAPE );
+    cata_imgui::process_event( esc_up );
+    runtime.render();
+    runtime.render();
+    CHECK_FALSE( w::context_menu_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::gear );
+    CHECK( w::selected_tile() == wall );
+    CHECK_FALSE( w::has_request() );
+}
+
 #endif // TILES

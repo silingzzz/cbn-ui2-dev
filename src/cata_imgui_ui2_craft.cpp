@@ -506,6 +506,9 @@ void toggle()
 void set_open( bool open )
 {
     g_open = open;
+    if( open ) {
+        g_panel_display_initialized = false;
+    }
     if( !open ) {
         if( confirm_layer_open() ) {
             g_confirm_close_requested = true;

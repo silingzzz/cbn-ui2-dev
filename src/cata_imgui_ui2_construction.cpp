@@ -954,6 +954,9 @@ auto toggle() -> void
 auto set_open( bool open ) -> void
 {
     g_open = open;
+    if( open ) {
+        g_panel_display_initialized = false;
+    }
     if( !open ) {
         if( help_layer_open() ) {
             g_help_close_requested = true;

@@ -973,6 +973,7 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
         ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
         menu_style.WindowPadding.y * 2.0f + 36.0f );
     const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float workspace_top = ui2::shell::workspace_top();
     ImVec2 menu_pos = g_context_pos;
     if( menu_pos.x + estimate.x > display.x ) {
         menu_pos.x = g_context_pos.x - estimate.x;
@@ -981,7 +982,9 @@ auto draw_context_menu( bool sdl_menu_key_this_frame ) -> void
         menu_pos.y = g_context_pos.y - estimate.y;
     }
     menu_pos.x = std::clamp( menu_pos.x, 0.0f, std::max( 0.0f, display.x - estimate.x ) );
-    menu_pos.y = std::clamp( menu_pos.y, 0.0f, std::max( 0.0f, display.y - estimate.y ) );
+    const float min_menu_y = ui2::shell::workspace_top();
+    menu_pos.y = std::clamp( menu_pos.y, min_menu_y,
+                             std::max( min_menu_y, display.y - estimate.y ) );
     ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
 
     if( !ImGui::BeginPopup( k_context_popup_id, ImGuiWindowFlags_NoNavInputs ) ) {
@@ -1172,6 +1175,9 @@ void on_right_click( const tripoint_bub_ms &pos )
     g_context_requested = true;
     g_context_close_requested = false;
     g_context_cursor = -1;
+    // Opening the menu turns off SDL text input for every other owner right
+    // away instead of waiting for the next frame.
+    cata_imgui::sync_text_input_to_owner();
 }
 
 void on_overlay_hidden()

@@ -22,8 +22,10 @@
 #include "cata_imgui.h"
 #include "cata_imgui_ui2.h"
 #include "cata_imgui_ui2_activate.h"
+#include "cata_imgui_ui2_aim.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_construction.h"
+#include "cata_imgui_ui2_map.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_shell.h"
 #include "cata_imgui_ui2_slash.h"
@@ -2404,10 +2406,17 @@ TEST_CASE( "ui2 shell panels and subwindows stay inside the workspace at 1366x76
         int width = 0;
         int height = 0;
     };
-    for( const display_case display : { display_case{ 1366, 768 }, display_case{ 1024, 600 } } ) {
+    for( const display_case display : { display_case{ 1920, 1080 }, display_case{ 1366, 768 },
+                                        display_case{ 1024, 600 } } ) {
         INFO( "display " << display.width << "x" << display.height );
         slash_ux_scope scope;
-        prepare_world();
+        struct ground_reset {
+            ~ground_reset() {
+                ui2::aim::set_ground_open_for_test( false );
+                ui2::mapview::clear_hover();
+            }
+        } ground_guard;
+        const tripoint_bub_ms center = prepare_world();
         ui2_test::cata_imgui_runtime_fixture runtime( display.width, display.height );
         REQUIRE( runtime.valid() );
         ui2::shell::set_shell_bar_visible( true );
@@ -2472,11 +2481,23 @@ TEST_CASE( "ui2 shell panels and subwindows stay inside the workspace at 1366x76
         };
 
         for( const panel_case &entry : cases ) {
+            if( entry.panel == ui2::shell::panel::aim ) {
+                ui2::aim::set_ground_open_for_test( true );
+            }
             ui2::shell::open( entry.panel );
             runtime.render();
             runtime.render();
             runtime.render();
             check_panel_window( entry.window_needle, entry.window_needle );
+            if( entry.panel == ui2::shell::panel::aim ) {
+                ImGuiWindow *ground = find_slash_active_window( "##aim_ground" );
+                INFO( "display " << display.width << "x" << display.height
+                      << " aim_ground window" );
+                REQUIRE( ground != nullptr );
+                CHECK( ground->Pos.y >= workspace_top - 0.5f );
+                CHECK( ground->Pos.y + ground->Size.y <= display.height + 0.5f );
+                ui2::aim::set_ground_open_for_test( false );
+            }
 
             // F1 opens the panel's own key-table subwindow through the real
             // event router; it must stay below the top bar and on screen too.
@@ -2495,6 +2516,25 @@ TEST_CASE( "ui2 shell panels and subwindows stay inside the workspace at 1366x76
         }
 
         ui2::shell::close_all();
+        runtime.render();
+        runtime.render();
+        // Move the real pointer over the map so the shell bar no longer owns
+        // mouse input, then verify the hover card also stays below the bar.
+        const SDL_Event away = ui2_test::make_mouse_motion( runtime.window,
+                                static_cast<float>( display.width ) * 0.5f,
+                                static_cast<float>( display.height ) * 0.6f );
+        cata_imgui::process_event( away );
+        ui2::mapview::set_hover( center );
+        runtime.render();
+        runtime.render();
+        ImGuiWindow *hover = find_slash_active_window( "##map_hover" );
+        INFO( "display " << display.width << "x" << display.height << " map_hover" );
+        REQUIRE( hover != nullptr );
+        CHECK( hover->Pos.y >= workspace_top - 0.5f );
+        CHECK( hover->Pos.x + hover->Size.x <= display.width + 0.5f );
+        CHECK( hover->Pos.y + hover->Size.y <= display.height + 0.5f );
+        ui2::mapview::clear_hover();
+
         ui2::settings::set_open( true );
         runtime.render();
         runtime.render();
@@ -2539,7 +2579,10 @@ TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x108
         const ui2::shell::topbar_layout_state &initial = ui2::shell::topbar_layout_for_test();
         REQUIRE( initial.valid );
         REQUIRE( initial.tab_buttons.size() == 13 );
+        REQUIRE( initial.action_buttons.size() == 3 );
         const std::vector<ui2::shell::panel_button_rect> reference = initial.tab_buttons;
+        const std::vector<ui2::shell::panel_button_rect> reference_actions =
+            initial.action_buttons;
         std::vector<float> status_widths;
         status_widths.push_back( initial.status_rect.width );
 
@@ -2551,6 +2594,7 @@ TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x108
                 ui2::shell::topbar_layout_for_test();
             REQUIRE( layout.valid );
             REQUIRE( layout.tab_buttons.size() == reference.size() );
+            REQUIRE( layout.action_buttons.size() == reference_actions.size() );
             status_widths.push_back( layout.status_rect.width );
             for( std::size_t i = 0; i < reference.size(); ++i ) {
                 INFO( "display " << display.width << "x" << display.height
@@ -2560,6 +2604,17 @@ TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x108
                 CHECK( std::abs( layout.tab_buttons[i].y - reference[i].y ) < 0.5f );
                 CHECK( std::abs( layout.tab_buttons[i].width - reference[i].width ) < 0.5f );
                 CHECK( std::abs( layout.tab_buttons[i].height - reference[i].height ) < 0.5f );
+            }
+            for( std::size_t i = 0; i < reference_actions.size(); ++i ) {
+                INFO( "display " << display.width << "x" << display.height
+                      << " action button " << i << " active panel "
+                      << static_cast<int>( active_panel ) );
+                CHECK( std::abs( layout.action_buttons[i].x - reference_actions[i].x ) < 0.5f );
+                CHECK( std::abs( layout.action_buttons[i].y - reference_actions[i].y ) < 0.5f );
+                CHECK( std::abs( layout.action_buttons[i].width -
+                                 reference_actions[i].width ) < 0.5f );
+                CHECK( std::abs( layout.action_buttons[i].height -
+                                 reference_actions[i].height ) < 0.5f );
             }
         }
         const auto [min_status, max_status] =
@@ -2572,6 +2627,55 @@ TEST_CASE( "ui2 shell tab rectangles stay fixed across active panels at 1920x108
                      reference.front().x, reference.front().x + reference.front().width,
                      reference.back().x, reference.back().x + reference.back().width,
                      *min_status, *max_status, panels.size() );
+    }
+}
+
+TEST_CASE( "ui2 shell draggable panels re-clamp below the top bar when reopened",
+           "[ui][ui2_shell][overlay_kb]" )
+{
+    slash_ux_scope scope;
+    prepare_world();
+    ui2_test::cata_imgui_runtime_fixture runtime( 1366, 768 );
+    REQUIRE( runtime.valid() );
+    ui2::shell::set_shell_bar_visible( true );
+    runtime.render();
+    runtime.render();
+    const float workspace_top = ui2::shell::workspace_top();
+
+    struct panel_case {
+        ui2::shell::panel panel = ui2::shell::panel::none;
+        const char *window_needle = "";
+    };
+    const std::array<panel_case, 5> cases = { {
+        { ui2::shell::panel::aim, "新版 AIM" },
+        { ui2::shell::panel::gear, "装备与容器" },
+        { ui2::shell::panel::trade, "交易 (实时交互)" },
+        { ui2::shell::panel::craft, "制作" },
+        { ui2::shell::panel::construction, "施工建造" },
+    } };
+    for( const panel_case &entry : cases ) {
+        INFO( "panel " << entry.window_needle );
+        ui2::shell::open( entry.panel );
+        runtime.render();
+        runtime.render();
+        ImGuiWindow *panel = find_slash_active_window( entry.window_needle );
+        INFO( "panel " << entry.window_needle );
+        REQUIRE( panel != nullptr );
+        // Simulate the player dragging the window above the top bar.
+        ImGui::SetWindowPos( panel, ImVec2( panel->Pos.x, 0.0f ), ImGuiCond_Always );
+        runtime.render();
+        panel = find_slash_active_window( entry.window_needle );
+        REQUIRE( panel != nullptr );
+        CHECK( panel->Pos.y < workspace_top - 1.0f );
+
+        // Close/reopen the same panel: the reopen must re-clamp below the bar.
+        ui2::shell::open( entry.panel );
+        runtime.render();
+        runtime.render();
+        panel = find_slash_active_window( entry.window_needle );
+        REQUIRE( panel != nullptr );
+        CHECK( panel->Pos.y >= workspace_top - 0.5f );
+        CHECK( panel->Pos.y + panel->Size.y <= 768.5f );
     }
 }
 #endif
