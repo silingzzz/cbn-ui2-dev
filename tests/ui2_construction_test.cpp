@@ -21,12 +21,15 @@
 #include "construction_group.h"
 #include "game.h"
 #include "item.h"
+#include "language.h"
 #include "map/map.h"
 #include "map/mapdata.h"
 #include "map_helpers.h"
+#include "options.h"
 #include "options_helpers.h"
 #include "player_helpers.h"
 #include "state_helpers.h"
+#include "translations.h"
 #include "type_id.h"
 #include "ui2_runtime_fixture.h"
 #include "uistate.h"
@@ -41,6 +44,30 @@ const auto group_nanofab = construction_group_str_id( "place_nanofab_portable" )
 const auto cat_furn = construction_category_id( "FURN" );
 const auto cat_workshop = construction_category_id( "WORKSHOP" );
 const auto skill_fabrication = skill_id( "fabrication" );
+
+struct language_test_scope {
+    std::string saved_option;
+    std::string saved_effective;
+
+    explicit language_test_scope( const std::string &lang_id )
+        : saved_option( get_option<std::string>( "USE_LANG" ) )
+        , saved_effective( get_language().id ) {
+        get_options().get_option( "USE_LANG" ).setValue( lang_id );
+        set_language();
+    }
+
+    ~language_test_scope() {
+        // The fallback language id "en" is not a selectable option value; use
+        // en_US to reload the English catalog before restoring the raw option.
+        const std::string restore_lang = saved_effective == "en" ? "en_US" : saved_effective;
+        get_options().get_option( "USE_LANG" ).setValue( restore_lang );
+        set_language();
+        get_options().get_option( "USE_LANG" ).setValue( saved_option );
+    }
+
+    language_test_scope( const language_test_scope & ) = delete;
+    auto operator=( const language_test_scope & ) -> language_test_scope & = delete;
+};
 
 struct construction_test_scope {
     time_point saved_turn;
@@ -221,6 +248,10 @@ TEST_CASE( "ui2 construction build status, disabled reasons, and detail breakdow
     CHECK_FALSE( stage_missing.time_text.empty() );
     CHECK( ranges::all_of( stage_missing.skills, &con_ui::skill_requirement_entry::satisfied ) );
     CHECK( ranges::all_of( stage_missing.qualities, &con_ui::quality_requirement_entry::satisfied ) );
+    REQUIRE_FALSE( stage_missing.qualities.empty() );
+    CHECK( stage_missing.qualities.front().name ==
+           con_ui::quality_display_name( quality_id( "HAMMER" ) ) );
+    CHECK( stage_missing.qualities.front().required_level == 2 );
     auto saw_partial_nail = false;
     for( const auto &grp : stage_missing.components ) {
         for( const auto &choice : grp.choices ) {
@@ -582,6 +613,31 @@ TEST_CASE( "ui2 construction row and detail titles use localized construction_gr
         CHECK( row->name == expected );
         const auto detail = con_ui::detail_snapshot_for( group );
         CHECK( detail.name == expected );
+    }
+}
+
+TEST_CASE( "ui2 construction quality names use localized quality name in zh_CN",
+           "[ui][ui2_construction]" )
+{
+    construction_test_scope scope;
+    const quality_id hammer( "HAMMER" );
+    REQUIRE( translations_exists_for_lang( "zh_CN" ) );
+
+    {
+        const language_test_scope lang( "zh_CN" );
+        CHECK( con_ui::quality_display_name( hammer ) == "锤击" );
+        CHECK( con_ui::quality_display_name( hammer ) != "hammering" );
+
+        add_item_to_avatar( "hammer", 1 );
+        add_item_to_avatar( "saw", 1 );
+        add_item_to_avatar( "wood_sheet", 2 );
+        add_item_to_avatar( "2x4", 4 );
+        add_item_to_avatar( "nail", 24 );
+        const con_ui::detail_snapshot snapshot = con_ui::detail_snapshot_for( group_build_crate );
+        REQUIRE_FALSE( snapshot.stages.empty() );
+        REQUIRE_FALSE( snapshot.stages.front().qualities.empty() );
+        CHECK( snapshot.stages.front().qualities.front().name == "锤击" );
+        CHECK( snapshot.stages.front().qualities.front().required_level == 2 );
     }
 }
 

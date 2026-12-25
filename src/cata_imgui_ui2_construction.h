@@ -46,6 +46,11 @@ auto should_use_ui2( bool option_enabled, bool runtime_initialized ) -> bool;
 /// ImGui runtime is initialized.
 auto should_use_ui2() -> bool;
 
+/// Localized tool-quality name for construction requirement display. Falls
+/// back to the contextless catalog msgid when a locale catalog omits the JSON
+/// "tool quality name" context, so translations still reach the panel.
+auto quality_display_name( const quality_id &id ) -> std::string;
+
 /// Panel lifecycle.
 auto is_open() -> bool;
 auto toggle() -> void;
