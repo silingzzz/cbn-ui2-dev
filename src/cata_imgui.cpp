@@ -766,8 +766,11 @@ void toggle()
         ui2::shell::set_shell_bar_visible( true );
         g_mouse_passthrough = ui2::world::is_open();
     } else {
-        // Clear world/shell popups before recomputing text-input ownership, otherwise
-        // an open right-click menu or help modal makes want_text_input() return false here.
+        // Clear world/shell popups and E/R modal panels before recomputing text-input
+        // ownership, so both the F10 key and the topbar "隐藏 (F10)" button leave a
+        // clean state.
+        ui2::consume::on_overlay_hidden();
+        ui2::read::on_overlay_hidden();
         ui2::world::on_overlay_hidden();
         ui2::shell::on_overlay_hidden();
         // The map is visible again and its game loop needs SDL text input for

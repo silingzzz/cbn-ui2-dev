@@ -691,6 +691,7 @@ class panel_engine
         using context_menu_rect = consume_common::context_menu_rect;
         using row_rect = consume_common::row_rect;
         using detail_action_rect = consume_common::detail_action_rect;
+        using tab_rect = consume_common::tab_rect;
         using context_menu_item_state = consume_common::context_menu_item_state;
         using context_menu_state = consume_common::context_menu_state;
         using key_group = consume_common::key_group;
@@ -966,7 +967,6 @@ class panel_engine
                 return;
             }
             tab = new_tab;
-            request_tab_select = true;
             rebuild_visible( true );
             ensure_focus_valid();
         }
@@ -1469,7 +1469,7 @@ class panel_engine
 
         auto native_nav_allowed() const -> bool
         {
-            return help_layer_open() || context_menu_active();
+            return help_layer_open();
         }
 
         auto focus_order() -> std::vector<focus_slot>
@@ -1786,6 +1786,7 @@ class panel_engine
             const auto sdl_menu_key_this_frame = context_menu_sdl_key_seen;
             context_menu_sdl_key_seen = false;
             drawn_focus_ring = false;
+            tab_rects.clear();
             row_rects.clear();
             detail_action_rects.clear();
             list_clip_rect = {};
@@ -1811,6 +1812,7 @@ class panel_engine
             auto keep_open = true;
             auto frame_cancel = false;
             auto frame_detail_handled = false;
+            auto frame_tab_handled = false;
             std::optional<entry_info> frame_primary_entry;
             const auto title = Traits::window_title();
             if( !ImGui::Begin( title.c_str(), &keep_open, flags ) ) {
@@ -1843,37 +1845,66 @@ class panel_engine
             ui2::interaction::hover_cursor( ui2::interaction::cursor::hand );
             draw_focus_ring( focus == focus_slot::close_button );
 
-            // Category tab bar.
+            // Category tab bar: rendered with explicit tab buttons instead of
+            // ImGui::BeginTabItem, which sets ImGuiButtonFlags_AllowOverlap and
+            // drops any single click whose press arrives before a prior hover
+            // frame has latched HoveredIdPreviousFrame.
             {
                 const ImVec2 tabs_min = ImGui::GetCursorScreenPos();
-                const std::string tabs_id = std::string( "##ui2_" ) + Traits::id_name() + "_tabs";
-                if( ImGui::BeginTabBar( tabs_id.c_str() ) ) {
-                    const std::array<category_tab, 4> tabs = {
-                        category_tab::all,
-                        static_cast<category_tab>( 1 ),
-                        static_cast<category_tab>( 2 ),
-                        static_cast<category_tab>( 3 ),
-                    };
-                    for( const category_tab tab_item : tabs ) {
-                        ImGuiTabItemFlags tab_flags = ImGuiTabItemFlags_None;
-                        if( request_tab_select && tab == tab_item ) {
-                            tab_flags |= ImGuiTabItemFlags_SetSelected;
-                        }
-                        if( ImGui::BeginTabItem( Traits::tab_label( tab_item ), nullptr, tab_flags ) ) {
-                            if( !request_tab_select && tab != tab_item ) {
-                                tab = tab_item;
-                                rebuild_visible( true );
-                                ensure_focus_valid();
-                            }
-                            ImGui::EndTabItem();
-                        }
-                        ui2::interaction::hover_cursor( ui2::interaction::cursor::hand );
+                const std::array<category_tab, 4> tabs = {
+                    category_tab::all,
+                    static_cast<category_tab>( 1 ),
+                    static_cast<category_tab>( 2 ),
+                    static_cast<category_tab>( 3 ),
+                };
+                const ImVec4 col_tab = ImGui::GetStyleColorVec4( ImGuiCol_Tab );
+                const ImVec4 col_tab_hovered = ImGui::GetStyleColorVec4( ImGuiCol_TabHovered );
+                const ImVec4 col_tab_selected = ImGui::GetStyleColorVec4( ImGuiCol_TabSelected );
+                auto tabs_max_x = tabs_min.x;
+                auto tabs_max_y = tabs_min.y;
+                for( std::size_t idx = 0; idx < tabs.size(); ++idx ) {
+                    if( idx > 0 ) {
+                        ImGui::SameLine( 0.0f, 4.0f );
                     }
-                    request_tab_select = false;
-                    ImGui::EndTabBar();
+                    const category_tab tab_item = tabs[idx];
+                    const bool selected_tab = tab == tab_item;
+                    const char *label = Traits::tab_label( tab_item );
+                    const auto tab_id = string_format( "%s###ui2_%s_tab_%d", label,
+                                                       Traits::id_name(),
+                                                       static_cast<int>( tab_item ) );
+                    ImGui::PushStyleColor( ImGuiCol_Button,
+                                           selected_tab ? col_tab_selected : col_tab );
+                    ImGui::PushStyleColor( ImGuiCol_ButtonHovered, col_tab_hovered );
+                    ImGui::PushStyleColor( ImGuiCol_ButtonActive, col_tab_selected );
+                    const auto clicked = ImGui::Button( tab_id.c_str() );
+                    ImGui::PopStyleColor( 3 );
+                    ui2::interaction::hover_cursor( ui2::interaction::cursor::hand );
+                    const ImVec2 btn_min = ImGui::GetItemRectMin();
+                    const ImVec2 btn_max = ImGui::GetItemRectMax();
+                    tabs_max_x = std::max( tabs_max_x, btn_max.x );
+                    tabs_max_y = std::max( tabs_max_y, btn_max.y );
+                    if( selected_tab ) {
+                        ImGui::GetWindowDrawList()->AddRectFilled(
+                            ImVec2( btn_min.x, btn_max.y - 2.0f ), btn_max,
+                            ImGui::GetColorU32( style::accent ) );
+                    }
+                    tab_rects.push_back( {
+                        .tab_index = static_cast<int>( tab_item ),
+                        .label = label,
+                        .selected = selected_tab,
+                        .rect = rect_from_imvec( btn_min, btn_max ),
+                    } );
+                    if( clicked ) {
+                        focus = focus_slot::tabs;
+                        filter_focused = false;
+                        set_tab( tab_item );
+                        frame_tab_handled = true;
+                    }
                 }
-                const ImVec2 tabs_max( ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x,
-                                       ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y );
+                const ImVec2 tabs_max(
+                    std::max( tabs_max_x,
+                              ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x ),
+                    tabs_max_y );
                 if( focus == focus_slot::tabs ) {
                     draw_focus_rect( tabs_min, tabs_max );
                 }
@@ -2174,10 +2205,10 @@ class panel_engine
                 ImGui::TextWrapped( "%s", keybar_shown.c_str() );
             }
 
-            resolve_queued_mouse_clicks( action_query, frame_primary_entry, frame_detail_handled );
-
             draw_context_menu( sdl_menu_key_this_frame, frame_primary_entry );
             draw_key_table( display );
+            resolve_queued_mouse_clicks( action_query, frame_primary_entry,
+                                         frame_detail_handled, frame_tab_handled );
 
             ImGui::End();
 
@@ -2196,6 +2227,11 @@ class panel_engine
         auto detail_action_rects_for_test() const -> const std::vector<detail_action_rect> &
         {
             return detail_action_rects;
+        }
+
+        auto tab_rects_for_test() const -> const std::vector<tab_rect> &
+        {
+            return tab_rects;
         }
 
         auto context_menu_state_for_test() const -> const context_menu_state &
@@ -2245,8 +2281,11 @@ class panel_engine
 
         enum class hit_button_kind : std::uint8_t {
             none = 0,
+            category_tab,
             inline_primary,
             detail_action,
+            context_menu_item,
+            context_menu_cancel,
         };
 
         struct hit_button_target {
@@ -2272,7 +2311,6 @@ class panel_engine
         std::string applied_filter;
         bool filter_focused = false;
         bool request_filter_focus = false;
-        bool request_tab_select = false;
         focus_slot focus = focus_slot::list;
         bool focus_sync = false;
         bool drawn_focus_ring = false;
@@ -2292,6 +2330,7 @@ class panel_engine
         int context_menu_cursor = -1;
         row_action_query context_menu_query;
         context_menu_state menu_state;
+        std::vector<tab_rect> tab_rects;
         std::vector<row_rect> row_rects;
         std::vector<detail_action_rect> detail_action_rects;
         context_menu_rect list_clip_rect;
@@ -2330,6 +2369,7 @@ class panel_engine
             context_menu_cursor = -1;
             context_menu_query = {};
             menu_state = {};
+            tab_rects.clear();
             row_rects.clear();
             detail_action_rects.clear();
             list_clip_rect = {};
@@ -2346,7 +2386,6 @@ class panel_engine
             help_popup_id = 0;
             filter_focused = false;
             request_filter_focus = false;
-            request_tab_select = false;
             focus = focus_slot::list;
             focus_sync = false;
             drawn_focus_ring = false;
@@ -2530,7 +2569,6 @@ class panel_engine
                 return false;
             }
             tab = next;
-            request_tab_select = true;
             scroll_to_selection = true;
             rebuild_visible( true );
             ensure_focus_valid();
@@ -2613,8 +2651,45 @@ class panel_engine
                    x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1;
         }
 
+        auto hit_test_context_menu( float x, float y ) const -> hit_button_target
+        {
+            if( !menu_state.valid || !rect_contains( menu_state.window, x, y ) ) {
+                return {};
+            }
+            for( std::size_t idx = 0; idx < menu_state.items.size(); ++idx ) {
+                const auto &item = menu_state.items[idx];
+                if( rect_contains( item.rect, x, y ) ) {
+                    return {
+                        .kind = hit_button_kind::context_menu_item,
+                        .display_row = static_cast<int>( idx ),
+                        .action_id = item.id,
+                        .key = context_menu_query.key.empty() ? item.action_id : context_menu_query.key,
+                    };
+                }
+            }
+            if( menu_state.cancel_visible && rect_contains( menu_state.cancel_rect, x, y ) ) {
+                return {
+                    .kind = hit_button_kind::context_menu_cancel,
+                    .display_row = static_cast<int>( menu_state.items.size() ),
+                    .action_id = row_action_id::primary,
+                    .key = "cancel",
+                };
+            }
+            return {};
+        }
+
         auto hit_test_action_button( float x, float y ) const -> hit_button_target
         {
+            for( const auto &tab_btn : tab_rects ) {
+                if( rect_contains( tab_btn.rect, x, y ) ) {
+                    return {
+                        .kind = hit_button_kind::category_tab,
+                        .display_row = tab_btn.tab_index,
+                        .action_id = row_action_id::primary,
+                        .key = string_format( "tab:%d", tab_btn.tab_index ),
+                    };
+                }
+            }
             if( rect_contains( list_clip_rect, x, y ) ) {
                 for( const auto &row : row_rects ) {
                     if( rect_contains( row.action_button_rect, x, y ) ) {
@@ -2644,7 +2719,8 @@ class panel_engine
 
         auto resolve_queued_mouse_clicks( const row_action_query &action_query,
                                           std::optional<entry_info> &frame_primary_entry,
-                                          bool &frame_detail_handled ) -> void
+                                          bool &frame_detail_handled,
+                                          bool &frame_tab_handled ) -> void
         {
             if( queued_mouse_clicks.empty() ) {
                 return;
@@ -2669,7 +2745,15 @@ class panel_engine
                 if( !matched ) {
                     continue;
                 }
-                if( hit.kind == hit_button_kind::inline_primary ) {
+                if( hit.kind == hit_button_kind::category_tab ) {
+                    if( !frame_tab_handled && hit.display_row >= 0 &&
+                        hit.display_row < Traits::tab_count ) {
+                        focus = focus_slot::tabs;
+                        filter_focused = false;
+                        set_tab( static_cast<category_tab>( hit.display_row ) );
+                        frame_tab_handled = true;
+                    }
+                } else if( hit.kind == hit_button_kind::inline_primary ) {
                     if( !frame_primary_entry.has_value() ) {
                         const entry_info *entry = find_entry_by_key( hit.key );
                         if( entry != nullptr && entry->usable ) {
@@ -2840,13 +2924,18 @@ class panel_engine
                                                                item.reason.c_str() );
                     text_width = std::max( text_width, ImGui::CalcTextSize( label.c_str() ).x );
                 }
+                const float item_h = std::max( ImGui::GetFrameHeight(),
+                                               ImGui::GetTextLineHeight() +
+                                               menu_style.FramePadding.y * 2.0f );
+                const float min_menu_w = std::max(
+                                             180.0f,
+                                             text_width + menu_style.FramePadding.x * 2.0f + 24.0f );
                 const ImVec2 estimate(
-                    text_width + menu_style.FramePadding.x * 2.0f +
-                    menu_style.WindowPadding.x * 2.0f + 64.0f,
+                    min_menu_w + 12.0f,
                     ( static_cast<float>( menu_items.size() ) + 1.0f ) *
-                    ( ImGui::GetTextLineHeightWithSpacing() + 4.0f ) +
-                    menu_style.WindowPadding.y * 2.0f + 32.0f );
+                    ( item_h + menu_style.ItemSpacing.y ) + 24.0f );
                 const ImVec2 display = ImGui::GetIO().DisplaySize;
+                const float min_y = ui2::shell::workspace_top();
                 ImVec2 menu_pos( context_menu_pos.x, context_menu_pos.y );
                 if( menu_pos.x + estimate.x > display.x ) {
                     menu_pos.x = context_menu_pos.x - estimate.x;
@@ -2856,10 +2945,16 @@ class panel_engine
                 }
                 menu_pos.x = std::clamp( menu_pos.x, 0.0f,
                                         std::max( 0.0f, display.x - estimate.x ) );
-                menu_pos.y = std::clamp( menu_pos.y, 0.0f,
-                                        std::max( 0.0f, display.y - estimate.y ) );
+                menu_pos.y = std::clamp( menu_pos.y, min_y,
+                                        std::max( min_y, display.y - estimate.y ) );
                 ImGui::SetNextWindowPos( menu_pos, ImGuiCond_Always );
-                if( ImGui::BeginPopup( row_menu_id ) ) {
+                ImGui::SetNextWindowSizeConstraints( ImVec2( min_menu_w, 0.0f ),
+                                                     ImVec2( display.x, display.y ) );
+                ImGui::PushStyleVar( ImGuiStyleVar_WindowPadding, ImVec2( 6.0f, 6.0f ) );
+                ImGui::PushStyleVar( ImGuiStyleVar_SelectableTextAlign, ImVec2( 0.0f, 0.5f ) );
+                const ImGuiWindowFlags popup_flags = ImGuiWindowFlags_NoNavInputs |
+                                                     ImGuiWindowFlags_NoMove;
+                if( ImGui::BeginPopup( row_menu_id, popup_flags ) ) {
                     menu_state.valid = true;
                     const ImVec2 win_pos = ImGui::GetWindowPos();
                     const ImVec2 win_size = ImGui::GetWindowSize();
@@ -2871,15 +2966,23 @@ class panel_engine
                         context_menu_cursor > static_cast<int>( menu_items.size() ) ) {
                         context_menu_cursor = context_menu_first_enabled( menu_items );
                     }
+                    const float item_w = std::max( min_menu_w - 12.0f,
+                                                   ImGui::GetContentRegionAvail().x );
                     auto close_requested = context_menu_close_requested;
+                    auto frame_menu_handled = false;
                     for( std::size_t index = 0; index < menu_items.size(); ++index ) {
                         const auto &item = menu_items[index];
                         const std::string label = item.enabled || item.reason.empty()
                                                   ? item.label
                                                   : string_format( "%s（%s）", item.label.c_str(),
                                                                    item.reason.c_str() );
+                        const std::string item_id = label + "###ui2_" + Traits::id_name() +
+                                                    "_ctx_" + item.action_id;
                         ImGui::BeginDisabled( !item.enabled );
-                        const auto chosen = ImGui::MenuItem( label.c_str() );
+                        const auto chosen = ImGui::Selectable(
+                                                item_id.c_str(), false,
+                                                ImGuiSelectableFlags_NoAutoClosePopups,
+                                                ImVec2( item_w, item_h ) );
                         if( item.enabled ) {
                             ui2::interaction::hover_cursor( ui2::interaction::cursor::hand );
                         }
@@ -2907,10 +3010,16 @@ class panel_engine
                                                           deferred_primary );
                             context_menu_close_requested = true;
                             close_requested = true;
+                            frame_menu_handled = true;
                         }
                     }
                     ImGui::Separator();
-                    const auto cancel_chosen = ImGui::MenuItem( cancel_label );
+                    const std::string cancel_id = std::string( cancel_label ) + "###ui2_" +
+                                                  Traits::id_name() + "_ctx_cancel";
+                    const auto cancel_chosen = ImGui::Selectable(
+                                                   cancel_id.c_str(), false,
+                                                   ImGuiSelectableFlags_NoAutoClosePopups,
+                                                   ImVec2( item_w, item_h ) );
                     ui2::interaction::hover_cursor( ui2::interaction::cursor::hand );
                     const ImVec2 cancel_min = ImGui::GetItemRectMin();
                     const ImVec2 cancel_max = ImGui::GetItemRectMax();
@@ -2921,14 +3030,61 @@ class panel_engine
                             cancel_min, cancel_max, ImGui::GetColorU32( style::accent ),
                             0.0f, 0, 1.5f );
                     }
-                    if( cancel_chosen || close_requested ) {
+                    if( cancel_chosen ) {
+                        context_menu_close_requested = true;
+                        close_requested = true;
+                        frame_menu_handled = true;
+                    }
+                    if( opened_now ) {
+                        queued_mouse_clicks.clear();
+                        pressed_button = {};
+                    } else if( !help_layer_open() && !queued_mouse_clicks.empty() ) {
+                        const auto clicks = std::move( queued_mouse_clicks );
+                        queued_mouse_clicks.clear();
+                        for( const auto &click : clicks ) {
+                            const auto hit = hit_test_context_menu( click.x, click.y );
+                            if( click.down ) {
+                                pressed_button = hit;
+                                continue;
+                            }
+                            const auto matched = pressed_button.matches( hit );
+                            pressed_button = {};
+                            if( !matched || frame_menu_handled || close_requested ) {
+                                continue;
+                            }
+                            if( hit.kind == hit_button_kind::context_menu_item &&
+                                hit.display_row >= 0 &&
+                                static_cast<std::size_t>( hit.display_row ) < menu_items.size() ) {
+                                const auto &item = menu_items[static_cast<std::size_t>( hit.display_row )];
+                                if( item.enabled ) {
+                                    dispatch_row_action_in_frame( context_menu_query, item.id,
+                                                                  deferred_primary );
+                                    context_menu_close_requested = true;
+                                    close_requested = true;
+                                    frame_menu_handled = true;
+                                }
+                            } else if( hit.kind == hit_button_kind::context_menu_cancel ) {
+                                context_menu_close_requested = true;
+                                close_requested = true;
+                                frame_menu_handled = true;
+                            }
+                        }
+                    }
+                    if( close_requested ) {
                         context_menu_close_requested = true;
                     }
                     if( context_menu_close_requested ) {
                         ImGui::CloseCurrentPopup();
                     }
                     ImGui::EndPopup();
+                } else {
+                    // The popup just closed (e.g. from an outside click); drop
+                    // any queued left clicks from this frame so the dismissal
+                    // click cannot leak through onto a tab or inline button.
+                    queued_mouse_clicks.clear();
+                    pressed_button = {};
                 }
+                ImGui::PopStyleVar( 2 );
                 context_menu_open_state = ImGui::IsPopupOpen( row_menu_id );
                 if( !context_menu_open_state ) {
                     context_menu_cursor = -1;
@@ -3251,6 +3407,11 @@ auto row_rects_for_test() -> const std::vector<row_rect> &
 auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &
 {
     return consume_engine().detail_action_rects_for_test();
+}
+
+auto tab_rects_for_test() -> const std::vector<tab_rect> &
+{
+    return consume_engine().tab_rects_for_test();
 }
 
 auto context_menu_state_for_test() -> const context_menu_state &
@@ -3580,6 +3741,11 @@ auto row_rects_for_test() -> const std::vector<row_rect> &
 auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &
 {
     return read_engine().detail_action_rects_for_test();
+}
+
+auto tab_rects_for_test() -> const std::vector<tab_rect> &
+{
+    return read_engine().tab_rects_for_test();
 }
 
 auto context_menu_state_for_test() -> const context_menu_state &
