@@ -128,13 +128,16 @@ enum class hotkey_action {
     none,
     open_aim,
     close_aim,
+    open_activate,
 };
 
 /// Decide a shell hotkey without touching any state. Auto-repeat and Ctrl/Alt
 /// chords are not shell shortcuts, a focused text field or an open popup owns
-/// the key first, and `i` toggles the item panel like the game's inventory key.
+/// the key first, and `i`/`a` toggle the item/activate panels like the game's
+/// inventory/use bindings. `activate_allowed` carries the runtime/build gate so
+/// the pure decision still honors the world-only world-state condition.
 auto shell_hotkey_action( const hotkey_event &event, bool popup_open,
-                          bool aim_open ) -> hotkey_action;
+                          bool aim_open, bool activate_allowed = true ) -> hotkey_action;
 
 /// Handle a direct-panel hotkey at the SDL event layer while the overlay is
 /// already open. The modal overlay captures every key before the game's action

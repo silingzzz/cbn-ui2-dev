@@ -25,6 +25,7 @@
 #include "cata_imgui_ui2_messages.h"
 #include "cata_imgui_ui2_missions.h"
 #include "cata_imgui_ui2_pickup.h"
+#include "cata_imgui_ui2_prompt.h"
 #include "cata_imgui_ui2_settings.h"
 #include "cata_imgui_ui2_slash.h"
 #include "cata_imgui_ui2_trade.h"
@@ -429,7 +430,7 @@ auto any_open() -> bool
 }
 
 auto shell_hotkey_action( const hotkey_event &event, bool popup_open,
-                          bool aim_open ) -> hotkey_action
+                          bool aim_open, bool activate_allowed ) -> hotkey_action
 {
     // A focused text field owns letters; an open popup owns every key next.
     if( event.text_input || popup_open ) {
@@ -445,6 +446,12 @@ auto shell_hotkey_action( const hotkey_event &event, bool popup_open,
         case 'i':
         case 'I':
             return aim_open ? hotkey_action::close_aim : hotkey_action::open_aim;
+        case 'a':
+        case 'A':
+            if( event.shift || !activate_allowed ) {
+                return hotkey_action::none;
+            }
+            return hotkey_action::open_activate;
         default:
             return hotkey_action::none;
     }
@@ -493,7 +500,17 @@ auto handle_hotkey( const hotkey_event &event ) -> bool
                             ( ImGui::GetCurrentContext() != nullptr &&
                               ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId |
                                                   ImGuiPopupFlags_AnyPopupLevel ) );
-    switch( shell_hotkey_action( event, popup_open, ui2::aim::is_open() ) ) {
+    // `a` uses the same activate-panel entry as ACTION_USE, but only in world
+    // state: no modal business panel (the non-modal world inspector is world
+    // state too), no settings/consume/read overlay, and IMGUI_PROTOTYPE on.
+    const panel current_panel = active();
+    const bool world_only_open = current_panel == panel::none ||
+                                 current_panel == panel::world;
+    const bool activate_allowed = ui2::is_enabled() && g != nullptr && world_only_open &&
+                                  !ui2::settings::is_open() && !ui2::consume::is_open() &&
+                                  !ui2::read::is_open() && !ui2::prompt::is_modal_active();
+    switch( shell_hotkey_action( event, popup_open, ui2::aim::is_open(),
+                                 activate_allowed ) ) {
         case hotkey_action::open_aim:
             // Same panel as the game's ACTION_INVENTORY binding. While the
             // overlay is open the game never receives that action, so the
@@ -507,6 +524,13 @@ auto handle_hotkey( const hotkey_event &event ) -> bool
             cata_imgui::trace_note( "shell_hotkey i close_aim" );
             close_all();
             return true;
+        case hotkey_action::open_activate:
+            // Same panel as the game's ACTION_USE binding; mirrored here so a
+            // visible shell bar world state routes `a` identically to the
+            // hidden-overlay hotkey path and never falls through to the legacy
+            // inventory menu while IMGUI_PROTOTYPE is enabled.
+            cata_imgui::trace_note( "shell_hotkey a open_activate" );
+            return ui2::activate::try_open_for_avatar( get_avatar() );
         case hotkey_action::none:
         default:
             return false;

@@ -1417,6 +1417,12 @@ auto process_event( const SDL_Event &event ) -> bool
                 .alt = ( event.key.mod & SDL_KMOD_ALT ) != 0,
                 .shift = ( event.key.mod & SDL_KMOD_SHIFT ) != 0,
             } ) ) {
+                // A shell hotkey like `a` opens a panel that would otherwise
+                // receive the paired TEXT_INPUT as an item invlet. Swallow it
+                // just like the hidden-overlay hotkey path does.
+                if( event.key.key != SDLK_F1 ) {
+                    g_swallow_text_scancode = static_cast<int>( event.key.scancode );
+                }
                 return consume_key( "shell_hotkey" );
             }
             // Arrow/Page keys drive the AIM list from the event layer, not from

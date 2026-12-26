@@ -13,6 +13,7 @@
 #include "cata_imgui_ui2_activate.h"
 #include "cata_imgui_ui2_all_bindings.h"
 #include "cata_imgui_ui2_shell.h"
+#include "cata_imgui_ui2_world.h"
 #include "catch/catch.hpp"
 #include "item.h"
 #include "map/map.h"
@@ -481,6 +482,126 @@ TEST_CASE( "ui2 activate layered Escape, F1 key table, focus ring and text isola
     CHECK_FALSE( act::is_open() );
     CHECK( act::has_deferred_action() );
     CHECK( act::take_deferred_action() );
+}
+
+TEST_CASE( "ui2 activate world a opens the UI2 panel with the shell bar visible",
+           "[ui2_activate][ui][overlay_kb]" )
+{
+    activate_test_scope scope;
+    const override_option ui2_on( "IMGUI_PROTOTYPE", "true" );
+    const override_option keybar_opt( "UI2_KEYBAR", "true" );
+    ui2_test::cata_imgui_runtime_fixture fx( 1366, 768 );
+    REQUIRE( fx.valid() );
+
+    avatar &you = get_avatar();
+    item *charged_light = add_backpack_item( you, "flashlight", 'f' );
+    REQUIRE( charged_light != nullptr );
+    charged_light->ammo_set( itype_id( "battery" ), 10 );
+
+    const auto open_bare_shell = [&]() {
+        if( ui2::shell::active() != ui2::shell::panel::none ) {
+            ui2::shell::close_all();
+        }
+        if( !cata_imgui::is_open() ) {
+            cata_imgui::toggle();
+        }
+        ui2::shell::reset_session();
+        fx.render();
+        fx.render();
+    };
+    struct key_press_result {
+        bool down_consumed = false;
+        bool text_consumed = false;
+    };
+    const auto press_a = [&]() -> key_press_result {
+        const SDL_Event a_down = ui2_test::make_key_event(
+                                     fx.window, SDL_EVENT_KEY_DOWN, SDLK_A,
+                                     SDL_SCANCODE_A );
+        const bool down_consumed = cata_imgui::process_event( a_down );
+        SDL_Event a_text{};
+        a_text.type = SDL_EVENT_TEXT_INPUT;
+        a_text.text.windowID = SDL_GetWindowID( fx.window );
+        a_text.text.text = "a";
+        const bool text_consumed = cata_imgui::process_event( a_text );
+        const SDL_Event a_up = ui2_test::make_key_event(
+                                   fx.window, SDL_EVENT_KEY_UP, SDLK_A,
+                                   SDL_SCANCODE_A );
+        cata_imgui::process_event( a_up );
+        fx.render();
+        return { .down_consumed = down_consumed, .text_consumed = text_consumed };
+    };
+
+    // Pure decision: open state mirrors the hidden-overlay `a` hotkey, but
+    // shift chords and the disabled IMGUI_PROTOTYPE gate fall through.
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'a' }, false, false, true ) ==
+           ui2::shell::hotkey_action::open_activate );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'A' }, false, false, true ) ==
+           ui2::shell::hotkey_action::open_activate );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'a', .shift = true }, false, false,
+                                            true ) == ui2::shell::hotkey_action::none );
+    CHECK( ui2::shell::shell_hotkey_action( { .sdl_key = 'a' }, false, false, false ) ==
+           ui2::shell::hotkey_action::none );
+
+    // Shell bar visible, no panel open (world state): real KEY_DOWN `a` opens
+    // the UI2 activate panel, and its paired TEXT_INPUT is swallowed instead of
+    // reaching the freshly opened list as an invlet.
+    open_bare_shell();
+    REQUIRE( cata_imgui::is_open() );
+    REQUIRE( ui2::shell::active() == ui2::shell::panel::none );
+    const auto first_press = press_a();
+    CHECK( first_press.down_consumed );
+    CHECK( first_press.text_consumed );
+    CHECK( cata_imgui::is_open() );
+    CHECK( act::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::activate );
+    CHECK_FALSE( act::entries().empty() );
+    CHECK_FALSE( act::has_deferred_action() );
+
+    // The non-modal world inspector is still world state: `a` opens activate.
+    ui2::shell::return_to_game();
+    fx.render();
+    open_bare_shell();
+    ui2::shell::open( ui2::shell::panel::world );
+    fx.render();
+    REQUIRE( ui2::shell::active() == ui2::shell::panel::world );
+    const auto world_press = press_a();
+    CHECK( world_press.down_consumed );
+    CHECK( world_press.text_consumed );
+    CHECK( act::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::activate );
+
+    // A modal business panel keeps its own keyboard ownership: `a` must not
+    // close the gear panel and jump to activate.
+    ui2::shell::return_to_game();
+    fx.render();
+    open_bare_shell();
+    ui2::shell::open( ui2::shell::panel::gear );
+    fx.render();
+    REQUIRE( ui2::shell::active() == ui2::shell::panel::gear );
+    press_a();
+    CHECK_FALSE( act::is_open() );
+    CHECK( ui2::shell::active() == ui2::shell::panel::gear );
+
+    // IMGUI_PROTOTYPE=false restores the native fallback: the shell hotkey
+    // declines `a` and the SDL event continues to the game action loop.
+    ui2::shell::return_to_game();
+    fx.render();
+    open_bare_shell();
+    {
+        const override_option ui2_off( "IMGUI_PROTOTYPE", "false" );
+        CHECK_FALSE( ui2::is_enabled() );
+        CHECK_FALSE( ui2::shell::handle_hotkey( { .sdl_key = 'a' } ) );
+        const SDL_Event a_down = ui2_test::make_key_event(
+                                     fx.window, SDL_EVENT_KEY_DOWN, SDLK_A,
+                                     SDL_SCANCODE_A );
+        CHECK_FALSE( cata_imgui::process_event( a_down ) );
+        const SDL_Event a_up = ui2_test::make_key_event(
+                                   fx.window, SDL_EVENT_KEY_UP, SDLK_A,
+                                   SDL_SCANCODE_A );
+        cata_imgui::process_event( a_up );
+        CHECK_FALSE( act::is_open() );
+        CHECK( ui2::shell::active() == ui2::shell::panel::none );
+    }
 }
 
 TEST_CASE( "ui2 activate falls back to legacy ASCII path when IMGUI_PROTOTYPE is false",
