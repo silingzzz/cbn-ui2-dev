@@ -1834,4 +1834,81 @@ TEST_CASE( "ui2 world right-click menu keeps non-empty open and close labels on 
     check_floor_tile( unseen_floor );
 }
 
+TEST_CASE( "ui2 world crawler fire entry follows the fixture line of sight and wielded gun",
+           "[ui][ui2_world]" )
+{
+    world_test_scope scope;
+    const tripoint_bub_ms origin = get_avatar().bub_pos();
+    prepare_test_tiles( origin );
+    map &here = get_map();
+    avatar &you = get_avatar();
+    const tripoint_bub_ms crawler_pos = origin + tripoint_rel_ms::east() * 5;
+
+    // Mirror the acceptance fixture: open floor between the avatar and the
+    // target with a transparent chainfence pen around the crawler at (+5, 0).
+    for( int dx = -2; dx <= 6; ++dx ) {
+        for( int dy = -2; dy <= 2; ++dy ) {
+            const tripoint_bub_ms p = origin + tripoint_rel_ms( dx, dy, 0 );
+            here.ter_set( p, ter_id( dx == 5 && dy == 0 ? "t_dirt" : "t_grass" ) );
+            here.furn_set( p, f_null );
+            here.i_clear( p );
+        }
+    }
+    for( int dx = -1; dx <= 1; ++dx ) {
+        for( int dy = -1; dy <= 1; ++dy ) {
+            if( dx == 0 && dy == 0 ) {
+                continue;
+            }
+            here.ter_set( crawler_pos + tripoint_rel_ms( dx, dy, 0 ), ter_id( "t_chainfence" ) );
+        }
+    }
+    here.build_map_cache( 0 );
+    you.recalc_sight_limits();
+
+    monster *crawler = g->place_critter_at( mtype_id( "mon_zombie_crawler" ), crawler_pos );
+    REQUIRE( crawler != nullptr );
+    REQUIRE( crawler->attitude_to( you ) == Attitude::A_HOSTILE );
+    REQUIRE( you.sees( crawler_pos ) );
+
+    const auto fire_of = []( const std::vector<w::tile_action_item> &items )
+    -> const w::tile_action_item * {
+        const auto found = std::ranges::find( items, "fire",
+                                              &w::tile_action_item::action_id );
+        return found != items.end() ? &*found : nullptr;
+    };
+
+    you.set_primary_weapon( item::spawn( "glock_19" ) );
+    REQUIRE( you.primary_weapon().is_gun() );
+    const std::vector<w::tile_action_item> armed_items =
+        w::world_tile_action_catalog( crawler_pos );
+    const w::tile_action_item *fire = fire_of( armed_items );
+    REQUIRE( fire != nullptr );
+    CHECK( fire->kind == w::action_kind::fire );
+    CHECK( fire->label == "瞄准 / 射击" );
+    CHECK( fire->enabled );
+    CHECK( fire->reason.empty() );
+
+    // The r46 failure state: the avatar had swapped the ranged weapon for the
+    // melee sneakers picked up while testing gear, so the entry must disappear.
+    you.set_primary_weapon( item::spawn( "sneakers" ) );
+    REQUIRE_FALSE( you.primary_weapon().is_gun() );
+    const std::vector<w::tile_action_item> melee_items =
+        w::world_tile_action_catalog( crawler_pos );
+    CHECK( fire_of( melee_items ) == nullptr );
+
+    // Re-wielding the fixture glock restores the entry on the same visible target.
+    you.set_primary_weapon( item::spawn( "glock_19" ) );
+    const std::vector<w::tile_action_item> rearmed_items =
+        w::world_tile_action_catalog( crawler_pos );
+    REQUIRE( fire_of( rearmed_items ) != nullptr );
+
+    // Losing sight of the target also hides all extra actions, including fire.
+    you.add_effect( efftype_id( "blind" ), 1_days );
+    you.recalc_sight_limits();
+    REQUIRE_FALSE( you.sees( crawler_pos ) );
+    const std::vector<w::tile_action_item> blind_items =
+        w::world_tile_action_catalog( crawler_pos );
+    CHECK( fire_of( blind_items ) == nullptr );
+}
+
 #endif // TILES
