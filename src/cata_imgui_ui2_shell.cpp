@@ -671,6 +671,8 @@ void close_all()
                      panel::character, panel::pickup, panel::construction, panel::activate } ) {
         set_open( p, false );
     }
+    ui2::consume::set_open( false );
+    ui2::read::set_open( false );
     cata_imgui::clear_widget_focus();
     // Every close path funnels through here, so apply the text-input owner now
     // instead of leaving it to the next render(): a key pressed right after
@@ -818,7 +820,8 @@ void draw()
 
     // If a standalone panel was closed via its window close button (X), leave
     // the overlay immediately so the player is not stranded on an empty frame.
-    if( !g_shell_bar_visible && !any_open() && !help_layer_open() && !g_help_close_requested ) {
+    if( !g_shell_bar_visible && !any_open() && !ui2::consume::is_open() &&
+        !ui2::read::is_open() && !help_layer_open() && !g_help_close_requested ) {
         g_shell_bar_visible = true;
         if( cata_imgui::is_open() ) {
             cata_imgui::toggle();
@@ -1009,7 +1012,9 @@ void draw()
 
         {
             const float w = place_item( chosen.close_w );
-            ImGui::BeginDisabled( !any_open() );
+            const bool any_panel_open = any_open() || ui2::consume::is_open() ||
+                                        ui2::read::is_open();
+            ImGui::BeginDisabled( !any_panel_open );
             if( ImGui::Button( close_all_label, ImVec2( w, button_height ) ) ) {
                 close_all();
             }

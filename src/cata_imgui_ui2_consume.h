@@ -66,6 +66,14 @@ struct detail_action_rect {
     context_menu_rect rect;
 };
 
+/// One category tab button rectangle from the last drawn frame.
+struct tab_rect {
+    int tab_index = 0;
+    std::string label;
+    bool selected = false;
+    context_menu_rect rect;
+};
+
 struct context_menu_item_state {
     row_action_id id = row_action_id::primary;
     std::string action_id;
@@ -213,6 +221,7 @@ using row_action_item = consume_common::row_action_item;
 using context_menu_rect = consume_common::context_menu_rect;
 using row_rect = consume_common::row_rect;
 using detail_action_rect = consume_common::detail_action_rect;
+using tab_rect = consume_common::tab_rect;
 using context_menu_item_state = consume_common::context_menu_item_state;
 using context_menu_state = consume_common::context_menu_state;
 using key_group = consume_common::key_group;
@@ -293,6 +302,7 @@ auto discard_pending_clicks() -> void;
 
 auto row_rects_for_test() -> const std::vector<row_rect> &; // *NOPAD*
 auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &; // *NOPAD*
+auto tab_rects_for_test() -> const std::vector<tab_rect> &; // *NOPAD*
 auto context_menu_state_for_test() -> const context_menu_state &; // *NOPAD*
 auto context_menu_open() -> bool;
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;
@@ -312,6 +322,7 @@ using row_action_item = consume_common::row_action_item;
 using context_menu_rect = consume_common::context_menu_rect;
 using row_rect = consume_common::row_rect;
 using detail_action_rect = consume_common::detail_action_rect;
+using tab_rect = consume_common::tab_rect;
 using context_menu_item_state = consume_common::context_menu_item_state;
 using context_menu_state = consume_common::context_menu_state;
 using key_group = consume_common::key_group;
@@ -392,6 +403,7 @@ auto discard_pending_clicks() -> void;
 
 auto row_rects_for_test() -> const std::vector<row_rect> &; // *NOPAD*
 auto detail_action_rects_for_test() -> const std::vector<detail_action_rect> &; // *NOPAD*
+auto tab_rects_for_test() -> const std::vector<tab_rect> &; // *NOPAD*
 auto context_menu_state_for_test() -> const context_menu_state &; // *NOPAD*
 auto context_menu_open() -> bool;
 auto inline_row_actions_for_test() -> std::vector<row_action_item>;

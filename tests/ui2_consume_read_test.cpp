@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <string>
@@ -790,6 +791,287 @@ TEST_CASE( "ui2 consume and read fall back to legacy ASCII path when disabled or
         CHECK( ui2::read::try_open_for_avatar( you ) );
         CHECK( ui2::read::is_open() );
     }
+}
+
+TEST_CASE( "ui2 consume and read context menu first item hovers and executes on real mouse click",
+           "[ui2_consume][ui2_read][ui]" )
+{
+    consume_read_test_scope scope;
+    override_option ui2_opt( "IMGUI_PROTOTYPE", "true" );
+    override_option keybar_opt( "UI2_KEYBAR", "true" );
+    set_time( calendar::turn_zero + 12_hours );
+    ui2_test::cata_imgui_runtime_fixture fx( 1366, 768 );
+    REQUIRE( fx.valid() );
+    avatar &you = get_avatar();
+    you.set_stored_kcal( you.max_stored_kcal() / 2 );
+    you.set_thirst( 1000 );
+
+    const auto hover_point = [&]( float x, float y ) -> ImGuiID {
+        const auto move = ui2_test::make_mouse_motion( fx.window, x, y );
+        cata_imgui::process_event( move );
+        fx.render();
+        return GImGui != nullptr ? GImGui->HoveredId : 0;
+    };
+    const auto assert_rect_hoverable = [&]( const ui2::consume_common::context_menu_rect & rect ) {
+        REQUIRE( rect.x1 > rect.x0 );
+        REQUIRE( rect.y1 > rect.y0 );
+        const float cy = ( rect.y0 + rect.y1 ) * 0.5f;
+        const float w = rect.x1 - rect.x0;
+        CHECK( hover_point( rect.x0 + w * 0.2f, cy ) != 0 );
+        CHECK( hover_point( rect.x0 + w * 0.5f, cy ) != 0 );
+        CHECK( hover_point( rect.x0 + w * 0.8f, cy ) != 0 );
+    };
+    const auto fast_click_rect = [&]( const ui2::consume_common::context_menu_rect & rect ) {
+        const float cx = ( rect.x0 + rect.x1 ) * 0.5f;
+        const float cy = ( rect.y0 + rect.y1 ) * 0.5f;
+        const auto down = ui2_test::make_mouse_button( fx.window, true, cx, cy, SDL_BUTTON_LEFT );
+        const auto up = ui2_test::make_mouse_button( fx.window, false, cx, cy, SDL_BUTTON_LEFT );
+        CHECK( cata_imgui::process_event( down ) );
+        CHECK( cata_imgui::process_event( up ) );
+        fx.render();
+    };
+
+    // 1. E panel: right-click usable apple -> hover 3 points on first item,
+    //    details item, and cancel item; verify hoverid != 0, cancel/details,
+    //    then click first item ("食用/服用") to execute real eat.
+    item *apple = add_backpack_item( you, "apple", 'a' );
+    REQUIRE( apple != nullptr );
+    item *orange = add_backpack_item( you, "orange", 'o' );
+    REQUIRE( orange != nullptr );
+
+    REQUIRE( ui2::consume::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+
+    const auto find_consume_row = [&]( const item * ptr ) -> ui2::consume::row_rect {
+        for( const auto &r : ui2::consume::row_rects_for_test() ) {
+            if( r.source_index >= 0 &&
+                static_cast<std::size_t>( r.source_index ) < ui2::consume::entries().size() &&
+                ui2::consume::entries()[static_cast<std::size_t>( r.source_index )].ptr == ptr ) {
+                return r;
+            }
+        }
+        return {};
+    };
+
+    const auto apple_row = find_consume_row( apple );
+    REQUIRE( apple_row.source_index >= 0 );
+    click_rect_center( fx, apple_row.rect, SDL_BUTTON_RIGHT );
+    fx.render();
+    const auto consume_menu = ui2::consume::context_menu_state_for_test();
+    REQUIRE( consume_menu.open );
+    REQUIRE( consume_menu.items.size() == 2 );
+    REQUIRE( consume_menu.items[0].enabled );
+    REQUIRE( consume_menu.items[1].enabled );
+    REQUIRE( consume_menu.cancel_visible );
+
+    assert_rect_hoverable( consume_menu.items[0].rect );
+    assert_rect_hoverable( consume_menu.items[1].rect );
+    assert_rect_hoverable( consume_menu.cancel_rect );
+
+    // Standard click on first item ("食用/服用") eats the apple.
+    const auto before_eat = ui2::consume::collect_entries( you ).size();
+    click_rect_center( fx, consume_menu.items[0].rect, SDL_BUTTON_LEFT );
+    CHECK_FALSE( ui2::consume::context_menu_open() );
+    CHECK_FALSE( ui2::consume::is_open() );
+    REQUIRE( ui2::consume::has_deferred_action() );
+    CHECK( ui2::consume::take_deferred_action() );
+    const auto after_eat = ui2::consume::collect_entries( you );
+    CHECK_FALSE( has_entry_ptr( after_eat, apple ) );
+    CHECK( after_eat.size() + 1 == before_eat );
+
+    // Fast click (down+up without intervening render) on E context menu first
+    // item also executes cleanly.
+    you.set_stored_kcal( you.max_stored_kcal() / 2 );
+    you.set_thirst( 1000 );
+    REQUIRE( ui2::consume::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    const auto orange_row = find_consume_row( orange );
+    REQUIRE( orange_row.source_index >= 0 );
+    click_rect_center( fx, orange_row.rect, SDL_BUTTON_RIGHT );
+    fx.render();
+    const auto orange_menu = ui2::consume::context_menu_state_for_test();
+    REQUIRE( orange_menu.open );
+    REQUIRE( orange_menu.items.size() == 2 );
+    REQUIRE( orange_menu.items[0].enabled );
+    fast_click_rect( orange_menu.items[0].rect );
+    CHECK_FALSE( ui2::consume::is_open() );
+    REQUIRE( ui2::consume::has_deferred_action() );
+    CHECK( ui2::consume::take_deferred_action() );
+    CHECK_FALSE( has_entry_ptr( ui2::consume::collect_entries( you ), orange ) );
+
+    // 2. R panel: right-click usable novel -> hover 3 points on first item
+    //    ("阅读"), then click first item to start reading activity.
+    item *novel = add_backpack_item( you, "novel_romance", 'n' );
+    REQUIRE( novel != nullptr );
+    REQUIRE( ui2::read::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    REQUIRE_FALSE( ui2::read::row_rects_for_test().empty() );
+    const auto novel_row = ui2::read::row_rects_for_test().front();
+    click_rect_center( fx, novel_row.rect, SDL_BUTTON_RIGHT );
+    fx.render();
+    const auto read_menu = ui2::read::context_menu_state_for_test();
+    REQUIRE( read_menu.open );
+    REQUIRE( read_menu.items.size() == 2 );
+    REQUIRE( read_menu.items[0].enabled );
+    REQUIRE( read_menu.items[1].enabled );
+    REQUIRE( read_menu.cancel_visible );
+
+    assert_rect_hoverable( read_menu.items[0].rect );
+    assert_rect_hoverable( read_menu.items[1].rect );
+    assert_rect_hoverable( read_menu.cancel_rect );
+
+    click_rect_center( fx, read_menu.items[0].rect, SDL_BUTTON_LEFT );
+    CHECK_FALSE( ui2::read::context_menu_open() );
+    CHECK_FALSE( ui2::read::is_open() );
+    REQUIRE( ui2::read::has_deferred_action() );
+    CHECK( ui2::read::take_deferred_action() );
+    CHECK( you.activity.get() != nullptr );
+
+    // Fast click on R context menu first item also starts reading activity.
+    you.cancel_activity();
+    REQUIRE( ui2::read::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    REQUIRE_FALSE( ui2::read::row_rects_for_test().empty() );
+    click_rect_center( fx, ui2::read::row_rects_for_test().front().rect, SDL_BUTTON_RIGHT );
+    fx.render();
+    const auto read_menu_fast = ui2::read::context_menu_state_for_test();
+    REQUIRE( read_menu_fast.open );
+    REQUIRE( read_menu_fast.items.size() == 2 );
+    REQUIRE( read_menu_fast.items[0].enabled );
+    fast_click_rect( read_menu_fast.items[0].rect );
+    CHECK_FALSE( ui2::read::is_open() );
+    REQUIRE( ui2::read::has_deferred_action() );
+    CHECK( ui2::read::take_deferred_action() );
+    CHECK( you.activity.get() != nullptr );
+}
+
+TEST_CASE( "ui2 read and consume 4 category tabs switch and filter on real mouse click",
+           "[ui2_read][ui2_consume][ui]" )
+{
+    consume_read_test_scope scope;
+    override_option ui2_opt( "IMGUI_PROTOTYPE", "true" );
+    override_option keybar_opt( "UI2_KEYBAR", "true" );
+    set_time( calendar::turn_zero + 12_hours );
+    ui2_test::cata_imgui_runtime_fixture fx( 1366, 768 );
+    REQUIRE( fx.valid() );
+    avatar &you = get_avatar();
+
+    // Books spanning all three R categories: skill, entertainment, recipes/ref.
+    item *textbook = add_backpack_item( you, "textbook_survival", 't' );
+    REQUIRE( textbook != nullptr );
+    item *novel = add_backpack_item( you, "novel_romance", 'n' );
+    REQUIRE( novel != nullptr );
+    item *cookbook = add_backpack_item( you, "cookbook", 'c' );
+    REQUIRE( cookbook != nullptr );
+    you.set_skill_level( skill_id( "survival" ), 3 );
+
+    const auto click_without_prior_hover =
+    [&]( const ui2::consume_common::context_menu_rect & rect ) {
+        const float cx = ( rect.x0 + rect.x1 ) * 0.5f;
+        const float cy = ( rect.y0 + rect.y1 ) * 0.5f;
+        // Mirrors clicking a tab before a 30 Hz hover frame has landed on it.
+        const auto down = ui2_test::make_mouse_button( fx.window, true, cx, cy, SDL_BUTTON_LEFT );
+        CHECK( cata_imgui::process_event( down ) );
+        fx.render();
+        const auto up = ui2_test::make_mouse_button( fx.window, false, cx, cy, SDL_BUTTON_LEFT );
+        CHECK( cata_imgui::process_event( up ) );
+        fx.render();
+    };
+    const auto fast_click_rect = [&]( const ui2::consume_common::context_menu_rect & rect ) {
+        const float cx = ( rect.x0 + rect.x1 ) * 0.5f;
+        const float cy = ( rect.y0 + rect.y1 ) * 0.5f;
+        const auto down = ui2_test::make_mouse_button( fx.window, true, cx, cy, SDL_BUTTON_LEFT );
+        const auto up = ui2_test::make_mouse_button( fx.window, false, cx, cy, SDL_BUTTON_LEFT );
+        CHECK( cata_imgui::process_event( down ) );
+        CHECK( cata_imgui::process_event( up ) );
+        fx.render();
+    };
+
+    REQUIRE( ui2::read::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    REQUIRE( ui2::read::current_tab() == ui2::read::category_tab::all );
+    REQUIRE( ui2::read::visible_entries().size() == 3 );
+    const auto read_tabs = ui2::read::tab_rects_for_test();
+    REQUIRE( read_tabs.size() == 4 );
+    CHECK( read_tabs[0].selected );
+
+    // Tab 1: 技能书 (click without prior hover frame)
+    click_without_prior_hover( read_tabs[1].rect );
+    CHECK( ui2::read::current_tab() == ui2::read::category_tab::skill );
+    const auto skill_rows = ui2::read::visible_entries();
+    CHECK( skill_rows.size() < 3 );
+    CHECK( has_entry_ptr( skill_rows, textbook ) );
+    CHECK_FALSE( has_entry_ptr( skill_rows, novel ) );
+    fx.render();
+    REQUIRE( ui2::read::tab_rects_for_test().size() == 4 );
+    CHECK( ui2::read::tab_rects_for_test()[1].selected );
+
+    // Tab 2: 娱乐读物 (fast down+up click)
+    fast_click_rect( ui2::read::tab_rects_for_test()[2].rect );
+    CHECK( ui2::read::current_tab() == ui2::read::category_tab::entertainment );
+    const auto fun_rows = ui2::read::visible_entries();
+    CHECK( fun_rows.size() == 1 );
+    CHECK( has_entry_ptr( fun_rows, novel ) );
+    CHECK_FALSE( has_entry_ptr( fun_rows, textbook ) );
+    fx.render();
+    CHECK( ui2::read::tab_rects_for_test()[2].selected );
+
+    // Tab 3: 配方与参考 (standard hover + click)
+    click_rect_center( fx, ui2::read::tab_rects_for_test()[3].rect, SDL_BUTTON_LEFT );
+    CHECK( ui2::read::current_tab() == ui2::read::category_tab::recipes_ref );
+    const auto recipe_rows = ui2::read::visible_entries();
+    CHECK( recipe_rows.size() < 3 );
+    CHECK( has_entry_ptr( recipe_rows, cookbook ) );
+    CHECK_FALSE( has_entry_ptr( recipe_rows, novel ) );
+    fx.render();
+    CHECK( ui2::read::tab_rects_for_test()[3].selected );
+
+    // Tab 0: 全部 (back to all 3 books)
+    click_without_prior_hover( ui2::read::tab_rects_for_test()[0].rect );
+    CHECK( ui2::read::current_tab() == ui2::read::category_tab::all );
+    CHECK( ui2::read::visible_entries().size() == 3 );
+    fx.render();
+    CHECK( ui2::read::tab_rects_for_test()[0].selected );
+
+    // Topbar/F10 mutual exclusion: toggle() and shell::close_all() close R.
+    cata_imgui::toggle();
+    CHECK_FALSE( ui2::read::is_open() );
+    REQUIRE( ui2::read::try_open_for_avatar( you ) );
+    REQUIRE( ui2::read::is_open() );
+    ui2::shell::close_all();
+    CHECK_FALSE( ui2::read::is_open() );
+
+    // E panel 4 category tabs also switch reliably without prior hover.
+    item *apple = add_backpack_item( you, "apple", 'a' );
+    REQUIRE( apple != nullptr );
+    item *water = add_backpack_item( you, "water_clean", 'w' );
+    REQUIRE( water != nullptr );
+    item *bandages = add_backpack_item( you, "bandages", 'b' );
+    REQUIRE( bandages != nullptr );
+    REQUIRE( ui2::consume::try_open_for_avatar( you ) );
+    fx.render();
+    fx.render();
+    REQUIRE( ui2::consume::tab_rects_for_test().size() == 4 );
+    click_without_prior_hover( ui2::consume::tab_rects_for_test()[1].rect );
+    CHECK( ui2::consume::current_tab() == ui2::consume::category_tab::food );
+    CHECK( ui2::consume::visible_entries().size() == 1 );
+    CHECK( has_entry_ptr( ui2::consume::visible_entries(), apple ) );
+    fast_click_rect( ui2::consume::tab_rects_for_test()[2].rect );
+    CHECK( ui2::consume::current_tab() == ui2::consume::category_tab::drink );
+    CHECK( ui2::consume::visible_entries().size() == 1 );
+    CHECK( has_entry_ptr( ui2::consume::visible_entries(), water ) );
+    click_without_prior_hover( ui2::consume::tab_rects_for_test()[3].rect );
+    CHECK( ui2::consume::current_tab() == ui2::consume::category_tab::meds );
+    CHECK( ui2::consume::visible_entries().size() == 1 );
+    CHECK( has_entry_ptr( ui2::consume::visible_entries(), bandages ) );
+    click_without_prior_hover( ui2::consume::tab_rects_for_test()[0].rect );
+    CHECK( ui2::consume::current_tab() == ui2::consume::category_tab::all );
+    CHECK( ui2::consume::visible_entries().size() == 3 );
 }
 
 #endif // TILES
